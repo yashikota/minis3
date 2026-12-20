@@ -35,7 +35,7 @@ jobs:
 
       - uses: aquaproj/aqua-installer@966f80266c2191b1b85ff936343ebb7b6d5b9ac1 # v4.2.1
         with:
-            aqua_version: v2.66.1
+            aqua_version: v2.66.2
 
       - name: Run lint
         run: task lint
@@ -59,7 +59,7 @@ jobs:
 
       - uses: aquaproj/aqua-installer@966f80266c2191b1b85ff936343ebb7b6d5b9ac1 # v4.2.1
         with:
-            aqua_version: v2.66.1
+            aqua_version: v2.66.2
 
       - name: Run test
         run: |
@@ -83,7 +83,7 @@ jobs:
 
       - uses: aquaproj/aqua-installer@966f80266c2191b1b85ff936343ebb7b6d5b9ac1 # v4.2.1
         with:
-            aqua_version: v2.66.1
+            aqua_version: v2.66.2
 
       # TLC is the static binary from github.com/yashikota/tlc-static,
       # installed through aqua (aqua.yaml); no Java is needed.
@@ -107,7 +107,7 @@ jobs:
 
       - uses: aquaproj/aqua-installer@966f80266c2191b1b85ff936343ebb7b6d5b9ac1 # v4.2.1
         with:
-            aqua_version: v2.66.1
+            aqua_version: v2.66.2
 
       - name: Run fuzz tests
         run: task fuzz FUZZ_TIME=1m FUZZ_PARALLEL=0
@@ -132,7 +132,7 @@ jobs:
 
       - uses: aquaproj/aqua-installer@966f80266c2191b1b85ff936343ebb7b6d5b9ac1 # v4.2.1
         with:
-            aqua_version: v2.66.1
+            aqua_version: v2.66.2
 
       - name: Run mutation tests for PR diff
         if: github.event_name == 'pull_request'
