@@ -43,7 +43,7 @@ jobs:
 
       - uses: aquaproj/aqua-installer@966f80266c2191b1b85ff936343ebb7b6d5b9ac1 # v4.2.1
         with:
-          aqua_version: v2.66.3
+          aqua_version: v2.66.6
 
       # pytest exits non-zero when tests fail; the summary below reports
       # them and the last step fails the job, so keep going here.
