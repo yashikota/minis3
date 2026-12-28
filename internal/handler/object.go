@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/yashikota/minis3/internal/backend"
@@ -127,32 +126,16 @@ const (
 	maxTagValLength  = 256
 )
 
-// validateTags checks that tags meet S3 limits: max 10 tags, key <=128 chars, value <=256 chars.
-func validateTags(tags map[string]string) (string, string) {
-	if len(tags) > maxTagsPerObject {
-		return "InvalidTag", "Object tags cannot be greater than 10"
-	}
-	for k, v := range tags {
-		if len(k) > maxTagKeyLength {
-			return "InvalidTag", "The TagKey you have provided is too long"
-		}
-		if len([]rune(v)) > maxTagValLength {
-			return "InvalidTag", "The TagValue you have provided is invalid"
-		}
-	}
-	return "", ""
-}
-
 // validateTagSet checks a TagSet (from XML) for S3 limits.
 func validateTagSet(tagSet []backend.Tag) (string, string) {
 	if len(tagSet) > maxTagsPerObject {
 		return "InvalidTag", "Object tags cannot be greater than 10"
 	}
 	for _, tag := range tagSet {
-		if len(tag.Key) > maxTagKeyLength {
+		if tagLength(tag.Key) > maxTagKeyLength {
 			return "InvalidTag", "The TagKey you have provided is too long"
 		}
-		if len(tag.Value) > maxTagValLength {
+		if tagLength(tag.Value) > maxTagValLength {
 			return "InvalidTag", "The TagValue you have provided is too long"
 		}
 	}
@@ -895,34 +878,26 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 		}
 	}
+	if r.Method == http.MethodDelete && !h.options.Ceph {
+		for _, sub := range []struct{ name, resource string }{{"acl", "ACL"}, {"retention", "OBJECT_LOCK_RETENTION"}, {"legal-hold", "OBJECT_LOCK_LEGALHOLD"}, {"torrent", "TORRENT"}} {
+			if q.Has(sub.name) {
+				rejectObjectSubresource(w, r, sub.resource)
+				return
+			}
+		}
+	}
 	if q.Has("torrent") && r.Method == http.MethodGet {
-		if _, ok := h.backend.GetBucket(bucketName); !ok {
-			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
-			return
+		if !q.Has("versionId") {
+			if _, ok := h.backend.GetBucket(bucketName); !ok {
+				backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+				return
+			}
 		}
 		if h.options.Ceph {
 			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 			return
 		}
-		if q.Has("versionId") {
-			backend.WriteInvalidArgument(
-				w,
-				"versionId",
-				new(q.Get("versionId")),
-				"This operation does not accept a version-id.",
-			)
-			return
-		}
-		backend.WriteDetailedError(
-			w,
-			405,
-			backend.ErrorResponse{
-				Code:         "MethodNotAllowed",
-				Method:       r.Method,
-				ResourceType: "TORRENT",
-				Message:      "The specified method is not allowed against this resource.",
-			},
-		)
+		rejectObjectSubresource(w, r, "TORRENT")
 		return
 	}
 	if r.Method == http.MethodPost &&
@@ -960,7 +935,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		return
 	}
 	// Handle Object Tagging operations
-	if r.URL.Query().Has("tagging") {
+	if q.Has("tagging") {
+		if !h.options.Ceph && !validRequestedVersion(w, r, q.Get("versionId")) {
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.handleGetObjectTagging(w, r, bucketName, key)
@@ -1133,12 +1111,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if !valid || !h.allowCustomerEncryption(w, r, bucketName, key) {
 			return
 		}
-		if code, msg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); code != "" {
-			if code == "InvalidArgument" {
-				invalidObjectArgument(w, "x-amz-tagging", msg, new(r.Header.Get("x-amz-tagging")))
-			} else {
-				backend.WriteError(w, http.StatusBadRequest, code, msg)
-			}
+		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), inlineTags) {
 			return
 		}
 		contentEncoding := r.Header.Get("Content-Encoding")
@@ -1234,13 +1207,28 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if err != nil {
 			switch {
 			case errors.Is(err, backend.ErrInvalidWriteOffset):
-				backend.WriteError(w, 400, "InvalidWriteOffset", "The write offset value that you specified does not match the current object size.")
+				backend.WriteError(
+					w,
+					400,
+					"InvalidWriteOffset",
+					"The write offset value that you specified does not match the current object size.",
+				)
 				return
 			case errors.Is(err, backend.ErrTooManyParts):
-				backend.WriteError(w, 400, "TooManyParts", "You have attempted to add more parts than the maximum of 10000.")
+				backend.WriteError(
+					w,
+					400,
+					"TooManyParts",
+					"You have attempted to add more parts than the maximum of 10000.",
+				)
 				return
 			case errors.Is(err, backend.ErrEncryptionMismatch):
-				backend.WriteError(w, 400, "EncryptionTypeMismatch", "The existing object was created with a different encryption type. Subsequent write requests must include the appropriate encryption parameters in the request or while creating the session.")
+				backend.WriteError(
+					w,
+					400,
+					"EncryptionTypeMismatch",
+					"The existing object was created with a different encryption type. Subsequent write requests must include the appropriate encryption parameters in the request or while creating the session.",
+				)
 				return
 			}
 			if errors.Is(err, backend.ErrObjectNotFound) {
@@ -1562,6 +1550,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 	case http.MethodDelete:
 		versionId := r.URL.Query().Get("versionId")
+		if !h.options.Ceph && !validRequestedVersion(w, r, versionId) {
+			return
+		}
 		if versionId != "" && !h.mfaDeleteSatisfied(r, bucketName) {
 			backend.WriteError(
 				w,
@@ -1658,12 +1649,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 }
 
 func containsUnreadableURIKeyRune(key string) bool {
-	for _, r := range key {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
+	// Percent-encoded object keys can contain controls such as tab and LF.
+	// XML 1.0 applies its own character restrictions to DeleteObjects.
+	return strings.IndexByte(key, 0) >= 0 || !utf8.ValidString(key)
 }
 
 func (h *Handler) existingObjectTagsForPolicy(
@@ -1717,46 +1705,9 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 
-	var deleteReq backend.DeleteRequest
-	if err := xml.Unmarshal(body, &deleteReq); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
+	deleteReq, ok := h.decodeDeleteRequest(w, r, bucketName, body)
+	if !ok {
 		return
-	}
-
-	if len(deleteReq.Objects) == 0 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
-		return
-	}
-	if len(deleteReq.Objects) > 1000 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
-		return
-	}
-	// An entry without a key rejects the whole request: nothing is deleted.
-	for _, obj := range deleteReq.Objects {
-		if obj.Key == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"UserKeyMustBeSpecified",
-				"User key must be specified.",
-			)
-			return
-		}
 	}
 	loggedKeys := make([]string, 0, len(deleteReq.Objects))
 	for _, obj := range deleteReq.Objects {
@@ -1784,7 +1735,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 
 	// Each key is authorized on its own, like a single DeleteObject; denied
 	// keys fail individually with AccessDenied.
-	var accessDenied []backend.DeleteError
+	var failures []backend.DeleteError
 	authorized := deleteReq.Objects[:0:0]
 	bypassGovernance := strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true")
 	for _, obj := range deleteReq.Objects {
@@ -1795,8 +1746,8 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		if !h.checkAccessWithContext(r, bucketName, action, obj.Key, backend.PolicyEvalContext{
 			ExistingObjectTags: h.existingObjectTagsForPolicy(bucketName, obj.Key, obj.VersionId),
 		}) {
-			accessDenied = append(
-				accessDenied,
+			failures = append(
+				failures,
 				backend.DeleteError{
 					Key:       obj.Key,
 					VersionId: obj.VersionId,
@@ -1806,9 +1757,37 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 			)
 			continue
 		}
+		if !h.options.Ceph && !backend.ValidVersionID(obj.VersionId) {
+			failures = append(
+				failures,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "NoSuchVersion",
+					Message:   "The specified version does not exist.",
+				},
+			)
+			continue
+		}
+		if bypassGovernance &&
+			!h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", obj.Key) {
+			failures = append(
+				failures,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "AccessDenied",
+					Message: h.operationDenial(
+						r,
+						bucketName,
+						"s3:BypassGovernanceRetention",
+						obj.Key,
+					),
+				},
+			)
+			continue
+		}
 		authorized = append(authorized, obj)
-		bypassGovernance = bypassGovernance &&
-			h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", obj.Key)
 	}
 	deleteReq.Objects = authorized
 
@@ -1826,7 +1805,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	resp := backend.DeleteResult{
 		Xmlns: backend.S3Xmlns,
 	}
-	resp.Errors = accessDenied
+	resp.Errors = failures
 	for _, obj := range mfaDenied {
 		resp.Errors = append(resp.Errors, backend.DeleteError{
 			Key:       obj.Key,
@@ -2198,8 +2177,7 @@ func (h *Handler) handleCopyObject(
 	// If tagging directive is REPLACE, extract new tags from request header
 	if taggingDirective == "REPLACE" {
 		opts.Tags = parseTaggingHeader(r.Header.Get("x-amz-tagging"))
-		if errCode, errMsg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
+		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), opts.Tags) {
 			return
 		}
 	}
@@ -2427,9 +2405,6 @@ func (h *Handler) handleGetObjectTagging(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
-	if !validRequestedVersion(w, r, versionId) {
-		return
-	}
 	tags, actualVersionId, err := h.backend.GetObjectTagging(bucketName, key, versionId)
 	if errors.Is(err, backend.ErrObjectNotFound) || errors.Is(err, backend.ErrVersionNotFound) {
 		e := backend.ErrorResponse{
@@ -2445,7 +2420,7 @@ func (h *Handler) handleGetObjectTagging(
 		return
 	}
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
@@ -2503,21 +2478,43 @@ func (h *Handler) handlePutObjectTagging(
 	if !checkContentMD5(w, r, body) {
 		return
 	}
+	if algorithm := r.Header.Get(
+		"x-amz-sdk-checksum-algorithm",
+	); algorithm != "" &&
+		!knownChecksum(algorithm) {
+		backend.WriteError(
+			w,
+			400,
+			"InvalidRequest",
+			"Value for x-amz-sdk-checksum-algorithm header is invalid.",
+		)
+		return
+	}
 	var tagging struct {
 		XMLName xml.Name `xml:"Tagging"`
-		TagSet  *struct {
-			Tags []bucketTag `xml:"Tag"`
+		TagSet  []struct {
+			Tags    []bucketTag `xml:"Tag"`
+			Unknown []struct{}  `xml:",any"`
 		}
+		Unknown []struct{} `xml:",any"`
 	}
-	if err := xml.Unmarshal(body, &tagging); err != nil || tagging.TagSet == nil {
+	if err := xml.Unmarshal(
+		body,
+		&tagging,
+	); err != nil || len(tagging.Unknown) > 0 || len(tagging.TagSet) > 1 ||
+		len(tagging.TagSet) == 1 && len(tagging.TagSet[0].Unknown) > 0 {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-	if h.options.Ceph && len(tagging.TagSet.Tags) > maxTagsPerObject {
+	var entries []bucketTag
+	if len(tagging.TagSet) > 0 {
+		entries = tagging.TagSet[0].Tags
+	}
+	if h.options.Ceph && len(entries) > maxTagsPerObject {
 		backend.WriteError(w, 400, "InvalidTag", "Object tags cannot be greater than 10")
 		return
 	}
-	tags, valid := validateXMLTags(w, tagging.TagSet.Tags, false, true)
+	tags, valid := validateXMLTags(w, entries, false, true)
 	if !valid {
 		return
 	}
@@ -2541,7 +2538,7 @@ func (h *Handler) handlePutObjectTagging(
 
 	actualVersionId, err := h.backend.PutObjectTagging(bucketName, key, versionId, tags)
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
@@ -2562,7 +2559,7 @@ func (h *Handler) handleDeleteObjectTagging(
 	versionId := r.URL.Query().Get("versionId")
 	actualVersionId, err := h.backend.DeleteObjectTagging(bucketName, key, versionId)
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
@@ -2972,6 +2969,108 @@ func hasWriteChecksum(header, trailer http.Header) bool {
 		}
 	}
 	return false
+}
+
+func rejectObjectSubresource(w http.ResponseWriter, r *http.Request, resource string) {
+	q := r.URL.Query()
+	if q.Has("versionId") {
+		backend.WriteInvalidArgument(
+			w,
+			"versionId",
+			new(q.Get("versionId")),
+			"This operation does not accept a version-id.",
+		)
+		return
+	}
+	backend.WriteDetailedError(
+		w,
+		405,
+		backend.ErrorResponse{
+			Code:         "MethodNotAllowed",
+			Method:       r.Method,
+			ResourceType: resource,
+			Message:      "The specified method is not allowed against this resource.",
+		},
+	)
+}
+
+// The tagging API returns a 405 for a delete marker whether the client
+// addressed the marker explicitly or resolved it as the current version.
+func (h *Handler) taggingFailure(w http.ResponseWriter, r *http.Request, id string, err error) {
+	if errors.Is(err, backend.ErrMethodNotAllowed) {
+		if h.options.Ceph && !r.URL.Query().Has("versionId") {
+			err = backend.ErrObjectNotFound
+		} else {
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", id)
+		}
+	}
+	h.writeObjectTaggingError(w, err)
+}
+
+// Validate the entire document before authorizing or deleting any entries.
+// An absent Key violates the schema, while an empty Key is a distinct error.
+func (h *Handler) decodeDeleteRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket string,
+	body []byte,
+) (backend.DeleteRequest, bool) {
+	var doc struct {
+		XMLName xml.Name `xml:"Delete"`
+		Quiet   string
+		Objects []struct {
+			backend.ObjectIdentifier
+			Keys []string `xml:"Key"`
+		} `xml:"Object"`
+	}
+	var req backend.DeleteRequest
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Objects) == 0 || len(doc.Objects) > 1000 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return req, false
+	}
+	req.Quiet = strings.EqualFold(doc.Quiet, "true")
+	directory := strings.HasSuffix(bucket, "--x-s3")
+	for _, item := range doc.Objects {
+		obj := item.ObjectIdentifier
+		if len(item.Keys) != 1 ||
+			!directory && !h.options.Ceph && (obj.LastModifiedTime != "" || obj.Size != nil) {
+			backend.WriteDetailedError(w, 400, *malformedConfig)
+			return req, false
+		}
+		obj.Key = item.Keys[0]
+		if obj.Key == "" {
+			backend.WriteError(w, 400, "UserKeyMustBeSpecified", "User key must be specified.")
+			return req, false
+		}
+		if len(obj.Key) > 1024 {
+			backend.WriteDetailedError(
+				w,
+				400,
+				backend.ErrorResponse{
+					Code:           "KeyTooLongError",
+					Message:        "Your key is too long",
+					Size:           len(obj.Key),
+					MaxSizeAllowed: 1024,
+				},
+			)
+			return req, false
+		}
+		req.Objects = append(req.Objects, obj)
+	}
+	const header = "x-amz-bypass-governance-retention"
+	if !h.options.Ceph && strings.EqualFold(r.Header.Get(header), "true") {
+		if b, exists := h.backend.GetBucket(bucket); exists && !b.ObjectLockEnabled {
+			backend.WriteInvalidArgument(
+				w,
+				header,
+				nil,
+				header+" is only applicable to Object Lock enabled buckets.",
+			)
+			return req, false
+		}
+	}
+	return req, true
 }
 
 func validateMetadata(w http.ResponseWriter, metadata map[string]string) bool {

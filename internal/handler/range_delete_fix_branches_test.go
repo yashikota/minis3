@@ -53,7 +53,7 @@ func TestDeleteNonexistentKeyWithVersionIdReturns204(t *testing.T) {
 		h,
 		newRequest(
 			http.MethodDelete,
-			"http://example.test/delete-missing-versioned/missing?versionId=some-version-id",
+			"http://example.test/delete-missing-versioned/missing?versionId="+backend.GenerateVersionId(),
 			"",
 			nil,
 		),

@@ -29,6 +29,9 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	}
 	if action != "" {
 		switch action {
+		case "CreateStack", "DescribeStacks", "DeleteStack", "DescribeStackResource", "DescribeStackResources", "ListStacks", "UpdateStack", "DescribeStackEvents":
+			h.handleBucketStack(w, r, action)
+			return
 		case "DescribeRegions":
 			describeRegions(w)
 			return

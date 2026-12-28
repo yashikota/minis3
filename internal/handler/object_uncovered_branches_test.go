@@ -200,7 +200,7 @@ func TestHandleObjectReadDeleteHeadAdditionalBranchesUncovered(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodDelete,
-				"http://example.test/obj-rdh/k?versionId=nope",
+				"http://example.test/obj-rdh/k?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),

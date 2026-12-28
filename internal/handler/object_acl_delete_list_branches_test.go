@@ -629,7 +629,7 @@ func TestObjectTaggingAdditionalBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodDelete,
-				"http://example.test/tag-branch/k?tagging&versionId=missing",
+				"http://example.test/tag-branch/k?tagging&versionId="+backend.GenerateVersionId(),
 				"",
 				ownerHeaders,
 			),

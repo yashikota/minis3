@@ -49,12 +49,16 @@ var (
 // silently: unknown elements, unknown condition operators, malformed values,
 // unknown s3 actions, and statements missing a required element.
 func ValidateBucketPolicy(policy, bucketName string) error {
-	return validateBucketPolicy(policy, bucketName, nil)
+	return validateBucketPolicy(policy, bucketName, nil, "")
 }
 
 // A non-nil directory selects the S3 API's resource and principal checks.
 // The caller holds the backend lock while validating the role references.
-func validateBucketPolicy(policy, bucketName string, roles map[string]*IAMRole) error {
+func validateBucketPolicy(
+	policy, bucketName string,
+	roles map[string]*IAMRole,
+	directoryARN string,
+) error {
 	if roles != nil && !strings.HasPrefix(strings.TrimSpace(policy), "{") {
 		return policyError("Policies must be valid JSON and the first byte must be '{'")
 	}
@@ -124,14 +128,14 @@ func validateBucketPolicy(policy, bucketName string, roles map[string]*IAMRole) 
 				return err
 			}
 		}
-		if err := validatePolicyStatement(stmt, bucketName); err != nil {
+		if err := validatePolicyStatement(stmt, bucketName, directoryARN); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validatePolicyStatement(stmt map[string]any, bucketName string) error {
+func validatePolicyStatement(stmt map[string]any, bucketName, directoryARN string) error {
 	for field := range stmt {
 		if !policyStatementField[field] {
 			return policyError("Unknown field %s", field)
@@ -173,6 +177,12 @@ func validatePolicyStatement(stmt map[string]any, bucketName string) error {
 		return policyError("Policy has invalid action")
 	}
 	for _, action := range actions {
+		if directoryARN != "" {
+			if !strings.EqualFold(action, "s3express:CreateSession") {
+				return policyError("Policy has invalid action")
+			}
+			continue
+		}
 		if err := validatePolicyAction(action); err != nil {
 			return &PolicyValidationError{Message: err.Error(), Detail: action}
 		}
@@ -194,6 +204,12 @@ func validatePolicyStatement(stmt map[string]any, bucketName string) error {
 			return policyError("Policy has invalid resource")
 		}
 		for _, resource := range resources {
+			if directoryARN != "" {
+				if resource != directoryARN {
+					return policyError("Policy has invalid resource")
+				}
+				continue
+			}
 			if err := validatePolicyResource(resource, bucketName); err != nil {
 				return &PolicyValidationError{Message: err.Error(), Detail: resource}
 			}

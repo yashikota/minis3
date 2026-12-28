@@ -93,6 +93,15 @@ func (h *Handler) handlePutObjectLockConfiguration(
 			n    *int
 		}{{"Days", fields.Days}, {"Years", fields.Years}} {
 			if unit.n != nil && *unit.n <= 0 {
+				if h.options.Ceph {
+					backend.WriteError(
+						w,
+						400,
+						"InvalidRetentionPeriod",
+						"Default retention period must be a positive integer value.",
+					)
+					return
+				}
 				v := strconv.Itoa(*unit.n)
 				invalidObjectArgument(
 					w,
