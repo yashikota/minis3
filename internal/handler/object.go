@@ -429,33 +429,30 @@ func inferChecksumAlgorithmFromTrailer(trailer string) string {
 	return ""
 }
 
-// getPartData returns the data slice and size for a specific part number of a multipart object.
+// getPartData returns the body and size for a specific part number of a multipart object.
 // Returns (data, size, partInfo, found). If the object has no parts or the part number is invalid, found is false.
 func getPartData(
 	obj *backend.Object,
 	partNumber int,
-) ([]byte, int64, *backend.ObjectPart, bool) {
+) (backend.Body, int64, *backend.ObjectPart, bool) {
 	if len(obj.Parts) == 0 {
 		// Non-multipart object: PartNumber=1 returns entire object
 		if partNumber == 1 {
-			return obj.Data, obj.Size, nil, true
+			return obj.Body(), obj.Size, nil, true
 		}
-		return nil, 0, nil, false
+		return backend.Body{}, 0, nil, false
 	}
 
 	var offset int64
 	for _, p := range obj.Parts {
 		if p.PartNumber == partNumber {
 			end := offset + p.Size
-			if end > int64(len(obj.Data)) {
-				end = int64(len(obj.Data))
-			}
 			partCopy := p
-			return obj.Data[offset:end], p.Size, &partCopy, true
+			return obj.Body().Slice(offset, end), p.Size, &partCopy, true
 		}
 		offset += p.Size
 	}
-	return nil, 0, nil, false
+	return backend.Body{}, 0, nil, false
 }
 
 // parseExpires parses the Expires header value.
@@ -1369,7 +1366,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		var part *backend.ObjectPart
 		var start int64
 		size := obj.Size
-		data := obj.Data
+		data := obj.Body()
 		partial := query.Has("partNumber")
 		rangeHeader := r.Header.Get("Range")
 		if partial && rangeHeader != "" {
@@ -1480,7 +1477,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 			if rangeErr == nil {
 				start, size, partial = first, last-first+1, true
-				data = obj.Data[first : last+1]
+				data = data.Slice(first, last+1)
 			}
 		}
 
@@ -1543,7 +1540,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			w.WriteHeader(http.StatusOK)
 		}
 		if r.Method == http.MethodGet {
-			_, _ = w.Write(data)
+			_, _ = data.WriteTo(w)
 		}
 
 	case http.MethodDelete:
@@ -2284,6 +2281,8 @@ func (h *Handler) handleCopyObject(
 				"NoSuchVersion",
 				"The specified version does not exist.",
 			)
+		} else if errors.Is(err, backend.ErrCopyTooLarge) {
+			writeOversizedCopy(w)
 		} else if errors.Is(err, backend.ErrCopySourceDeleteMarker) {
 			backend.WriteError(
 				w,
@@ -3174,4 +3173,16 @@ func validWriteCondition(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+func writeOversizedCopy(w http.ResponseWriter) {
+	backend.WriteError(
+		w,
+		http.StatusBadRequest,
+		"InvalidRequest",
+		fmt.Sprintf(
+			"The specified copy source is larger than the maximum allowable size for a copy source: %d",
+			backend.MaxCopySize,
+		),
+	)
 }

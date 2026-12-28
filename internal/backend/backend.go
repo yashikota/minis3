@@ -118,9 +118,10 @@ type Object struct {
 	ETag              string
 	Size              int64
 	ContentType       string
-	Data              []byte // nil for DeleteMarker
-	ChecksumAlgorithm string // S3 checksum algorithm
-	ChecksumType      string // FULL_OBJECT or COMPOSITE
+	segments          [][]byte // immutable, used instead of Data for segmented bodies
+	Data              []byte   // nil for DeleteMarker
+	ChecksumAlgorithm string   // S3 checksum algorithm
+	ChecksumType      string   // FULL_OBJECT or COMPOSITE
 	ChecksumCRC32     string
 	ChecksumCRC32C    string
 	ChecksumCRC64NVME string

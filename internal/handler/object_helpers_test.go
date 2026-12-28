@@ -428,11 +428,12 @@ func TestInferChecksumAlgorithmFromTrailer(t *testing.T) {
 
 func TestGetPartData(t *testing.T) {
 	t.Parallel()
+	bodyString := func(body backend.Body) string { var b bytes.Buffer; _, _ = body.WriteTo(&b); return b.String() }
 	obj := &backend.Object{Data: []byte("hello"), Size: 5}
-	if data, size, _, ok := getPartData(obj, 1); !ok || string(data) != "hello" || size != 5 {
+	if data, size, _, ok := getPartData(obj, 1); !ok || bodyString(data) != "hello" || size != 5 {
 		t.Fatalf(
 			"unexpected non-multipart part 1 result: data=%q size=%d ok=%v",
-			string(data),
+			bodyString(data),
 			size,
 			ok,
 		)
@@ -448,9 +449,14 @@ func TestGetPartData(t *testing.T) {
 			{PartNumber: 2, Size: 4},
 		},
 	}
-	if data, size, _, ok := getPartData(multipartObj, 2); !ok || string(data) != "cdef" ||
+	if data, size, _, ok := getPartData(multipartObj, 2); !ok || bodyString(data) != "cdef" ||
 		size != 4 {
-		t.Fatalf("unexpected multipart part result: data=%q size=%d ok=%v", string(data), size, ok)
+		t.Fatalf(
+			"unexpected multipart part result: data=%q size=%d ok=%v",
+			bodyString(data),
+			size,
+			ok,
+		)
 	}
 
 	clampedObj := &backend.Object{
@@ -460,10 +466,14 @@ func TestGetPartData(t *testing.T) {
 			{PartNumber: 2, Size: 5},
 		},
 	}
-	if data, size, _, ok := getPartData(clampedObj, 2); !ok || string(data) != "c" || size != 5 {
+	if data, size, _, ok := getPartData(
+		clampedObj,
+		2,
+	); !ok || bodyString(data) != "c" ||
+		size != 5 {
 		t.Fatalf(
 			"unexpected clamped multipart part result: data=%q size=%d ok=%v",
-			string(data),
+			bodyString(data),
 			size,
 			ok,
 		)
