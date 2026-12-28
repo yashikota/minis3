@@ -18,6 +18,8 @@ import (
 
 // Handler handles HTTP requests for S3 operations.
 type Handler struct {
+	stackMu sync.Mutex
+	stacks  map[string]*bucketStack
 	options Options
 	backend *backend.Backend
 
