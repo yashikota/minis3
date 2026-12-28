@@ -43,7 +43,19 @@ func (k *KMSRegistry) create(scope, description, spec, usage, manager, id string
 	}
 	arn := scope + "key/" + id
 	parts := strings.Split(strings.TrimSuffix(scope, ":"), ":")
-	key := KMSKey{AWSAccountId: parts[len(parts)-1], KeyId: id, Arn: arn, Description: description, KeyState: "Enabled", Enabled: true, KeySpec: spec, KeyUsage: usage, KeyManager: manager, Origin: "AWS_KMS", CreationDate: time.Now().Unix()}
+	key := KMSKey{
+		AWSAccountId: parts[len(parts)-1],
+		KeyId:        id,
+		Arn:          arn,
+		Description:  description,
+		KeyState:     "Enabled",
+		Enabled:      true,
+		KeySpec:      spec,
+		KeyUsage:     usage,
+		KeyManager:   manager,
+		Origin:       "AWS_KMS",
+		CreationDate: time.Now().Unix(),
+	}
 	k.keys[arn] = key
 	return key
 }
@@ -74,8 +86,16 @@ func (k *KMSRegistry) SetPolicy(scope, id, policy string) bool {
 }
 
 func (key KMSKey) ExplicitDeny(principal *PolicyPrincipal, action string) string {
-	if EvaluateBucketPolicy(key.Policy, PolicyEvalContext{Principal: principal, Action: action, Resource: key.Arn}) {
-		return fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %s with an explicit deny in a resource-based policy", principal.ARN, action, key.Arn)
+	if EvaluateBucketPolicy(
+		key.Policy,
+		PolicyEvalContext{Principal: principal, Action: action, Resource: key.Arn},
+	) {
+		return fmt.Sprintf(
+			"User: %s is not authorized to perform: %s on resource: %s with an explicit deny in a resource-based policy",
+			principal.ARN,
+			action,
+			key.Arn,
+		)
 	}
 	return ""
 }
@@ -149,7 +169,8 @@ func (k *KMSRegistry) Transition(scope, id, op string, days int) (KMSKey, string
 	if !ok {
 		return key, "NotFoundException"
 	}
-	if key.KeyManager == "AWS" || (key.KeyState == "PendingDeletion") != (op == "CancelKeyDeletion") {
+	if key.KeyManager == "AWS" ||
+		(key.KeyState == "PendingDeletion") != (op == "CancelKeyDeletion") {
 		return key, "KMSInvalidStateException"
 	}
 	switch op {

@@ -435,9 +435,14 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 		)
 		requireStatus(t, wDeleteNoBucket, http.StatusMethodNotAllowed)
 		requireS3ErrorCode(t, wDeleteNoBucket, "MethodNotAllowed")
-		wDeleteOK := doRequest(h, newRequest(http.MethodPut, "http://example.test/src-log?logging", "<BucketLoggingStatus/>",
-			map[string]string{"Authorization": authHeader("minis3-access-key")},
-		),
+		wDeleteOK := doRequest(
+			h,
+			newRequest(
+				http.MethodPut,
+				"http://example.test/src-log?logging",
+				"<BucketLoggingStatus/>",
+				map[string]string{"Authorization": authHeader("minis3-access-key")},
+			),
 		)
 		requireStatus(t, wDeleteOK, http.StatusOK)
 	})

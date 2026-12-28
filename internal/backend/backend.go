@@ -548,7 +548,12 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 // resolving keys of IAM users created through the IAM API to those users.
 func (b *Backend) PrincipalForAccessKey(accessKey string) *PolicyPrincipal {
 	if s, ok := b.RoleSession(accessKey); ok {
-		return &PolicyPrincipal{AccessKey: accessKey, AccountID: s.Account, ARN: s.RoleARN, CanonicalID: OwnerForAccessKey(accessKey).ID}
+		return &PolicyPrincipal{
+			AccessKey:   accessKey,
+			AccountID:   s.Account,
+			ARN:         s.RoleARN,
+			CanonicalID: OwnerForAccessKey(accessKey).ID,
+		}
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -574,14 +579,37 @@ func writeError(
 	xmlMarshal func(any) ([]byte, error),
 	logFatalf func(string, ...any),
 ) {
-	writeErrorResponse(w, code, ErrorResponse{Code: s3Code, Message: message}, xmlMarshal, logFatalf)
+	writeErrorResponse(
+		w,
+		code,
+		ErrorResponse{Code: s3Code, Message: message},
+		xmlMarshal,
+		logFatalf,
+	)
 }
 
 func WriteInvalidArgument(w http.ResponseWriter, name string, value *string, message string) {
-	writeErrorResponse(w, http.StatusBadRequest, ErrorResponse{Code: "InvalidArgument", Message: message, ArgumentName: name, ArgumentValue: value}, xml.Marshal, log.Fatalf)
+	writeErrorResponse(
+		w,
+		http.StatusBadRequest,
+		ErrorResponse{
+			Code:          "InvalidArgument",
+			Message:       message,
+			ArgumentName:  name,
+			ArgumentValue: value,
+		},
+		xml.Marshal,
+		log.Fatalf,
+	)
 }
 
-func writeErrorResponse(w http.ResponseWriter, code int, resp ErrorResponse, xmlMarshal func(any) ([]byte, error), logFatalf func(string, ...any)) {
+func writeErrorResponse(
+	w http.ResponseWriter,
+	code int,
+	resp ErrorResponse,
+	xmlMarshal func(any) ([]byte, error),
+	logFatalf func(string, ...any),
+) {
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(code)
 	resp.RequestID = w.Header().Get("x-amz-request-id")

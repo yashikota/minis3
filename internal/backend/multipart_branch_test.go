@@ -367,7 +367,12 @@ func TestCompleteMultipartUploadDuplicatePartNumberRejected(t *testing.T) {
 	if !errors.Is(err, ErrInvalidPartOrder) || obj != nil {
 		t.Fatalf("duplicate completion: %v, %v", obj, err)
 	}
-	obj, err = b.CompleteMultipartUpload("complete-duplicate-part", "obj", upload.UploadId, []CompletePart{{PartNumber: 1, ETag: last.ETag}})
+	obj, err = b.CompleteMultipartUpload(
+		"complete-duplicate-part",
+		"obj",
+		upload.UploadId,
+		[]CompletePart{{PartNumber: 1, ETag: last.ETag}},
+	)
 	if err != nil || string(obj.Data) != "AAAAAAAA" {
 		t.Fatalf("retry with latest ETag: %v, %v", obj, err)
 	}

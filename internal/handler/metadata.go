@@ -32,7 +32,9 @@ type metadataInput struct {
 
 var errMetadataPassRole = errors.New("metadata role belongs to another account")
 
-var metadataKeyARN = regexp.MustCompile(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`)
+var metadataKeyARN = regexp.MustCompile(
+	`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`,
+)
 
 func (in *metadataInput) table(kind string) (backend.MetadataTable, string) {
 	var t backend.MetadataTable
@@ -54,12 +56,14 @@ func (in *metadataInput) table(kind string) (backend.MetadataTable, string) {
 			return t, "Request invalid"
 		}
 	} else {
-		if in.RecordExpiration != nil || in.ConfigurationState != "ENABLED" && in.ConfigurationState != "DISABLED" {
+		if in.RecordExpiration != nil ||
+			in.ConfigurationState != "ENABLED" && in.ConfigurationState != "DISABLED" {
 			return t, "Request invalid"
 		}
 		t.Enabled = in.ConfigurationState == "ENABLED"
 	}
-	if in.EncryptionConfiguration != nil && in.EncryptionConfiguration.SseAlgorithm != "AES256" && in.EncryptionConfiguration.SseAlgorithm != "aws:kms" {
+	if in.EncryptionConfiguration != nil && in.EncryptionConfiguration.SseAlgorithm != "AES256" &&
+		in.EncryptionConfiguration.SseAlgorithm != "aws:kms" {
 		return t, "Request invalid"
 	}
 	if in.Role != nil {
@@ -90,11 +94,26 @@ func (in *metadataInput) table(kind string) (backend.MetadataTable, string) {
 	return t, ""
 }
 
-func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request, bucket *backend.Bucket, c configuration) {
+func (h *Handler) handleMetadata(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket *backend.Bucket,
+	c configuration,
+) {
 	name := bucket.Name
 	if c.query == "metadataTable" {
 		op := c.operation(r.Method, "").Name
-		backend.WriteError(w, 405, "V1APIsNotAllowed", "The V1 "+op+" API operation isn't available for this account. Use the corresponding V2 "+strings.Replace(op, "Table", "", 1)+" API operation instead.")
+		backend.WriteError(
+			w,
+			405,
+			"V1APIsNotAllowed",
+			"The V1 "+op+" API operation isn't available for this account. Use the corresponding V2 "+strings.Replace(
+				op,
+				"Table",
+				"",
+				1,
+			)+" API operation instead.",
+		)
 		return
 	}
 	var err error
@@ -124,9 +143,25 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request, bucket 
 	case errMetadataPassRole:
 		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
 	case backend.ErrMetadataMissing:
-		backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "MetadataConfigurationNotFound", Message: "The metadata configuration was not found", BucketName: name})
+		backend.WriteDetailedError(
+			w,
+			404,
+			backend.ErrorResponse{
+				Code:       "MetadataConfigurationNotFound",
+				Message:    "The metadata configuration was not found",
+				BucketName: name,
+			},
+		)
 	case backend.ErrMetadataExists:
-		backend.WriteDetailedError(w, 409, backend.ErrorResponse{Code: "MetadataConfigurationAlreadyExists", Message: "The metadata configuration already exists", BucketName: name})
+		backend.WriteDetailedError(
+			w,
+			409,
+			backend.ErrorResponse{
+				Code:       "MetadataConfigurationAlreadyExists",
+				Message:    "The metadata configuration already exists",
+				BucketName: name,
+			},
+		)
 	case backend.ErrMetadataPending:
 		message := "You can't perform this operation while the journal table is being created. Wait for your journal table status to transition to ACTIVE, and then try again."
 		if c.query == "metadataJournalTable" {
@@ -144,7 +179,11 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request, bucket 
 	}
 }
 
-func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configuration) (string, error) {
+func (h *Handler) putMetadata(
+	bucket *backend.Bucket,
+	r *http.Request,
+	c configuration,
+) (string, error) {
 	var in struct {
 		XMLName                                                                              xml.Name `xml:"MetadataConfiguration"`
 		JournalTableConfiguration, InventoryTableConfiguration, AnnotationTableConfiguration *metadataInput
@@ -181,7 +220,9 @@ func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configu
 		// Passing a role to S3 is restricted to roles in the caller's account.
 		if part.kind == "annotation" && part.input != nil && part.input.Role != nil {
 			arn := strings.SplitN(*part.input.Role, ":", 6)
-			if len(arn) == 6 && arn[0] == "arn" && arn[2] == "iam" && strings.HasPrefix(arn[5], "role/") && arn[4] != backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID {
+			if len(arn) == 6 && arn[0] == "arn" && arn[2] == "iam" &&
+				strings.HasPrefix(arn[5], "role/") &&
+				arn[4] != backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID {
 				return "", errMetadataPassRole
 			}
 		}
@@ -239,7 +280,11 @@ func writeMetadata(w http.ResponseWriter, b *backend.Bucket) {
 	out := &doc.MetadataConfigurationResult
 	dst := &out.DestinationResult
 	dst.TableBucketType = "aws"
-	dst.TableBucketArn = fmt.Sprintf("arn:aws:s3tables:%s:%s:bucket/aws-s3", bucketRegion(b.Location), backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID)
+	dst.TableBucketArn = fmt.Sprintf(
+		"arn:aws:s3tables:%s:%s:bucket/aws-s3",
+		bucketRegion(b.Location),
+		backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID,
+	)
 	dst.TableNamespace = "b_" + b.Name
 	now := time.Now()
 	makeTable := func(kind string, t backend.MetadataTable) metadataTableResult {
@@ -254,7 +299,10 @@ func writeMetadata(w http.ResponseWriter, b *backend.Bucket) {
 		// minis3 cannot assume an external IAM role to read object annotations.
 		if kind == "annotation" {
 			table.TableStatus = "FAILED"
-			table.Error = &metadataTableError{ErrorCode: "InsufficientAnnotationRolePermissions", ErrorMessage: "The annotation role does not have sufficient permissions. Ensure the role grants s3:GetObjectAnnotation, s3:GetObjectVersionAnnotation, s3:ListBucket, and s3:ListBucketVersions on the bucket, and that the role's trust policy allows metadata.s3.amazonaws.com to assume it. If the bucket or its objects/annotations are encrypted with a KMS key, ensure the role also has kms:Decrypt permission. Additionally, ensure that the KMS key used to encrypt the bucket still exists, is active and has a resource policy granting access to the S3 service principals. To create a new S3 Metadata table, you must delete the S3 Metadata configuration for this bucket, and then create a new S3 Metadata configuration."}
+			table.Error = &metadataTableError{
+				ErrorCode:    "InsufficientAnnotationRolePermissions",
+				ErrorMessage: "The annotation role does not have sufficient permissions. Ensure the role grants s3:GetObjectAnnotation, s3:GetObjectVersionAnnotation, s3:ListBucket, and s3:ListBucketVersions on the bucket, and that the role's trust policy allows metadata.s3.amazonaws.com to assume it. If the bucket or its objects/annotations are encrypted with a KMS key, ensure the role also has kms:Decrypt permission. Additionally, ensure that the KMS key used to encrypt the bucket still exists, is active and has a resource policy granting access to the S3 service principals. To create a new S3 Metadata table, you must delete the S3 Metadata configuration for this bucket, and then create a new S3 Metadata configuration.",
+			}
 			return table
 		}
 		if m.JournalReady(now) {

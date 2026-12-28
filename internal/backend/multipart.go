@@ -7,7 +7,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-
 	"sort"
 	"strings"
 	"time"
@@ -233,7 +232,11 @@ type CompletionCheck struct {
 
 // CompleteMultipartUploadChecked validates the same parts and current version
 // that will be used for the write, so no concurrent writer can invalidate a check.
-func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId string, parts []CompletePart, check CompletionCheck) (*Object, error) {
+func (b *Backend) CompleteMultipartUploadChecked(
+	bucketName, key, uploadId string,
+	parts []CompletePart,
+	check CompletionCheck,
+) (*Object, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -284,7 +287,11 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	for _, p := range parts {
 		uploadedPart, exists := upload.Parts[p.PartNumber]
 		if !exists {
-			return nil, &MultipartPartError{Cause: ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
+			return nil, &MultipartPartError{
+				Cause:  ErrInvalidPart,
+				Number: p.PartNumber,
+				ETag:   strings.Trim(p.ETag, `"`),
+			}
 		}
 
 		// Normalize ETags for comparison (remove quotes if present)
@@ -292,13 +299,22 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 		uploadedETag := strings.Trim(uploadedPart.ETag, "\"")
 
 		if requestETag != uploadedETag {
-			return nil, &MultipartPartError{Cause: ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
+			return nil, &MultipartPartError{
+				Cause:  ErrInvalidPart,
+				Number: p.PartNumber,
+				ETag:   strings.Trim(p.ETag, `"`),
+			}
 		}
 
 		// Check minimum part size (5MB) for all parts except the last one
 		if p.PartNumber != parts[len(parts)-1].PartNumber &&
 			uploadedPart.Size < 5*1024*1024 {
-			return nil, &MultipartPartError{Cause: ErrEntityTooSmall, Number: p.PartNumber, ETag: uploadedETag, Size: uploadedPart.Size}
+			return nil, &MultipartPartError{
+				Cause:  ErrEntityTooSmall,
+				Number: p.PartNumber,
+				ETag:   uploadedETag,
+				Size:   uploadedPart.Size,
+			}
 		}
 
 		combinedData.Write(uploadedPart.Data)
@@ -577,7 +593,8 @@ func (b *Backend) AbortMultipartUpload(bucketName, key, uploadId string) error {
 
 	// Retrying an abort of an issued upload is idempotent, including
 	// when a completion won the race. Unknown IDs still fail.
-	if done := b.completedUploads[uploadId]; done != nil && done.Bucket == bucketName && done.Key == key {
+	if done := b.completedUploads[uploadId]; done != nil && done.Bucket == bucketName &&
+		done.Key == key {
 		return nil
 	}
 	upload, ok := b.uploads[uploadId]

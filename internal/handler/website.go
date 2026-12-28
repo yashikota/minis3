@@ -14,14 +14,25 @@ import (
 // required string elements from explicitly empty ones. Check the document tree
 // before validating the values, including the repeated RoutingRule element.
 var websiteElements = map[string][]string{
-	"WebsiteConfiguration":  {"IndexDocument", "ErrorDocument", "RedirectAllRequestsTo", "RoutingRules"},
+	"WebsiteConfiguration": {
+		"IndexDocument",
+		"ErrorDocument",
+		"RedirectAllRequestsTo",
+		"RoutingRules",
+	},
 	"IndexDocument":         {"Suffix"},
 	"ErrorDocument":         {"Key"},
 	"RedirectAllRequestsTo": {"HostName", "Protocol"},
 	"RoutingRules":          {"RoutingRule"},
 	"RoutingRule":           {"Condition", "Redirect"},
 	"Condition":             {"KeyPrefixEquals", "HttpErrorCodeReturnedEquals"},
-	"Redirect":              {"HostName", "Protocol", "HttpRedirectCode", "ReplaceKeyPrefixWith", "ReplaceKeyWith"},
+	"Redirect": {
+		"HostName",
+		"Protocol",
+		"HttpRedirectCode",
+		"ReplaceKeyPrefixWith",
+		"ReplaceKeyWith",
+	},
 }
 
 func websiteShape(body []byte) bool {
@@ -64,7 +75,12 @@ func websiteShape(body []byte) bool {
 
 func validateWebsite(c *backend.WebsiteConfiguration) *backend.ErrorResponse {
 	arg := func(name, value, message string) *backend.ErrorResponse {
-		return &backend.ErrorResponse{Code: "InvalidArgument", ArgumentName: name, ArgumentValue: &value, Message: message}
+		return &backend.ErrorResponse{
+			Code:          "InvalidArgument",
+			ArgumentName:  name,
+			ArgumentValue: &value,
+			Message:       message,
+		}
 	}
 	invalid := func(message string) *backend.ErrorResponse {
 		return &backend.ErrorResponse{Code: "InvalidRequest", Message: message}
@@ -73,10 +89,16 @@ func validateWebsite(c *backend.WebsiteConfiguration) *backend.ErrorResponse {
 	validProtocol := func(s string) bool { return s == "" || s == "http" || s == "https" }
 	if all := c.RedirectAllRequestsTo; all != nil {
 		if c.IndexDocument != nil || c.ErrorDocument != nil || len(c.RoutingRules) > 0 {
-			return arg("RedirectAllRequestsTo", "not null", "RedirectAllRequestsTo cannot be provided in conjunction with other Routing Rules.")
+			return arg(
+				"RedirectAllRequestsTo",
+				"not null",
+				"RedirectAllRequestsTo cannot be provided in conjunction with other Routing Rules.",
+			)
 		}
 		if all.HostName == "" {
-			return invalid(`A host name must be provided to redirect all requests (e.g. "example.com").`)
+			return invalid(
+				`A host name must be provided to redirect all requests (e.g. "example.com").`,
+			)
 		}
 		if !validProtocol(all.Protocol) {
 			return invalid(protocolMessage)
@@ -84,7 +106,11 @@ func validateWebsite(c *backend.WebsiteConfiguration) *backend.ErrorResponse {
 		return nil
 	}
 	if c.IndexDocument == nil {
-		return arg("IndexDocument", "null", "A value for IndexDocument Suffix must be provided if RedirectAllRequestsTo is empty")
+		return arg(
+			"IndexDocument",
+			"null",
+			"A value for IndexDocument Suffix must be provided if RedirectAllRequestsTo is empty",
+		)
 	}
 	if suffix := c.IndexDocument.Suffix; suffix == "" || strings.Contains(suffix, "/") {
 		return arg("IndexDocument", suffix, "The IndexDocument Suffix is not well formed")
@@ -93,24 +119,38 @@ func validateWebsite(c *backend.WebsiteConfiguration) *backend.ErrorResponse {
 		return arg("ErrorDocument", "", "The ErrorDocument Key is not well formed")
 	}
 	if len(c.RoutingRules) > 50 {
-		return invalid(fmt.Sprintf("%d routing rules provided, the number of routing rules in a website configuration is limited to 50.", len(c.RoutingRules)))
+		return invalid(
+			fmt.Sprintf(
+				"%d routing rules provided, the number of routing rules in a website configuration is limited to 50.",
+				len(c.RoutingRules),
+			),
+		)
 	}
 	for _, rule := range c.RoutingRules {
 		if cond := rule.Condition; cond != nil {
 			if cond.HttpErrorCodeReturnedEquals == nil && cond.KeyPrefixEquals == "" {
-				return invalid("Condition cannot be empty. To redirect all requests without a condition, the condition element shouldn't be present.")
+				return invalid(
+					"Condition cannot be empty. To redirect all requests without a condition, the condition element shouldn't be present.",
+				)
 			}
 			if raw := cond.HttpErrorCodeReturnedEquals; raw != nil {
 				n := *raw
 				if n < 400 || (n > 417 && n < 500) || n > 505 {
-					return invalid(fmt.Sprintf("The provided HTTP error code (%d) is not valid. Valid codes are 4XX or 5XX.", n))
+					return invalid(
+						fmt.Sprintf(
+							"The provided HTTP error code (%d) is not valid. Valid codes are 4XX or 5XX.",
+							n,
+						),
+					)
 				}
 			}
 		}
 		to := rule.Redirect
 		if to.HostName != nil {
 			if *to.HostName == "" {
-				return invalid("The HostName cannot be blank. To redirect within the same domain, the element should not be present.")
+				return invalid(
+					"The HostName cannot be blank. To redirect within the same domain, the element should not be present.",
+				)
 			}
 			if strings.ContainsAny(*to.HostName, " \t\n\r") {
 				return invalid("The HostName cannot contain spaces.")
@@ -125,7 +165,12 @@ func validateWebsite(c *backend.WebsiteConfiguration) *backend.ErrorResponse {
 		if to.HttpRedirectCode != nil {
 			n := *to.HttpRedirectCode
 			if n < 301 || n > 308 || n == 306 {
-				return invalid(fmt.Sprintf("The provided HTTP redirect code (%d) is not valid. Valid codes are 3XX except 300.", n))
+				return invalid(
+					fmt.Sprintf(
+						"The provided HTTP redirect code (%d) is not valid. Valid codes are 3XX except 300.",
+						n,
+					),
+				)
 			}
 		}
 	}

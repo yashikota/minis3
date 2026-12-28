@@ -1,8 +1,6 @@
 package handler
 
 import (
-	"github.com/yashikota/minis3/internal/backend"
-
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -12,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 var queueName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}(\.fifo)?$`)
@@ -86,7 +86,10 @@ func (h *Handler) handleQueue(w http.ResponseWriter, r *http.Request, op string)
 	case "DeleteMessage":
 		h.backend.DeleteMessage(arn, in.ReceiptHandle)
 	case "ReceiveMessage":
-		if in.MaxNumberOfMessages < 1 || in.MaxNumberOfMessages > 10 || in.WaitTimeSeconds < 0 || in.WaitTimeSeconds > 20 || in.VisibilityTimeout < 0 || in.VisibilityTimeout > 43200 {
+		if in.MaxNumberOfMessages < 1 || in.MaxNumberOfMessages > 10 || in.WaitTimeSeconds < 0 ||
+			in.WaitTimeSeconds > 20 ||
+			in.VisibilityTimeout < 0 ||
+			in.VisibilityTimeout > 43200 {
 			fail("InvalidParameterValue", "Invalid receive parameters")
 			return
 		}
@@ -116,6 +119,7 @@ func (h *Handler) handleQueue(w http.ResponseWriter, r *http.Request, op string)
 	}
 	_ = json.NewEncoder(w).Encode(out)
 }
+
 func (h *Handler) handleTopic(w http.ResponseWriter, r *http.Request, action string) {
 	scope := h.serviceScope(r, "sns")
 	arn := iamFormValue(r, "TopicArn")
@@ -138,10 +142,20 @@ func (h *Handler) handleTopic(w http.ResponseWriter, r *http.Request, action str
 		data, _ := xml.Marshal(body)
 		result = string(data)
 	case "SetTopicAttributes":
-		h.backend.DestinationAttributes(arn, map[string]string{iamFormValue(r, "AttributeName"): iamFormValue(r, "AttributeValue")}, nil)
+		h.backend.DestinationAttributes(
+			arn,
+			map[string]string{iamFormValue(r, "AttributeName"): iamFormValue(r, "AttributeValue")},
+			nil,
+		)
 	case "DeleteTopic":
 		h.backend.DeleteDestination(arn)
 	}
 	w.Header().Set("Content-Type", "text/xml")
-	_, _ = fmt.Fprintf(w, `<%[1]sResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/">%[2]s<ResponseMetadata><RequestId>%[3]s</RequestId></ResponseMetadata></%[1]sResponse>`, action, result, backend.NewUUID())
+	_, _ = fmt.Fprintf(
+		w,
+		`<%[1]sResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/">%[2]s<ResponseMetadata><RequestId>%[3]s</RequestId></ResponseMetadata></%[1]sResponse>`,
+		action,
+		result,
+		backend.NewUUID(),
+	)
 }

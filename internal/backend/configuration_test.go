@@ -11,7 +11,15 @@ func TestConfigurationLimitsAndIsolation(t *testing.T) {
 	t.Parallel()
 	b := New()
 	const name = "settings"
-	if err := b.SetConfiguration(name, "metrics", "first", "test"); !errors.Is(err, ErrBucketNotFound) {
+	if err := b.SetConfiguration(
+		name,
+		"metrics",
+		"first",
+		"test",
+	); !errors.Is(
+		err,
+		ErrBucketNotFound,
+	) {
 		t.Fatalf("missing bucket: %v", err)
 	}
 	if err := b.CreateBucket(name); err != nil {
@@ -22,7 +30,15 @@ func TestConfigurationLimitsAndIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := b.SetConfiguration(name, "metrics", "extra", "two"); !errors.Is(err, ErrTooManyConfigurations) {
+	if err := b.SetConfiguration(
+		name,
+		"metrics",
+		"extra",
+		"two",
+	); !errors.Is(
+		err,
+		ErrTooManyConfigurations,
+	) {
 		t.Fatalf("limit: %v", err)
 	}
 	if err := b.SetConfiguration(name, "analytics", "extra", "independent"); err != nil {
@@ -43,7 +59,15 @@ func TestConfigurationLimitsAndIsolation(t *testing.T) {
 	if err := b.SetConfiguration(name, "metrics", "0", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetConfiguration(name, "metrics", "0", ""); !errors.Is(err, ErrNoSuchConfiguration) {
+	if err := b.SetConfiguration(
+		name,
+		"metrics",
+		"0",
+		"",
+	); !errors.Is(
+		err,
+		ErrNoSuchConfiguration,
+	) {
 		t.Fatalf("missing document: %v", err)
 	}
 	if err := b.SetConfiguration(name, "metrics", "extra", "three"); err != nil {
@@ -58,26 +82,48 @@ func TestMetadataUpdates(t *testing.T) {
 	if err := b.CreateBucket(name); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.CreateMetadata(name, BucketMetadata{Journal: MetadataTable{Expiration: "DISABLED", Algorithm: "AES256"}}); err != nil {
+	if err := b.CreateMetadata(
+		name,
+		BucketMetadata{Journal: MetadataTable{Expiration: "DISABLED", Algorithm: "AES256"}},
+	); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.UpdateBucket(name, func(bucket *Bucket) { bucket.Metadata.CreatedAt = time.Now().Add(time.Hour) }); err != nil {
+	if err := b.UpdateBucket(
+		name,
+		func(bucket *Bucket) { bucket.Metadata.CreatedAt = time.Now().Add(time.Hour) },
+	); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.UpdateMetadata(name, "inventory", MetadataTable{Enabled: true}); !errors.Is(err, ErrMetadataPending) {
+	if err := b.UpdateMetadata(
+		name,
+		"inventory",
+		MetadataTable{Enabled: true},
+	); !errors.Is(
+		err,
+		ErrMetadataPending,
+	) {
 		t.Fatal(err)
 	}
-	if err := b.UpdateBucket(name, func(bucket *Bucket) { bucket.Metadata.CreatedAt = time.Now().Add(-time.Hour) }); err != nil {
+	if err := b.UpdateBucket(
+		name,
+		func(bucket *Bucket) { bucket.Metadata.CreatedAt = time.Now().Add(-time.Hour) },
+	); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.UpdateMetadata(name, "journal", MetadataTable{Expiration: "ENABLED", Days: 10}); err != nil {
+	if err := b.UpdateMetadata(
+		name,
+		"journal",
+		MetadataTable{Expiration: "ENABLED", Days: 10},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.UpdateMetadata(name, "annotation", MetadataTable{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	bucket, _ := b.GetBucket(name)
-	if bucket.Metadata.Journal.Algorithm != "AES256" || bucket.Metadata.Journal.Days != 10 || !bucket.Metadata.Annotation.Enabled || bucket.Metadata.Inventory.Enabled {
+	if bucket.Metadata.Journal.Algorithm != "AES256" || bucket.Metadata.Journal.Days != 10 ||
+		!bucket.Metadata.Annotation.Enabled ||
+		bucket.Metadata.Inventory.Enabled {
 		t.Fatalf("unexpected metadata: %+v", bucket.Metadata)
 	}
 	if err := b.DeleteBucket(name); err != nil {

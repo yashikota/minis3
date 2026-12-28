@@ -206,14 +206,23 @@ func TestRestoreStateTransitions(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustCreateBucket(t, b, "archive")
-	if _, err := b.PutObject("archive", "key", []byte("data"), backend.PutObjectOptions{StorageClass: "GLACIER"}); err != nil {
+	if _, err := b.PutObject(
+		"archive",
+		"key",
+		[]byte("data"),
+		backend.PutObjectOptions{StorageClass: "GLACIER"},
+	); err != nil {
 		t.Fatal(err)
 	}
 	const target = "http://example.test/archive/key"
 	restore := func(tier string, want int) {
 		t.Helper()
 		body := "<RestoreRequest><Days>2</Days><GlacierJobParameters><Tier>" + tier + "</Tier></GlacierJobParameters></RestoreRequest>"
-		requireStatus(t, doRequest(h, newRequest(http.MethodPost, target+"?restore", body, nil)), want)
+		requireStatus(
+			t,
+			doRequest(h, newRequest(http.MethodPost, target+"?restore", body, nil)),
+			want,
+		)
 	}
 	restore("Instant", 400)
 	restore("Bulk", 202)
@@ -224,7 +233,12 @@ func TestRestoreStateTransitions(t *testing.T) {
 		t.Fatal(got)
 	}
 	requireStatus(t, doRequest(h, newRequest(http.MethodGet, target, "", nil)), 403)
-	if err := b.UpdateObject("archive", "key", "", func(o *backend.Object) { o.RestoreReadyAt = o.LastModified }); err != nil {
+	if err := b.UpdateObject(
+		"archive",
+		"key",
+		"",
+		func(o *backend.Object) { o.RestoreReadyAt = o.LastModified },
+	); err != nil {
 		t.Fatal(err)
 	}
 	w = doRequest(h, newRequest(http.MethodGet, target, "", nil))

@@ -36,7 +36,8 @@ func ValidVersionID(id string) bool {
 		return false
 	}
 	data, err := base64.RawURLEncoding.DecodeString(id)
-	return err == nil && len(data) == 24 && binary.BigEndian.Uint32(data[20:]) == crc32.ChecksumIEEE(data[:20])
+	return err == nil && len(data) == 24 &&
+		binary.BigEndian.Uint32(data[20:]) == crc32.ChecksumIEEE(data[:20])
 }
 
 // VersioningStatus represents the versioning state of a bucket.

@@ -67,7 +67,10 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 			fail("NotFoundException", "Key '"+in.KeyId+"' does not exist")
 			return
 		}
-		if msg := key.ExplicitDeny(h.backend.PrincipalForAccessKey(extractAccessKey(r)), "kms:"+op); msg != "" {
+		if msg := key.ExplicitDeny(
+			h.backend.PrincipalForAccessKey(extractAccessKey(r)),
+			"kms:"+op,
+		); msg != "" {
 			fail("AccessDeniedException", msg)
 			return
 		}
@@ -95,7 +98,13 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		if in.KeySpec == "" {
 			in.KeySpec = in.CustomerMasterKeySpec
 		}
-		out["KeyMetadata"] = kms.CreateWithPolicy(scope, in.Description, in.KeySpec, in.KeyUsage, in.Policy)
+		out["KeyMetadata"] = kms.CreateWithPolicy(
+			scope,
+			in.Description,
+			in.KeySpec,
+			in.KeyUsage,
+			in.Policy,
+		)
 	case "DescribeKey":
 		key, ok := kms.Resolve(scope, in.KeyId)
 		if !ok {
@@ -118,12 +127,13 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 			fail(code, "Cannot perform "+op+" on key "+in.KeyId)
 			return
 		}
-		if op == "ScheduleKeyDeletion" {
+		switch op {
+		case "ScheduleKeyDeletion":
 			out["KeyId"] = key.Arn
 			out["KeyState"] = key.KeyState
 			out["PendingWindowInDays"] = days
 			out["DeletionDate"] = key.DeletionDate
-		} else if op == "CancelKeyDeletion" {
+		case "CancelKeyDeletion":
 			out["KeyId"] = key.Arn
 		}
 	default:
@@ -147,7 +157,6 @@ func kmsError(code, message string) *backend.ErrorResponse {
 }
 
 func (h *Handler) resolveKMSKey(scope, id string) (string, *backend.ErrorResponse) {
-
 	if id == "" {
 		id = "alias/aws/s3"
 	}
@@ -166,19 +175,34 @@ func (h *Handler) resolveKMSKey(scope, id string) (string, *backend.ErrorRespons
 	case !key.Enabled:
 		return "", kmsError("KMS.DisabledException", key.Arn+" is disabled.")
 	case key.KeySpec != "SYMMETRIC_DEFAULT" || key.KeyUsage != "ENCRYPT_DECRYPT":
-		return "", kmsError("KMS.InvalidKeyUsageException", "You cannot generate a data key with an asymmetric CMK")
+		return "", kmsError(
+			"KMS.InvalidKeyUsageException",
+			"You cannot generate a data key with an asymmetric CMK",
+		)
 	default:
 		return key.Arn, nil
 	}
 }
 
 // Resolve at write time, so changing a bucket default or alias cannot rekey old data.
-func (h *Handler) resolveObjectKMS(w http.ResponseWriter, r *http.Request, bucket, key string, algorithm, id *string, customer string, settings *backend.KMSSettings) bool {
+func (h *Handler) resolveObjectKMS(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+	algorithm, id *string,
+	customer string,
+	settings *backend.KMSSettings,
+) bool {
 	var pairs map[string]string
 	if v := r.Header.Get(encryptionHeader + "-context"); v != "" {
 		raw, err := base64.StdEncoding.DecodeString(v)
 		if err != nil || json.Unmarshal(raw, &pairs) != nil || pairs == nil {
-			backend.WriteInvalidArgument(w, encryptionHeader+"-context", &v, "The header 'x-amz-server-side-encryption-context' shall be Base64-encoded UTF-8 string holding JSON which represents a string-string map")
+			backend.WriteInvalidArgument(
+				w,
+				encryptionHeader+"-context",
+				&v,
+				"The header 'x-amz-server-side-encryption-context' shall be Base64-encoded UTF-8 string holding JSON which represents a string-string map",
+			)
 			return false
 		}
 	}

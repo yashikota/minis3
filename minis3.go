@@ -86,7 +86,11 @@ func (m *Minis3) startTLS(addr, certFile, keyFile string, mixed bool) error {
 	if err != nil {
 		return err
 	}
-	return m.start(addr, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, mixed)
+	return m.start(
+		addr,
+		&tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		mixed,
+	)
 }
 
 func (m *Minis3) start(addr string, config *tls.Config, mixed bool) error {

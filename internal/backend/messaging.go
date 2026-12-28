@@ -36,7 +36,11 @@ func (b *Backend) CreateDestination(arn string, attrs, tags map[string]string) {
 		b.destinations = map[string]*destination{}
 	}
 	if b.destinations[arn] == nil {
-		d := &destination{attrs: map[string]string{}, tags: map[string]string{}, ready: make(chan struct{})}
+		d := &destination{
+			attrs: map[string]string{},
+			tags:  map[string]string{},
+			ready: make(chan struct{}),
+		}
 		maps.Copy(d.attrs, attrs)
 		maps.Copy(d.tags, tags)
 		b.destinations[arn] = d
@@ -52,7 +56,10 @@ func (b *Backend) DeleteDestination(arn string) {
 	}
 }
 
-func (b *Backend) DestinationAttributes(arn string, attrs, tags map[string]string) map[string]string {
+func (b *Backend) DestinationAttributes(
+	arn string,
+	attrs, tags map[string]string,
+) map[string]string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	d := b.destinations[arn]
@@ -77,7 +84,11 @@ func (b *Backend) DestinationAttributes(arn string, attrs, tags map[string]strin
 	return out
 }
 
-func (b *Backend) ReceiveMessages(arn string, limit int, visibility time.Duration) ([]Message, <-chan struct{}) {
+func (b *Backend) ReceiveMessages(
+	arn string,
+	limit int,
+	visibility time.Duration,
+) ([]Message, <-chan struct{}) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	d := b.destinations[arn]
@@ -105,7 +116,10 @@ func (b *Backend) DeleteMessage(arn, handle string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if d := b.destinations[arn]; d != nil && handle != "" {
-		d.messages = slices.DeleteFunc(d.messages, func(m Message) bool { return m.ReceiptHandle == handle })
+		d.messages = slices.DeleteFunc(
+			d.messages,
+			func(m Message) bool { return m.ReceiptHandle == handle },
+		)
 	}
 }
 
@@ -114,7 +128,14 @@ func (d *destination) send(body any) {
 	if err != nil {
 		return
 	}
-	d.messages = append(d.messages, Message{MessageId: rand.Text(), Body: string(raw), MD5OfBody: fmt.Sprintf("%x", md5.Sum(raw))})
+	d.messages = append(
+		d.messages,
+		Message{
+			MessageId: rand.Text(),
+			Body:      string(raw),
+			MD5OfBody: fmt.Sprintf("%x", md5.Sum(raw)),
+		},
+	)
 	close(d.ready)
 	d.ready = make(chan struct{})
 }
@@ -132,7 +153,15 @@ func (b *Backend) canPublishLocked(bucket *Bucket, arn string) bool {
 	if account == "" {
 		account = DefaultAccountID
 	}
-	ctx := PolicyEvalContext{Action: action, Resource: arn, Principal: &PolicyPrincipal{Service: "s3.amazonaws.com"}, ConditionKeys: map[string][]string{"aws:sourcearn": {"arn:aws:s3:::" + bucket.Name}, "aws:sourceaccount": {account}}}
+	ctx := PolicyEvalContext{
+		Action:    action,
+		Resource:  arn,
+		Principal: &PolicyPrincipal{Service: "s3.amazonaws.com"},
+		ConditionKeys: map[string][]string{
+			"aws:sourcearn":     {"arn:aws:s3:::" + bucket.Name},
+			"aws:sourceaccount": {account},
+		},
+	}
 	return EvaluateBucketPolicyAccess(d.attrs["Policy"], ctx) == PolicyEffectAllow
 }
 
@@ -140,7 +169,11 @@ const eventTimeLayout = "2006-01-02T15:04:05.000Z"
 
 // Validate every destination before publishing any test messages or replacing
 // the rules. A failed PUT leaves the previous configuration intact.
-func (b *Backend) SetNotifications(name, document string, rules []Notification, skip bool) (string, error) {
+func (b *Backend) SetNotifications(
+	name, document string,
+	rules []Notification,
+	skip bool,
+) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	bucket := b.buckets[name]
@@ -155,7 +188,16 @@ func (b *Backend) SetNotifications(name, document string, rules []Notification, 
 		}
 		for _, r := range rules {
 			if strings.HasPrefix(r.Destination, "arn:aws:sqs:") {
-				b.destinations[r.Destination].send(map[string]string{"Service": "Amazon S3", "Event": "s3:TestEvent", "Bucket": name, "Time": time.Now().UTC().Format(eventTimeLayout), "RequestId": rand.Text(), "HostId": rand.Text()})
+				b.destinations[r.Destination].send(
+					map[string]string{
+						"Service":   "Amazon S3",
+						"Event":     "s3:TestEvent",
+						"Bucket":    name,
+						"Time":      time.Now().UTC().Format(eventTimeLayout),
+						"RequestId": rand.Text(),
+						"HostId":    rand.Text(),
+					},
+				)
 			}
 		}
 	}
@@ -169,11 +211,15 @@ func (b *Backend) notifyLocked(bucket *Bucket, obj *Object, event string) {
 		return
 	}
 	for _, rule := range bucket.Notifications {
-		if !strings.HasPrefix(rule.Destination, "arn:aws:sqs:") || !strings.HasPrefix(obj.Key, rule.Prefix) || !strings.HasSuffix(obj.Key, rule.Suffix) {
+		if !strings.HasPrefix(rule.Destination, "arn:aws:sqs:") ||
+			!strings.HasPrefix(obj.Key, rule.Prefix) ||
+			!strings.HasSuffix(obj.Key, rule.Suffix) {
 			continue
 		}
 		match := slices.ContainsFunc(rule.Events, func(e string) bool {
-			return e == "s3:"+event || strings.HasSuffix(e, "*") && strings.HasPrefix("s3:"+event, strings.TrimSuffix(e, "*"))
+			return e == "s3:"+event ||
+				strings.HasSuffix(e, "*") &&
+					strings.HasPrefix("s3:"+event, strings.TrimSuffix(e, "*"))
 		})
 		if !match || !b.canPublishLocked(bucket, rule.Destination) {
 			continue
@@ -183,7 +229,10 @@ func (b *Backend) notifyLocked(bucket *Bucket, obj *Object, event string) {
 			region = "us-east-1"
 		}
 		b.sequence++
-		object := map[string]any{"key": strings.ReplaceAll(url.QueryEscape(obj.Key), "%2F", "/"), "sequencer": fmt.Sprintf("%016X", b.sequence)}
+		object := map[string]any{
+			"key":       strings.ReplaceAll(url.QueryEscape(obj.Key), "%2F", "/"),
+			"sequencer": fmt.Sprintf("%016X", b.sequence),
+		}
 		if obj.VersionId != "" {
 			object["versionId"] = obj.VersionId
 		}
@@ -191,13 +240,35 @@ func (b *Backend) notifyLocked(bucket *Bucket, obj *Object, event string) {
 			object["size"] = obj.Size
 			object["eTag"] = strings.Trim(obj.ETag, "\"")
 		}
-		s3 := map[string]any{"s3SchemaVersion": "1.0", "configurationId": rule.ID, "bucket": map[string]any{"name": bucket.Name, "arn": "arn:aws:s3:::" + bucket.Name, "ownerIdentity": map[string]string{"principalId": OwnerForAccessKey(bucket.OwnerAccessKey).ID}}, "object": object}
-		record := map[string]any{"eventVersion": "2.1", "eventSource": "aws:s3", "awsRegion": region, "eventTime": time.Now().UTC().Format(eventTimeLayout), "eventName": event, "s3": s3}
+		s3 := map[string]any{
+			"s3SchemaVersion": "1.0",
+			"configurationId": rule.ID,
+			"bucket": map[string]any{
+				"name": bucket.Name,
+				"arn":  "arn:aws:s3:::" + bucket.Name,
+				"ownerIdentity": map[string]string{
+					"principalId": OwnerForAccessKey(bucket.OwnerAccessKey).ID,
+				},
+			},
+			"object": object,
+		}
+		record := map[string]any{
+			"eventVersion": "2.1",
+			"eventSource":  "aws:s3",
+			"awsRegion":    region,
+			"eventTime":    time.Now().UTC().Format(eventTimeLayout),
+			"eventName":    event,
+			"s3":           s3,
+		}
 		b.destinations[rule.Destination].send(map[string]any{"Records": []any{record}})
 	}
 }
 
-func (b *Backend) recordRemovalLocked(bucket *Bucket, obj *Object, result *DeleteObjectVersionResult) {
+func (b *Backend) recordRemovalLocked(
+	bucket *Bucket,
+	obj *Object,
+	result *DeleteObjectVersionResult,
+) {
 	if result.IsDeleteMarker {
 		b.replicateLocked(bucket, result.DeletedObject)
 		b.notifyLocked(bucket, result.DeletedObject, "ObjectRemoved:DeleteMarkerCreated")

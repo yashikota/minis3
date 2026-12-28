@@ -17,7 +17,15 @@ func TestLifecycleXMLValidationAndPresence(t *testing.T) {
 	const expiry = "<Expiration><Days>2</Days></Expiration>"
 	put := func(rule string) string {
 		t.Helper()
-		w := doRequest(h, newRequest("PUT", path, "<LifecycleConfiguration><Rule><Status>Enabled</Status>"+rule+"</Rule></LifecycleConfiguration>", nil))
+		w := doRequest(
+			h,
+			newRequest(
+				"PUT",
+				path,
+				"<LifecycleConfiguration><Rule><Status>Enabled</Status>"+rule+"</Rule></LifecycleConfiguration>",
+				nil,
+			),
+		)
 		if w.Code == 200 {
 			return ""
 		}
@@ -63,14 +71,27 @@ func TestEarliestLifecycleDeadline(t *testing.T) {
 	now := time.Date(2026, 12, 31, 21, 0, 0, 0, time.UTC)
 	c := &backend.LifecycleConfiguration{}
 	for _, days := range []int{5, 1, 3} {
-		c.Rules = append(c.Rules, backend.LifecycleRule{ID: strconv.Itoa(days), Status: "Enabled", Expiration: &backend.LifecycleExpiration{Days: days}, AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{DaysAfterInitiation: days}})
+		c.Rules = append(
+			c.Rules,
+			backend.LifecycleRule{
+				ID:         strconv.Itoa(days),
+				Status:     "Enabled",
+				Expiration: &backend.LifecycleExpiration{Days: days},
+				AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{
+					DaysAfterInitiation: days,
+				},
+			},
+		)
 	}
 	want := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
 	id, date, ok := findLifecycleExpirationForObject(c, "key", &backend.Object{LastModified: now})
 	if !ok || id != "1" || !date.Equal(want) {
 		t.Fatalf("object got %s %v, want earliest rule at %v", id, date, want)
 	}
-	id, date = c.UploadAbort(&backend.MultipartUpload{Key: "key", Initiated: now.Format(time.RFC3339)}, 24*time.Hour)
+	id, date = c.UploadAbort(
+		&backend.MultipartUpload{Key: "key", Initiated: now.Format(time.RFC3339)},
+		24*time.Hour,
+	)
 	if id != "1" || !date.Equal(want) {
 		t.Fatalf("upload got %s %v, want earliest rule at %v", id, date, want)
 	}

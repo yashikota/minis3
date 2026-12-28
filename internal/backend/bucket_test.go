@@ -409,8 +409,24 @@ func TestCreateGeneralBucketInitialState(t *testing.T) {
 	t.Parallel()
 	b := New()
 	const name = "atomic-creation"
-	opts := CreateBucketOptions{Owner: "test", Location: "us-west-2", ObjectLock: true, Tags: map[string]string{"team": "red"}, ACL: CannedACLToPolicyForOwner("public-read", OwnerForAccessKey("test"), OwnerForAccessKey("test"))}
-	if err := b.CreateGeneralBucket(name, opts); !errors.Is(err, ErrInvalidBucketAclWithObjectOwnership) {
+	opts := CreateBucketOptions{
+		Owner:      "test",
+		Location:   "us-west-2",
+		ObjectLock: true,
+		Tags:       map[string]string{"team": "red"},
+		ACL: CannedACLToPolicyForOwner(
+			"public-read",
+			OwnerForAccessKey("test"),
+			OwnerForAccessKey("test"),
+		),
+	}
+	if err := b.CreateGeneralBucket(
+		name,
+		opts,
+	); !errors.Is(
+		err,
+		ErrInvalidBucketAclWithObjectOwnership,
+	) {
 		t.Fatal(err)
 	}
 	if _, exists := b.GetBucket(name); exists {
@@ -425,11 +441,17 @@ func TestCreateGeneralBucketInitialState(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := b.GetBucket(name)
-	if got.Tags["team"] != "red" || got.Location != opts.Location || got.OwnerAccessKey != opts.Owner || !got.ObjectLockEnabled || got.VersioningStatus != VersioningEnabled || got.ObjectOwnership != ObjectOwnershipBucketOwnerEnforced {
+	if got.Tags["team"] != "red" || got.Location != opts.Location ||
+		got.OwnerAccessKey != opts.Owner ||
+		!got.ObjectLockEnabled ||
+		got.VersioningStatus != VersioningEnabled ||
+		got.ObjectOwnership != ObjectOwnershipBucketOwnerEnforced {
 		t.Fatalf("wrong initial state: %+v", got)
 	}
 	block := got.PublicAccessBlock
-	if block == nil || !block.BlockPublicAcls || !block.IgnorePublicAcls || !block.BlockPublicPolicy || !block.RestrictPublicBuckets {
+	if block == nil || !block.BlockPublicAcls || !block.IgnorePublicAcls ||
+		!block.BlockPublicPolicy ||
+		!block.RestrictPublicBuckets {
 		t.Fatalf("public access settings: %+v", block)
 	}
 }

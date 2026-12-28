@@ -29,20 +29,53 @@ func TestBucketMetadata(t *testing.T) {
 	request("GET", path, "", 404, "MetadataConfigurationNotFound")
 	request("POST", path, "", 400, "MissingRequestBodyError")
 	request("POST", path, strings.Replace(metadata, "30", "6", 1), 400, "InvalidRequest")
-	request("PUT", "metadataJournalTable", strings.Replace(journal, "30", "6", 1), 400, "InvalidRequest")
-	request("PUT", "metadataAnnotationTable", "<AnnotationTableConfiguration><ConfigurationState>ENABLED</ConfigurationState><Role>arn:aws:iam::999999999999:role/external</Role></AnnotationTableConfiguration>", 403, "AccessDenied")
-	request("PUT", "metadataInventoryTable", strings.Replace(inventory, "</InventoryTableConfiguration>", "<EncryptionConfiguration><SseAlgorithm>aws:kms</SseAlgorithm><KmsKeyArn/></EncryptionConfiguration></InventoryTableConfiguration>", 1), 400, "InvalidRequest")
+	request(
+		"PUT",
+		"metadataJournalTable",
+		strings.Replace(journal, "30", "6", 1),
+		400,
+		"InvalidRequest",
+	)
+	request(
+		"PUT",
+		"metadataAnnotationTable",
+		"<AnnotationTableConfiguration><ConfigurationState>ENABLED</ConfigurationState><Role>arn:aws:iam::999999999999:role/external</Role></AnnotationTableConfiguration>",
+		403,
+		"AccessDenied",
+	)
+	request(
+		"PUT",
+		"metadataInventoryTable",
+		strings.Replace(
+			inventory,
+			"</InventoryTableConfiguration>",
+			"<EncryptionConfiguration><SseAlgorithm>aws:kms</SseAlgorithm><KmsKeyArn/></EncryptionConfiguration></InventoryTableConfiguration>",
+			1,
+		),
+		400,
+		"InvalidRequest",
+	)
 	request("POST", path, metadata, 200, "")
 	request("POST", path, metadata, 409, "MetadataConfigurationAlreadyExists")
 	if got := request("GET", path, "", 200, ""); !strings.Contains(got, "<Days>30</Days>") {
 		t.Fatal(got)
 	}
-	if err := b.UpdateBucket("test-metadata", func(bkt *backend.Bucket) { bkt.Metadata.CreatedAt = time.Now().Add(-time.Hour) }); err != nil {
+	if err := b.UpdateBucket(
+		"test-metadata",
+		func(bkt *backend.Bucket) { bkt.Metadata.CreatedAt = time.Now().Add(-time.Hour) },
+	); err != nil {
 		t.Fatal(err)
 	}
 	request("PUT", "metadataInventoryTable", inventory, 200, "")
 	request("PUT", "metadataJournalTable", strings.Replace(journal, "30", "7", 1), 200, "")
-	if got := request("GET", path, "", 200, ""); !strings.Contains(got, "<Days>7</Days>") || !strings.Contains(got, "<TableName>inventory</TableName>") {
+	if got := request(
+		"GET",
+		path,
+		"",
+		200,
+		"",
+	); !strings.Contains(got, "<Days>7</Days>") ||
+		!strings.Contains(got, "<TableName>inventory</TableName>") {
 		t.Fatal(got)
 	}
 	request("DELETE", path, "", 204, "")

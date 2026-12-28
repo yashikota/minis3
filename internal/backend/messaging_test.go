@@ -15,9 +15,23 @@ func TestNotificationDeliveryAndPolicyChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	const policy = `{"Statement":[{"Effect":"Allow","Principal":{"Service":"s3.amazonaws.com"},"Resource":"*","Action":"sqs:SendMessage","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:s3:::event-source"}}}]}`
-	rules := []Notification{{Destination: arn, ID: "upload", Prefix: "in/", Suffix: ".csv", Events: []string{"s3:ObjectCreated:*", "s3:ObjectRemoved:*"}}}
+	rules := []Notification{
+		{
+			Destination: arn,
+			ID:          "upload",
+			Prefix:      "in/",
+			Suffix:      ".csv",
+			Events:      []string{"s3:ObjectCreated:*", "s3:ObjectRemoved:*"},
+		},
+	}
 	b.CreateDestination(arn, nil, nil)
-	if failed, err := b.SetNotifications(name, "bad", rules, false); err != ErrInvalidRequest || failed != arn {
+	if failed, err := b.SetNotifications(
+		name,
+		"bad",
+		rules,
+		false,
+	); err != ErrInvalidRequest ||
+		failed != arn {
 		t.Fatalf("invalid destination: %s %v", failed, err)
 	}
 	b.DestinationAttributes(arn, map[string]string{"Policy": policy}, nil)

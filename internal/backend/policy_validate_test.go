@@ -161,7 +161,11 @@ func TestValidateBucketPolicy(t *testing.T) {
 		{"invalid json", `{`, "invalid Json"},
 		{"trailing data", stmt(base) + `{}`, "invalid Json"},
 		{"not an object", `[]`, "invalid Json"},
-		{"too large", `{"Id":"` + strings.Repeat("x", MaxBucketPolicySize) + `"}`, "exceeds the maximum allowed size"},
+		{
+			"too large",
+			`{"Id":"` + strings.Repeat("x", MaxBucketPolicySize) + `"}`,
+			"exceeds the maximum allowed size",
+		},
 		{"unknown top field", `{"Statement":[{` + base + `}],"Foo":1}`, "Unknown field Foo"},
 		{"bad version", `{"Version":"2010-01-01","Statement":[{` + base + `}]}`, "version"},
 		{"numeric version", `{"Version":2012,"Statement":[{` + base + `}]}`, "version"},
@@ -446,10 +450,17 @@ func TestKnownS3PolicyActions(t *testing.T) {
 func TestPolicyNormalizedSize(t *testing.T) {
 	t.Parallel()
 	policy := `{"Statement":{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::example/*"}}`
-	if err := ValidateBucketPolicy(strings.Repeat(" ", MaxBucketPolicySize)+policy, "example"); err != nil {
+	if err := ValidateBucketPolicy(
+		strings.Repeat(" ", MaxBucketPolicySize)+policy,
+		"example",
+	); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateBucketPolicy(strings.Replace(policy, "Allow", "Allow"+strings.Repeat(" ", MaxBucketPolicySize), 1), "example"); err == nil || !strings.Contains(err.Error(), "maximum allowed size") {
+	if err := ValidateBucketPolicy(
+		strings.Replace(policy, "Allow", "Allow"+strings.Repeat(" ", MaxBucketPolicySize), 1),
+		"example",
+	); err == nil ||
+		!strings.Contains(err.Error(), "maximum allowed size") {
 		t.Fatalf("whitespace inside a string must be counted, got %v", err)
 	}
 }

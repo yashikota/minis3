@@ -18,7 +18,11 @@ type renameRecord struct {
 
 // RenameObject commits a directory-bucket move and its idempotency record
 // together. Retrying a successful move must work even after the source is gone.
-func (b *Backend) RenameObject(bucket, token string, req RenameRequest, check func(*Object, [4]string) string) (string, error) {
+func (b *Backend) RenameObject(
+	bucket, token string,
+	req RenameRequest,
+	check func(*Object, [4]string) string,
+) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	target := b.buckets[bucket]

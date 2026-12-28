@@ -16,7 +16,12 @@ func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key str
 	canned := r.Header.Get("x-amz-acl")
 	grants, problem := aclFromGrantHeaders(r, owner)
 	if canned != "" && (grants != nil || problem != nil) {
-		backend.WriteError(w, 400, "InvalidRequest", "Specifying both Canned ACLs and Header Grants is not allowed")
+		backend.WriteError(
+			w,
+			400,
+			"InvalidRequest",
+			"Specifying both Canned ACLs and Header Grants is not allowed",
+		)
 		return
 	}
 	if problem != nil {
@@ -64,7 +69,10 @@ func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key str
 			}
 		}
 	}
-	if config := h.getBucketPublicAccessBlock(bucket); config != nil && config.BlockPublicAcls && isPublicACL(acl) {
+	if config := h.getBucketPublicAccessBlock(
+		bucket,
+	); config != nil && config.BlockPublicAcls &&
+		isPublicACL(acl) {
 		action := "s3:PutBucketAcl"
 		if key != "" {
 			action = "s3:PutObjectAcl"
@@ -92,13 +100,18 @@ func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key str
 const blockedPublicACL = "public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."
 
 // newObjectACL resolves ownership before any object or upload is published.
-func (h *Handler) newObjectACL(w http.ResponseWriter, r *http.Request, bucket, key string) *backend.AccessControlPolicy {
+func (h *Handler) newObjectACL(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) *backend.AccessControlPolicy {
 	owner := h.requesterOwner(r)
 	bucketOwner := h.bucketOwner(bucket)
 	canned := r.Header.Get("x-amz-acl")
 	acl, problem := aclFromGrantHeaders(r, owner)
 	b, _ := h.backend.GetBucket(bucket)
-	if b != nil && b.ObjectOwnership == backend.ObjectOwnershipBucketOwnerPreferred && canned == string(backend.ACLBucketOwnerFull) {
+	if b != nil && b.ObjectOwnership == backend.ObjectOwnershipBucketOwnerPreferred &&
+		canned == string(backend.ACLBucketOwnerFull) {
 		owner = bucketOwner
 	}
 	if problem != nil {
@@ -107,7 +120,12 @@ func (h *Handler) newObjectACL(w http.ResponseWriter, r *http.Request, bucket, k
 	}
 	if canned != "" {
 		if acl != nil {
-			backend.WriteError(w, 400, "InvalidRequest", "Specifying both Canned ACLs and Header Grants is not allowed")
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Specifying both Canned ACLs and Header Grants is not allowed",
+			)
 			return nil
 		}
 		if !backend.IsValidCannedACL(canned) {
@@ -116,7 +134,9 @@ func (h *Handler) newObjectACL(w http.ResponseWriter, r *http.Request, bucket, k
 		}
 		acl = backend.CannedACLToPolicyForOwner(canned, owner, bucketOwner)
 	}
-	if b != nil && b.PublicAccessBlock != nil && b.PublicAccessBlock.BlockPublicAcls && acl != nil && isPublicACL(acl) {
+	if b != nil && b.PublicAccessBlock != nil && b.PublicAccessBlock.BlockPublicAcls &&
+		acl != nil &&
+		isPublicACL(acl) {
 		if r.Method == http.MethodPost {
 			backend.WriteError(w, 403, "AccessDenied", blockedPublicACL)
 		} else {
@@ -126,7 +146,8 @@ func (h *Handler) newObjectACL(w http.ResponseWriter, r *http.Request, bucket, k
 	}
 	if b != nil && b.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
 		sameOwner := owner != nil && bucketOwner != nil && owner.ID == bucketOwner.ID
-		ownerOnly := sameOwner && (canned == string(backend.ACLPrivate) || canned == string(backend.ACLBucketOwnerRead))
+		ownerOnly := sameOwner &&
+			(canned == string(backend.ACLPrivate) || canned == string(backend.ACLBucketOwnerRead))
 		if acl != nil && canned != string(backend.ACLBucketOwnerFull) && !ownerOnly {
 			h.writePutObjectACLError(w, backend.ErrAccessControlListNotSupported)
 			return nil
