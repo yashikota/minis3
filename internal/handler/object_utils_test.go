@@ -71,7 +71,7 @@ func TestMatchesETag(t *testing.T) {
 
 func TestEvaluateConditionalHeaders(t *testing.T) {
 	t.Parallel()
-	lastModified := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	lastModified := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	obj := &backend.Object{
 		ETag:         "\"etag-1\"",
 		LastModified: lastModified,
@@ -134,7 +134,7 @@ func TestEvaluateConditionalHeaders(t *testing.T) {
 
 func TestEvaluateCopySourceConditionals(t *testing.T) {
 	t.Parallel()
-	lastModified := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	lastModified := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	obj := &backend.Object{
 		ETag:         "\"etag-1\"",
 		LastModified: lastModified,

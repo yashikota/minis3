@@ -363,6 +363,9 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 		return "InvalidArgument", "Server Side Encryption with Customer provided key is incompatible with the encryption method specified"
 	}
 
+	if sseCA != "" && sseKmsKeyId != "" {
+		return "InvalidArgument", "Multiple server side encryption methods are specified, only one method is allowed"
+	}
 	// KMS key ID without aws:kms declaration
 	if (sseKmsKeyId != "" || r.Header.Get(encryptionHeader+"-context") != "") && sse != "aws:kms" && sse != "aws:kms:dsse" {
 		return "InvalidArgument", "Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"
@@ -381,18 +384,7 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 // validateSSECAccess checks if the request provides correct SSE-C headers to access an SSE-C encrypted object.
 // Returns true after writing an error response.
 func validateSSECAccess(w http.ResponseWriter, r *http.Request, obj *backend.Object) bool {
-	const prefix = encryptionHeader + "-customer"
-	if r.Method == http.MethodHead && obj.SSECustomerAlgorithm == "" && r.Header.Get(prefix+"-algorithm") != "" {
-		w.WriteHeader(http.StatusNotFound)
-		return true
-	}
-	if obj.SSECustomerAlgorithm != "" && r.Header.Get(prefix+"-algorithm") != "" && r.Header.Get(prefix+"-key-md5") != obj.SSECustomerKeyMD5 {
-		if code, _ := validateCustomerKey(r.Header, prefix); code == "" {
-			backend.WriteError(w, 403, "AccessDenied", "Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key.")
-			return true
-		}
-	}
-	return denyCustomerKey(w, r.Header, obj, prefix)
+	return checkCustomerKey(w, r.Header, obj, encryptionHeader+"-customer", r.Method)
 }
 
 // setChecksumResponseHeaders sets checksum-related response headers based on object's checksum data.
@@ -584,10 +576,6 @@ func copySourceCondition(r *http.Request, srcObj *backend.Object) string {
 	const prefix = "x-amz-copy-source-"
 	conditions := requestPreconditions(r.Header, prefix)
 	conditions[0] = strings.TrimPrefix(conditions[0], "W/")
-	// Future If-Modified-Since dates do not constrain S3 copy requests.
-	if when, err := http.ParseTime(conditions[3]); err == nil && when.After(time.Now()) {
-		conditions[3] = ""
-	}
 	if failed := failedPrecondition(srcObj, conditions); failed != "" {
 		return prefix + failed
 	}
@@ -628,7 +616,7 @@ func evaluatePreconditions(
 		}
 	} else if ifModifiedSince != "" {
 		t, err := time.Parse(http.TimeFormat, ifModifiedSince)
-		if err == nil && !lastModified.After(t) {
+		if err == nil && !t.After(time.Now()) && !lastModified.After(t) {
 			return true, http.StatusNotModified
 		}
 	}
@@ -1181,6 +1169,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		obj, err := h.backend.GetObjectVersion(bucketName, key, versionId)
 		if err != nil {
+			if validateSSECAccess(w, r, nil) {
+				return
+			}
 			if errors.Is(err, backend.ErrBucketNotFound) {
 				backend.WriteError(
 					w,
@@ -2390,6 +2381,9 @@ func (h *Handler) handleGetObjectAttributes(
 	}
 
 	if err != nil {
+		if validateSSECAccess(w, r, nil) {
+			return
+		}
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,
