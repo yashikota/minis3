@@ -49,8 +49,6 @@ func (c directoryConfiguration) validate(zone string) string {
 		return "Missing Bucket element in Bucket Configuration."
 	case c.Location.Type == "":
 		return "Missing Type in Location Configuration."
-	case c.Location.Name == "":
-		return "Missing Name value in Location Configuration."
 	case c.Bucket.Type == "":
 		return "Missing Bucket Type in Bucket Configuration."
 	case c.Bucket.DataRedundancy == "":
@@ -61,6 +59,8 @@ func (c directoryConfiguration) validate(zone string) string {
 		return "Invalid Data Redundancy value for Bucket configuration."
 	case c.Location.Type != "AvailabilityZone":
 		return "Invalid Type value for Location configuration."
+	case c.Location.Name == "":
+		return "Missing Name value in Location Configuration."
 	case c.Location.Name != zone:
 		return "Invalid Name value for Location configuration."
 	}

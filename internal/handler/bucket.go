@@ -465,7 +465,7 @@ func writeNotImplemented(w http.ResponseWriter) {
 
 // handleBucket handles bucket-level operations.
 func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketName string) {
-	if rejectBucketDeleteSubresource(w, r) {
+	if !h.options.Ceph && rejectBucketDeleteSubresource(w, r) {
 		return
 	}
 
@@ -789,7 +789,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			backend.WriteError(w, 400, "InvalidBucketAclWithObjectOwnership", "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting")
 			return
 		}
-		if isPublicACL(requestedACL) {
+		if !h.options.LegacyBucketDefaults && isPublicACL(requestedACL) {
 			backend.WriteError(w, 400, "InvalidBucketAclWithBlockPublicAccessError", "Bucket cannot have public ACLs set with BlockPublicAccess enabled")
 			return
 		}
@@ -2014,11 +2014,11 @@ func (h *Handler) handleGetBucketPolicyStatus(
 		return
 	}
 
-	if bucket.Policy == "" {
+	if bucket.Policy == "" && !h.options.Ceph {
 		backend.WriteError(w, 404, "NoSuchBucketPolicy", "The bucket policy does not exist")
 		return
 	}
-	isPublic := backend.IsPolicyPublic(bucket.Policy)
+	isPublic := backend.IsPolicyPublic(bucket.Policy) || h.options.Ceph && isPublicACL(bucket.ACL)
 
 	resp := backend.PolicyStatus{
 		Xmlns:    backend.S3Xmlns,
@@ -2724,6 +2724,10 @@ func (h *Handler) handleGetBucketEncryption(
 ) {
 	config, err := h.hooks.getBucketEncryption(h, bucketName)
 	if errors.Is(err, backend.ErrServerSideEncryptionConfigurationNotFound) {
+		if h.options.Ceph {
+			backend.WriteError(w, 404, "ServerSideEncryptionConfigurationNotFoundError", "The server side encryption configuration was not found")
+			return
+		}
 		config = &backend.ServerSideEncryptionConfiguration{Rules: []backend.ServerSideEncryptionRule{defaultEncryptionRule()}}
 	} else if errors.Is(err, backend.ErrBucketNotFound) {
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
