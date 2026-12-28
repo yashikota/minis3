@@ -865,6 +865,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		writeNotImplemented(w)
 		return
 	}
+	if isUnsupportedObjectSubresource(r.URL.Query()) {
+		writeNotImplemented(w)
+		return
+	}
 	// Handle Object Tagging operations
 	if r.URL.Query().Has("tagging") {
 		switch r.Method {
@@ -1014,8 +1018,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		// Check for AWS chunked encoding
 		contentEncoding := r.Header.Get("Content-Encoding")
+		var trailer http.Header
 		if isAWSChunkedEncoding(contentEncoding) {
-			data, err = decodeAWSChunkedBody(r.Body)
+			data, trailer, err = decodeAWSChunkedBodyWithTrailer(r.Body)
 		} else {
 			data, err = h.hooks.readAll(r.Body)
 		}
@@ -1038,6 +1043,11 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				backend.WriteError(w, http.StatusBadRequest, code, msg)
 				return
 			}
+		}
+
+		if code, msg := verifyChecksums(r.Header, trailer, data); code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return
 		}
 
 		// Strip aws-chunked from content encoding (it's a transfer encoding, not content encoding)
@@ -1081,7 +1091,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 		}
 
-		if errCode, errMsg := validateTags(inlineTags); errCode != "" {
+		if errCode, errMsg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); errCode != "" {
 			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
 			return
 		}
@@ -1121,6 +1131,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		// Extract Storage Class header
 		if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
+			if code, msg := validateStorageClass(storageClass); code != "" {
+				backend.WriteError(w, http.StatusBadRequest, code, msg)
+				return
+			}
 			opts.StorageClass = storageClass
 		}
 
@@ -1543,7 +1557,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		// Handle Range request
 		rangeHeader := r.Header.Get("Range")
 		start, end, rangeErr := parseRangeHeader(rangeHeader, obj.Size)
-		if rangeHeader != "" && !errors.Is(rangeErr, errRangeIgnored) {
+		if rangeHeader != "" && !errors.Is(rangeErr, errRangeIgnored) && ifRangeMatches(r, obj) {
 			if rangeErr != nil {
 				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", obj.Size))
 				backend.WriteError(
@@ -1897,11 +1911,20 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		)
 		return
 	}
-	loggedKeys := make([]string, 0, len(deleteReq.Objects))
+	// An entry without a key rejects the whole request: nothing is deleted.
 	for _, obj := range deleteReq.Objects {
 		if obj.Key == "" {
-			continue
+			backend.WriteError(
+				w,
+				http.StatusBadRequest,
+				"UserKeyMustBeSpecified",
+				"User key must be specified.",
+			)
+			return
 		}
+	}
+	loggedKeys := make([]string, 0, len(deleteReq.Objects))
+	for _, obj := range deleteReq.Objects {
 		loggedKeys = append(loggedKeys, obj.Key)
 	}
 	if len(loggedKeys) > 0 {
@@ -2219,7 +2242,7 @@ func (h *Handler) handleCopyObject(
 	// If tagging directive is REPLACE, extract new tags from request header
 	if taggingDirective == "REPLACE" {
 		opts.Tags = parseTaggingHeader(r.Header.Get("x-amz-tagging"))
-		if errCode, errMsg := validateTags(opts.Tags); errCode != "" {
+		if errCode, errMsg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); errCode != "" {
 			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
 			return
 		}
@@ -2266,6 +2289,10 @@ func (h *Handler) handleCopyObject(
 
 	// Extract Storage Class header
 	if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
+		if code, msg := validateStorageClass(storageClass); code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return
+		}
 		opts.StorageClass = storageClass
 	}
 

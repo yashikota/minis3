@@ -1,0 +1,124 @@
+name: AWS Emulator Evaluation
+
+# Runs the S3 tests of aws/aws-emulator-evaluation-suite, which were recorded
+# against AWS, and reports how many pass. Failing tests do not fail the job.
+
+on:
+  pull_request:
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "integration/aws-eval/**"
+      - ".github/workflows/aws-eval.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "integration/aws-eval/**"
+      - ".github/workflows/aws-eval.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    name: ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [wire, behavioral]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned so that pass counts stay comparable between runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aws/aws-emulator-evaluation-suite
+          ref: f50b34c641b6bf6672ece25e44e6ac269475d276 # 1.0.4
+          path: aws-eval-suite
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            behavioral/s3
+            wire/s3
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/aquaproj-aqua
+          key: v2-aqua-installer-${{runner.os}}-${{runner.arch}}-${{hashFiles('aqua.yaml')}}
+          restore-keys: |
+            v2-aqua-installer-${{runner.os}}-${{runner.arch}}-
+
+      - uses: aquaproj/aqua-installer@966f80266c2191b1b85ff936343ebb7b6d5b9ac1 # v4.2.1
+        with:
+          aqua_version: v2.66.7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build minis3 and install the suite
+        run: |
+          go build -o "$RUNNER_TEMP/minis3" ./cmd/minis3
+          uv sync --locked --extra checks --project aws-eval-suite
+
+      - name: Run the S3 tests
+        run: |
+          python3 integration/aws-eval/run.py ${{ matrix.kind }} \
+            --suite aws-eval-suite --minis3 "$RUNNER_TEMP/minis3" --out aws-eval-result
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aws-eval-${{ matrix.kind }}
+          path: aws-eval-result
+
+  report:
+    needs: evaluate
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: aws-eval-*
+          path: results
+
+      - name: Write summary
+        id: summary
+        run: |
+          {
+            echo "## AWS Emulator Evaluation (S3)"
+            echo ""
+            echo "| Kind | Passed | Failed | Error | Timeout | Not scored | Skipped | Total | Steps passed |"
+            echo "|------|------:|------:|------:|------:|------:|------:|------:|------:|"
+            jq -r '"| \(.kind) | **\(.passed)** | \(.failed) | \(.error) | \(.timeout) | \(.not_scored) | \(.skipped) | \(.total) | \(if .steps_total then "\(.steps_passed)/\(.steps_total)" else "-" end) |"' results/*/summary.json
+          } | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Pull requests from forks have a read-only token.
+      - name: Comment on PR
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const body = require('fs').readFileSync('summary.md', 'utf8');
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const old = comments.find(c => c.user.type === 'Bot' && c.body.startsWith('## AWS Emulator Evaluation'));
+            if (old) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: old.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }

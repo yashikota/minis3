@@ -621,10 +621,9 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 				"http://example.test/obj-put/b",
 				"v",
 				map[string]string{
-					"Authorization":            authHeader("minis3-access-key"),
-					"x-amz-acl":                string(backend.ACLBucketOwnerFull),
-					"x-amz-checksum-crc64nvme": "crc64",
-					"x-amz-checksum-sha1":      "sha1",
+					"Authorization":       authHeader("minis3-access-key"),
+					"x-amz-acl":           string(backend.ACLBucketOwnerFull),
+					"x-amz-checksum-sha1": "ejjYy9INmTK6lI76o2S7YmUdWtQ=",
 				},
 			),
 		)
@@ -770,7 +769,7 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 		requireStatus(t, wDeletePrecondFail, http.StatusPreconditionFailed)
 		requireS3ErrorCode(t, wDeletePrecondFail, "PreconditionFailed")
 
-		etagMismatchBody := `<Delete><Object><Key></Key></Object><Object><Key>precond</Key><ETag>"other"</ETag></Object></Delete>`
+		etagMismatchBody := `<Delete><Object><Key>precond</Key><ETag>"other"</ETag></Object></Delete>`
 		wDeleteObjects := doRequest(
 			h,
 			newRequest(
