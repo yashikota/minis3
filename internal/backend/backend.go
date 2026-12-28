@@ -193,6 +193,7 @@ type PutObjectOptions struct {
 	IfMatch, IfNoneMatch string
 	ACL                  *AccessControlPolicy
 	KMSSettings
+	ContentTypeSet          bool
 	ContentType             string
 	Metadata                map[string]string
 	Owner                   *Owner

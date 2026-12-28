@@ -30,19 +30,9 @@ func extractMetadata(r *http.Request) map[string]string {
 			// This matches AWS S3 behavior which lowercases all metadata keys
 			metaKey := strings.ToLower(key[len("X-Amz-Meta-"):])
 			value := strings.Join(values, ",")
-			if decoded, err := new(mime.WordDecoder).DecodeHeader(value); err == nil {
-				value = decoded
-			}
-			// Decode only percent-encoded values to avoid converting literal '+' into spaces.
-			// AWS SDKs may encode non-ASCII metadata values like "Hello+World%C3%A9".
-			if strings.Contains(value, "%") {
-				if decoded, err := url.QueryUnescape(value); err == nil {
-					value = decoded
-				}
-			}
 			// RFC 2047 encoding preserves raw Latin-1 metadata in the stored
 			// representation and on subsequent HEAD and GET responses.
-			if !utf8.ValidString(value) {
+			if strings.IndexFunc(value, func(r rune) bool { return r > 127 }) >= 0 {
 				runes := make([]rune, len(value))
 				for i, c := range []byte(value) {
 					runes[i] = rune(c)
@@ -52,6 +42,18 @@ func extractMetadata(r *http.Request) map[string]string {
 					"=?UTF-8?q?",
 					"=?UTF-8?Q?",
 				)
+				metadata[metaKey] = value
+				continue
+			}
+			if decoded, err := new(mime.WordDecoder).DecodeHeader(value); err == nil {
+				value = decoded
+			}
+			// Decode only percent-encoded values to avoid converting literal '+' into spaces.
+			// AWS SDKs may encode non-ASCII metadata values like "Hello+World%C3%A9".
+			if strings.Contains(value, "%") {
+				if decoded, err := url.QueryUnescape(value); err == nil {
+					value = decoded
+				}
 			}
 			metadata[metaKey] = value
 		}
@@ -149,8 +151,12 @@ func setObjectLockHeaders(w http.ResponseWriter, obj *backend.Object) {
 	}
 	setEventHoldHeaders(w.Header(), obj.EventHold)
 	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
-		w.Header().
-			Set("x-amz-object-lock-retain-until-date", until.UTC().Format(time.RFC3339Nano))
+		date := until.UTC().Truncate(time.Millisecond)
+		layout := time.RFC3339
+		if date.Nanosecond() != 0 {
+			layout = s3Timestamp
+		}
+		w.Header().Set("x-amz-object-lock-retain-until-date", date.Format(layout))
 	}
 	if obj.LegalHoldStatus != "" {
 		w.Header().Set("x-amz-object-lock-legal-hold", obj.LegalHoldStatus)
@@ -667,21 +673,35 @@ func computePartChecksums(data []byte, algorithm string) backend.GetObjectAttrib
 // Supports wildcard "*" and comma-separated ETags.
 func matchesETag(header, etag string) bool { return backend.MatchesETag(header, etag) }
 
-// applyResponseOverrides applies response header overrides from query parameters.
-// Supported: response-content-type, response-content-disposition, response-content-language,
-// response-expires, response-cache-control, response-content-encoding.
-func applyResponseOverrides(w http.ResponseWriter, r *http.Request) {
-	overrides := map[string]string{
-		"response-content-type":        "Content-Type",
-		"response-content-disposition": "Content-Disposition",
-		"response-content-language":    "Content-Language",
-		"response-expires":             "Expires",
-		"response-cache-control":       "Cache-Control",
-		"response-content-encoding":    "Content-Encoding",
+var responseOverrideHeaders = map[string]string{
+	"response-content-type":        "Content-Type",
+	"response-content-disposition": "Content-Disposition",
+	"response-content-language":    "Content-Language",
+	"response-expires":             "Expires",
+	"response-cache-control":       "Cache-Control",
+	"response-content-encoding":    "Content-Encoding",
+}
+
+func validResponseOverrides(w http.ResponseWriter, query url.Values) bool {
+	for name := range query {
+		if strings.HasPrefix(name, "response-") && responseOverrideHeaders[name] == "" {
+			backend.WriteInvalidArgument(
+				w,
+				name,
+				new(query.Get(name)),
+				name+" is not in the set of overridable response headers. Please refer to the S3 API documentation for a complete list of overridable response headers.",
+			)
+			return false
+		}
 	}
-	for param, header := range overrides {
-		if r.URL.Query().Has(param) {
-			w.Header().Set(header, r.URL.Query().Get(param))
+	return true
+}
+
+func applyResponseOverrides(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	for param, header := range responseOverrideHeaders {
+		if query.Has(param) {
+			w.Header().Set(header, query.Get(param))
 		}
 	}
 }
@@ -1196,6 +1216,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		opts.ContentType = r.Header.Get("Content-Type")
+		opts.ContentTypeSet = r.Header.Values("Content-Type") != nil
 		opts.Metadata = extractMetadata(r)
 		if !validateMetadata(w, opts.Metadata) || !validSystemMetadata(w, r.Header) {
 			return
@@ -1304,6 +1325,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		w.WriteHeader(http.StatusOK)
 
 	case http.MethodGet, http.MethodHead:
+		if !validResponseOverrides(w, query) {
+			return
+		}
 		var partNumber int
 		if query.Has("partNumber") {
 			value := query.Get("partNumber")
@@ -1430,6 +1454,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 			setReadMetadata(w, obj, query.Has("partNumber"))
+			applyResponseOverrides(w, r)
 			w.WriteHeader(condResult.StatusCode)
 			return
 		}
@@ -1466,6 +1491,8 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				)
 				return
 			}
+			// An empty object has no byte range to advertise for part 1.
+			partial = size > 0
 			for _, p := range obj.Parts {
 				if p.PartNumber == partNumber {
 					break
@@ -2270,6 +2297,7 @@ func (h *Handler) handleCopyObject(
 	// If REPLACE, extract new metadata from request headers
 	if metadataDirective == "REPLACE" {
 		opts.ContentType = r.Header.Get("Content-Type")
+		opts.ContentTypeSet = r.Header.Values("Content-Type") != nil
 		opts.Metadata = extractMetadata(r)
 		if !validateMetadata(w, opts.Metadata) {
 			return
@@ -2741,7 +2769,8 @@ func (h *Handler) handleGetObjectAttributes(
 		"StorageClass": true,
 		"ObjectParts":  true,
 	}
-	for _, attr := range strings.Split(attributesHeader, ",") {
+	// A terminal separator is allowed, unlike an empty name between fields.
+	for _, attr := range strings.Split(strings.TrimSuffix(attributesHeader, ","), ",") {
 		trimmed := strings.TrimSpace(attr)
 		if trimmed == "" || !validAttr[trimmed] {
 			backend.WriteInvalidArgument(

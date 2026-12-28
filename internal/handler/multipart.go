@@ -241,6 +241,7 @@ func (h *Handler) handleCreateMultipartUpload(
 		SSECustomerAlgorithm:    write.SSECustomerAlgorithm,
 		SSECustomerKeyMD5:       write.SSECustomerKeyMD5,
 		ContentType:             r.Header.Get("Content-Type"),
+		ContentTypeSet:          r.Header.Values("Content-Type") != nil,
 		Owner:                   owner,
 		Metadata:                extractMetadata(r),
 		Tags:                    parseTaggingHeader(r.Header.Get("x-amz-tagging")),

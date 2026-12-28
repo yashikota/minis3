@@ -309,6 +309,15 @@ func (obj *Object) setFullChecksum(algorithm string) string {
 	return value
 }
 
+// Only an absent Content-Type receives the default. S3 preserves an
+// explicitly empty header just like any other supplied value.
+func storedContentType(value string, supplied bool) string {
+	if !supplied && value == "" {
+		return "binary/octet-stream"
+	}
+	return value
+}
+
 // PutObject stores an object in a bucket.
 // Returns the created object with its version ID.
 func (b *Backend) PutObject(
@@ -341,11 +350,6 @@ func (b *Backend) PutObject(
 		versionId = NullVersionId
 	}
 
-	contentType := opts.ContentType
-	if contentType == "" {
-		contentType = "binary/octet-stream"
-	}
-
 	storageClass := bucket.storageClass(opts.StorageClass)
 	owner := opts.Owner
 	if owner == nil {
@@ -363,7 +367,7 @@ func (b *Backend) PutObject(
 		LastModified:            time.Now().UTC(),
 		ETag:                    fmt.Sprintf("\"%x\"", md5Hash.Sum(nil)),
 		Size:                    int64(len(data)),
-		ContentType:             contentType,
+		ContentType:             storedContentType(opts.ContentType, opts.ContentTypeSet),
 		Data:                    data,
 		ChecksumAlgorithm:       strings.ToUpper(strings.TrimSpace(opts.ChecksumAlgorithm)),
 		Metadata:                opts.Metadata,
@@ -621,7 +625,8 @@ type CopyObjectOptions struct {
 	ExcludeAnnotations bool
 	MetadataDirective  string            // "COPY" (default) or "REPLACE"
 	Metadata           map[string]string // Used when MetadataDirective is "REPLACE"
-	ContentType        string            // Used when MetadataDirective is "REPLACE"
+	ContentTypeSet     bool
+	ContentType        string // Used when MetadataDirective is "REPLACE"
 	CacheControl       string
 	Expires            string
 	ContentEncoding    string
@@ -748,11 +753,7 @@ func (b *Backend) CopyObject(
 	// Handle metadata directive
 	if opts.MetadataDirective == "REPLACE" {
 		// Use new metadata from options
-		contentType := opts.ContentType
-		if contentType == "" {
-			contentType = "binary/octet-stream"
-		}
-		obj.ContentType = contentType
+		obj.ContentType = storedContentType(opts.ContentType, opts.ContentTypeSet)
 		obj.Metadata = opts.Metadata
 		obj.CacheControl = opts.CacheControl
 		obj.Expires = opts.Expires

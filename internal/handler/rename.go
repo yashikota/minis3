@@ -50,7 +50,11 @@ func (h *Handler) renameObject(w http.ResponseWriter, r *http.Request, bucket, k
 	const header = "x-amz-rename-source"
 	if !strings.HasSuffix(bucket, "--x-s3") {
 		if r.Header.Values(header) == nil {
-			writeNotImplemented(w)
+			backend.WriteDetailedError(w, 501, backend.ErrorResponse{
+				Code:           "NotImplemented",
+				QueryParameter: "renameObject",
+				Message:        "A query parameter you provided implies functionality that is not implemented",
+			})
 		} else {
 			backend.WriteDetailedError(
 				w,

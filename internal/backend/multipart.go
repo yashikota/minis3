@@ -17,6 +17,7 @@ type CreateMultipartUploadOptions struct {
 	Initiator *Owner
 	KMSSettings
 	WebsiteRedirectLocation string
+	ContentTypeSet          bool
 	ContentType             string
 	Owner                   *Owner
 	Metadata                map[string]string
@@ -93,6 +94,7 @@ func (b *Backend) CreateMultipartUpload(
 		Initiated:               time.Now().UTC().Format(time.RFC3339),
 		Parts:                   make(map[int]*PartInfo),
 		ContentType:             opts.ContentType,
+		ContentTypeSet:          opts.ContentTypeSet,
 		WebsiteRedirectLocation: opts.WebsiteRedirectLocation,
 		Metadata:                opts.Metadata,
 		Tags:                    opts.Tags,
@@ -364,11 +366,6 @@ func (b *Backend) CompleteMultipartUploadChecked(
 		versionId = NullVersionId
 	}
 
-	contentType := upload.ContentType
-	if contentType == "" {
-		contentType = "binary/octet-stream"
-	}
-
 	storageClass := upload.StorageClass
 	if storageClass == "" {
 		storageClass = "STANDARD"
@@ -383,7 +380,7 @@ func (b *Backend) CompleteMultipartUploadChecked(
 		ETag:                    finalETag,
 		Size:                    body.Size(),
 		segments:                segments,
-		ContentType:             contentType,
+		ContentType:             storedContentType(upload.ContentType, upload.ContentTypeSet),
 		WebsiteRedirectLocation: upload.WebsiteRedirectLocation,
 		Data:                    data,
 		Metadata:                upload.Metadata,
