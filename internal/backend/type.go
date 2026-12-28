@@ -180,6 +180,9 @@ type ListObjectsV2Result struct {
 	IsTruncated           bool
 	KeyCount              int
 	NextContinuationToken string
+	// LastScannedKey includes keys consumed by the last common prefix. It
+	// lets the REST cursor resume correctly if the delimiter changes.
+	LastScannedKey string
 }
 
 type ObjectInfo struct {

@@ -50,7 +50,7 @@ func pageMarker(w http.ResponseWriter, scope, token string) (string, bool) {
 
 func listLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 	q := r.URL.Query()
-	if v := q.Get("encoding-type"); v != "" && v != "url" {
+	if v := q.Get("encoding-type"); q.Has("encoding-type") && !strings.EqualFold(v, "url") {
 		backend.WriteInvalidArgument(
 			w,
 			"encoding-type",
@@ -93,7 +93,8 @@ func listLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 			"Argument maxKeys must be an integer between 0 and 2147483647",
 		)
 	default:
-		return min(int(n), maxListKeys), true
+		// Echo the requested limit in XML, even when the service page cap applies.
+		return int(n), true
 	}
 	return 0, false
 }

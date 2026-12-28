@@ -1380,7 +1380,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		delimiter,
 		marker,
 		startAfter,
-		maxKeys,
+		min(maxKeys, maxListKeys),
 	)
 	if err != nil {
 		backend.WriteError(
@@ -1400,7 +1400,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		MaxKeys:               maxKeys,
 		KeyCount:              result.KeyCount,
 		IsTruncated:           result.IsTruncated,
-		NextContinuationToken: pageToken("objects", result.NextContinuationToken),
+		NextContinuationToken: pageToken("objects", result.LastScannedKey),
 		StartAfter:            startAfter,
 	}
 	// Include ContinuationToken in response only when the parameter was provided
@@ -1409,8 +1409,8 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		resp.ContinuationToken = &ct
 	}
 
-	if encodingType == "url" {
-		resp.EncodingType = "url"
+	if encodingType != "" {
+		resp.EncodingType = encodingType
 		resp.Delimiter = h.listEncode(delimiter)
 		resp.Prefix = h.listEncode(prefix)
 		resp.StartAfter = h.listEncode(startAfter)
@@ -1423,7 +1423,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 			owner = listingOwner(obj)
 		}
 		key := obj.Key
-		if encodingType == "url" {
+		if encodingType != "" {
 			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
@@ -1448,7 +1448,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
-		if encodingType == "url" {
+		if encodingType != "" {
 			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
@@ -1494,7 +1494,13 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 
-	result, err := h.backend.ListObjectsV1(bucketName, prefix, delimiter, marker, maxKeys)
+	result, err := h.backend.ListObjectsV1(
+		bucketName,
+		prefix,
+		delimiter,
+		marker,
+		min(maxKeys, maxListKeys),
+	)
 	if err != nil {
 		backend.WriteError(
 			w,
@@ -1516,8 +1522,8 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		NextMarker:  result.NextMarker,
 	}
 
-	if encodingType == "url" {
-		resp.EncodingType = "url"
+	if encodingType != "" {
+		resp.EncodingType = encodingType
 		resp.Delimiter = h.listEncode(delimiter)
 		if !h.options.Ceph {
 			resp.Prefix = h.listEncode(prefix)
@@ -1529,7 +1535,7 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Objects {
 		key := obj.Key
-		if encodingType == "url" {
+		if encodingType != "" {
 			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
@@ -1554,7 +1560,7 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
-		if encodingType == "url" {
+		if encodingType != "" {
 			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
@@ -1611,7 +1617,7 @@ func (h *Handler) handleListObjectVersions(
 		delimiter,
 		keyMarker,
 		versionIdMarker,
-		maxKeys,
+		min(maxKeys, maxListKeys),
 	)
 	if err != nil {
 		backend.WriteError(
@@ -1636,8 +1642,8 @@ func (h *Handler) handleListObjectVersions(
 		MaxKeys:             maxKeys,
 	}
 
-	if encodingType == "url" {
-		resp.EncodingType = "url"
+	if encodingType != "" {
+		resp.EncodingType = encodingType
 		resp.Delimiter = s3URLEncode(delimiter)
 		resp.Prefix = s3URLEncode(prefix)
 		resp.KeyMarker = s3URLEncode(keyMarker)
@@ -1647,7 +1653,7 @@ func (h *Handler) handleListObjectVersions(
 	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Versions {
 		key := obj.Key
-		if encodingType == "url" {
+		if encodingType != "" {
 			key = s3URLEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
@@ -1670,7 +1676,7 @@ func (h *Handler) handleListObjectVersions(
 
 	for _, obj := range result.DeleteMarkers {
 		key := obj.Key
-		if encodingType == "url" {
+		if encodingType != "" {
 			key = s3URLEncode(obj.Key)
 		}
 		resp.DeleteMarkers = append(resp.DeleteMarkers, backend.DeleteMarker{
@@ -1684,7 +1690,7 @@ func (h *Handler) handleListObjectVersions(
 
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
-		if encodingType == "url" {
+		if encodingType != "" {
 			cpValue = s3URLEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
@@ -2902,6 +2908,12 @@ func (h *Handler) handleGetBucketEncryption(
 	_ *http.Request,
 	bucketName string,
 ) {
+	// Legacy bucket names are valid on reads even when they no longer
+	// satisfy all of the rules for new buckets.
+	if len(bucketName) < 3 {
+		backend.WriteError(w, 400, "InvalidBucketName", "The specified bucket is not valid.")
+		return
+	}
 	config, err := h.hooks.getBucketEncryption(h, bucketName)
 	if errors.Is(err, backend.ErrServerSideEncryptionConfigurationNotFound) {
 		if h.options.Ceph {
