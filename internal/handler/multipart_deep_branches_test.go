@@ -350,9 +350,6 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 				map[string]string{
 					"Authorization":     authHeader("dst-owner"),
 					"x-amz-copy-source": "/src-copy-branch/src",
-					"x-amz-server-side-encryption-customer-algorithm": "AES256",
-					"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
-					"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 				},
 			),
 		)

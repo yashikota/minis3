@@ -2471,7 +2471,7 @@ func (h *Handler) handleGetObjectAttributes(
 	}
 
 	if requestedAttrs["Checksum"] {
-		checksum := objectChecksum(obj)
+		checksum := objectChecksumWithSuffix(obj, strings.HasSuffix(bucketName, "--x-s3"))
 		resp.Checksum = &checksum
 	}
 
@@ -2506,7 +2506,7 @@ func (h *Handler) handleGetObjectAttributes(
 			end = total
 		}
 		objectParts.IsTruncated = end < total
-		if objectParts.IsTruncated && end > start {
+		if end > start {
 			objectParts.NextPartNumberMarker = obj.Parts[end-1].PartNumber
 		}
 
@@ -2567,8 +2567,9 @@ func (h *Handler) handleGetObjectAttributes(
 		resp.ObjectParts = objectParts
 	}
 
-	// Set version ID header
-	if obj.VersionId != backend.NullVersionId {
+	// Suspended buckets expose their null version just like other versions.
+	status, _, _ := h.backend.GetBucketVersioning(bucketName)
+	if obj.VersionId != backend.NullVersionId || status != backend.VersioningUnset || versionId != "" {
 		w.Header().Set("x-amz-version-id", obj.VersionId)
 	}
 
@@ -2640,7 +2641,15 @@ func (h *Handler) handleRestoreObject(
 // XML checksum fields hold only the base64 digest. The part-count suffix
 // belongs to the composite value on GetObject and HeadObject response headers.
 func objectChecksum(obj *backend.Object) backend.GetObjectAttributesChecksum {
+	return objectChecksumWithSuffix(obj, false)
+}
+
+// Directory buckets keep the part count in GetObjectAttributes.
+func objectChecksumWithSuffix(obj *backend.Object, keepSuffix bool) backend.GetObjectAttributesChecksum {
 	digest := func(s string) string {
+		if keepSuffix {
+			return s
+		}
 		value, _, _ := strings.Cut(s, "-")
 		return value
 	}

@@ -1145,6 +1145,20 @@ func (b *Backend) ListObjectsV2(
 		result.Objects = append(result.Objects, keyToObj[key])
 	}
 
+	// Directory listings also expose prefixes of active uploads, never their keys.
+	if bucket.DirectoryZone != "" && delimiter != "" {
+		for _, u := range b.uploads {
+			if u.Bucket != bucketName || !strings.HasPrefix(u.Key, prefix) {
+				continue
+			}
+			if i := strings.Index(u.Key[len(prefix):], delimiter); i >= 0 {
+				cp := u.Key[:len(prefix)+i+len(delimiter)]
+				if cp > marker {
+					commonPrefixSet[cp] = struct{}{}
+				}
+			}
+		}
+	}
 	commonPrefixes := make([]string, 0, len(commonPrefixSet))
 	for cp := range commonPrefixSet {
 		// Filter out common prefixes that are <= marker (already returned in previous page)

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -144,26 +143,19 @@ func validateMultipartSSECustomerHeaders(
 	return "", ""
 }
 
-func validateCopySourceSSECustomerHeaders(
-	source *backend.Object,
-	r *http.Request,
-) (string, string) {
-	if source == nil || source.SSECustomerAlgorithm == "" {
-		return "", ""
+func validatePartEncryption(w http.ResponseWriter, r *http.Request, u *backend.MultipartUpload) bool {
+	if v := r.Header.Get(encryptionHeader); v != "" {
+		backend.WriteInvalidArgument(w, encryptionHeader, &v, encryptionHeader+" header is not supported for this operation.")
+		return false
 	}
-
-	reqAlgo := r.Header.Get("x-amz-copy-source-server-side-encryption-customer-algorithm")
-	reqKeyMD5 := r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key-md5")
-	if reqAlgo == "" || reqKeyMD5 == "" {
-		return "InvalidArgument",
-			"The SSE-C key provided for the copy source is invalid."
+	if u == nil {
+		return true
 	}
-	if !strings.EqualFold(reqAlgo, source.SSECustomerAlgorithm) ||
-		reqKeyMD5 != source.SSECustomerKeyMD5 {
-		return "InvalidArgument",
-			"The SSE-C key provided for the copy source is invalid."
+	if u.SSECustomerAlgorithm != "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" && r.Header.Get(encryptionHeader+"-customer-key") == "" && r.Header.Get(encryptionHeader+"-customer-key-md5") == "" {
+		backend.WriteError(w, 400, "InvalidRequest", "The multipart upload initiate requested encryption. Subsequent part requests must include the appropriate encryption parameters.")
+		return false
 	}
-	return "", ""
+	return !denyCustomerKey(w, r.Header, &backend.Object{SSECustomerAlgorithm: u.SSECustomerAlgorithm, SSECustomerKeyMD5: u.SSECustomerKeyMD5}, encryptionHeader+"-customer")
 }
 
 func computeCompositeChecksum(algorithm string, partChecksums []string) (string, bool) {
@@ -199,20 +191,45 @@ func (h *Handler) handleCreateMultipartUpload(
 	r *http.Request,
 	bucketName, key string,
 ) {
-	if code, msg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); code != "" {
-		backend.WriteError(w, http.StatusBadRequest, code, msg)
+	if !validateRedirect(w, r.Header) {
 		return
 	}
+	write, ok := parseObjectWriteHeaders(w, r)
+	if !ok {
+		return
+	}
+	owner := h.requesterOwner(r)
+	caller := h.backend.PrincipalForAccessKey(extractAccessKey(r))
+	initiator := &backend.Owner{ID: caller.ARN, DisplayName: caller.UserName}
+	if caller.Anonymous {
+		initiator = owner
+	} else if initiator.DisplayName == "" {
+		// Static account credentials represent the named local user for S3 uploads.
+		initiator.DisplayName = owner.DisplayName
+		if strings.HasSuffix(caller.ARN, ":root") {
+			initiator.ID = "arn:aws:iam::" + caller.AccountID + ":user/" + owner.DisplayName
+		}
+	}
 	opts := backend.CreateMultipartUploadOptions{
-		ContentType:        r.Header.Get("Content-Type"),
-		Owner:              h.requesterOwner(r),
-		Metadata:           extractMetadata(r),
-		Tags:               parseTaggingHeader(r.Header.Get("x-amz-tagging")),
-		CacheControl:       r.Header.Get("Cache-Control"),
-		Expires:            parseExpires(r.Header.Get("Expires")),
-		ContentEncoding:    r.Header.Get("Content-Encoding"),
-		ContentLanguage:    r.Header.Get("Content-Language"),
-		ContentDisposition: r.Header.Get("Content-Disposition"),
+		Initiator:               initiator,
+		RetentionMode:           write.RetentionMode,
+		RetainUntilDate:         write.RetainUntilDate,
+		LegalHoldStatus:         write.LegalHoldStatus,
+		StorageClass:            write.StorageClass,
+		WebsiteRedirectLocation: write.WebsiteRedirectLocation,
+		ServerSideEncryption:    write.ServerSideEncryption,
+		SSEKMSKeyId:             write.SSEKMSKeyId,
+		SSECustomerAlgorithm:    write.SSECustomerAlgorithm,
+		SSECustomerKeyMD5:       write.SSECustomerKeyMD5,
+		ContentType:             r.Header.Get("Content-Type"),
+		Owner:                   owner,
+		Metadata:                extractMetadata(r),
+		Tags:                    parseTaggingHeader(r.Header.Get("x-amz-tagging")),
+		CacheControl:            r.Header.Get("Cache-Control"),
+		Expires:                 parseExpires(r.Header.Get("Expires")),
+		ContentEncoding:         r.Header.Get("Content-Encoding"),
+		ContentLanguage:         r.Header.Get("Content-Language"),
+		ContentDisposition:      r.Header.Get("Content-Disposition"),
 	}
 	var metadataBytes int
 	for k, v := range opts.Metadata {
@@ -221,13 +238,6 @@ func (h *Handler) handleCreateMultipartUpload(
 	if metadataBytes > 2048 {
 		backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: "MetadataTooLarge", Message: "Your metadata headers exceed the maximum allowed metadata size", Size: metadataBytes, MaxSizeAllowed: 2048})
 		return
-	}
-	if redirect := r.Header.Get("x-amz-website-redirect-location"); redirect != "" {
-		if !strings.HasPrefix(redirect, "/") && !strings.HasPrefix(redirect, "http://") && !strings.HasPrefix(redirect, "https://") {
-			backend.WriteError(w, 400, "InvalidRedirectLocation", "The website redirect location must have a prefix of 'http://' or 'https://' or '/'.")
-			return
-		}
-		opts.WebsiteRedirectLocation = redirect
 	}
 	acl := h.newObjectACL(w, r, bucketName, key)
 	if acl == nil {
@@ -268,60 +278,20 @@ func (h *Handler) handleCreateMultipartUpload(
 		opts.ChecksumSHA256 = v
 	}
 
-	// Extract Object Lock headers
-	if lockMode := r.Header.Get("x-amz-object-lock-mode"); lockMode != "" {
-		opts.RetentionMode = lockMode
-	}
-	if retainUntil := r.Header.Get("x-amz-object-lock-retain-until-date"); retainUntil != "" {
-		t, parseErr := backend.ParseRetainUntilDate(retainUntil)
-		if parseErr != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid x-amz-object-lock-retain-until-date header. Expected RFC3339 format.",
-			)
+	if tagHeader := r.Header.Get("x-amz-tagging"); tagHeader != "" {
+		if code, msg := validateTaggingHeader(tagHeader); code != "" {
+			if code == "InvalidArgument" {
+				backend.WriteInvalidArgument(w, "x-amz-tagging", &tagHeader, msg)
+				return
+			}
+			if len(opts.Tags) > maxTagsPerObject {
+				code = "BadRequest"
+			}
+			msg = strings.Replace(msg, "is too long", "is invalid", 1)
+			backend.WriteError(w, 400, code, msg)
 			return
 		}
-		t = t.UTC().Truncate(time.Second)
-		opts.RetainUntilDate = &t
 	}
-	if legalHold := r.Header.Get("x-amz-object-lock-legal-hold"); legalHold != "" {
-		opts.LegalHoldStatus = legalHold
-	}
-
-	// Extract Storage Class header
-	if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
-		if code, msg := validateStorageClass(storageClass); code != "" {
-			backend.WriteError(w, http.StatusBadRequest, code, msg)
-			return
-		}
-		opts.StorageClass = storageClass
-	}
-
-	// Validate Server-Side Encryption headers
-	if errCode, errMsg := validateSSEHeaders(r); errCode != "" {
-		backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-		return
-	}
-
-	// Extract Server-Side Encryption headers
-	if sse := r.Header.Get("x-amz-server-side-encryption"); sse != "" {
-		opts.ServerSideEncryption = sse
-	}
-	if sseKmsKeyId := r.Header.Get(
-		"x-amz-server-side-encryption-aws-kms-key-id",
-	); sseKmsKeyId != "" {
-		opts.SSEKMSKeyId = sseKmsKeyId
-	}
-	// SSE-C headers
-	if sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm"); sseCA != "" {
-		opts.SSECustomerAlgorithm = sseCA
-	}
-	if sseCKMD5 := r.Header.Get("x-amz-server-side-encryption-customer-key-md5"); sseCKMD5 != "" {
-		opts.SSECustomerKeyMD5 = sseCKMD5
-	}
-
 	if !h.allowCustomerEncryption(w, r, bucketName, key) {
 		return
 	}
@@ -359,23 +329,8 @@ func (h *Handler) handleCreateMultipartUpload(
 		ChecksumType:      upload.ChecksumType,
 	}
 
-	// Return SSE headers
-	if upload.BucketKeyEnabled {
-		w.Header().Set(encryptionHeader+"-bucket-key-enabled", "true")
-	}
-	if upload.ServerSideEncryption != "" {
-		w.Header().Set("x-amz-server-side-encryption", upload.ServerSideEncryption)
-	}
-	if upload.SSEKMSKeyId != "" {
-		w.Header().Set("x-amz-server-side-encryption-aws-kms-key-id", upload.SSEKMSKeyId)
-	}
-	if upload.SSECustomerAlgorithm != "" {
-		w.Header().
-			Set("x-amz-server-side-encryption-customer-algorithm", upload.SSECustomerAlgorithm)
-	}
-	if upload.SSECustomerKeyMD5 != "" {
-		w.Header().Set("x-amz-server-side-encryption-customer-key-md5", upload.SSECustomerKeyMD5)
-	}
+	setUploadEncryptionHeaders(w, upload)
+	h.setUploadAbortHeaders(w, upload)
 	if upload.ChecksumAlgorithm != "" {
 		w.Header().Set("x-amz-checksum-algorithm", upload.ChecksumAlgorithm)
 	}
@@ -410,15 +365,13 @@ func (h *Handler) handleUploadPart(
 	}
 
 	// Validate SSE-C headers against the upload's SSE-C config
-	if errCode, errMsg := validateSSEHeaders(r); errCode != "" {
-		backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
+	upload, _ := h.backend.GetUpload(uploadId)
+	if upload == nil || upload.Bucket != bucketName || upload.Key != key {
+		h.writeMissingUpload(w, bucketName)
 		return
 	}
-	if upload, ok := h.backend.GetUpload(uploadId); ok && upload.SSECustomerAlgorithm != "" {
-		if errCode, errMsg := validateMultipartSSECustomerHeaders(upload, r); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
+	if !validatePartEncryption(w, r, upload) {
+		return
 	}
 
 	var data []byte
@@ -437,14 +390,13 @@ func (h *Handler) handleUploadPart(
 	if hash := r.Header.Get("x-amz-content-sha256"); len(hash) == sha256.Size*2 {
 		sum := sha256.Sum256(data)
 		if !strings.EqualFold(hash, hex.EncodeToString(sum[:])) {
-			backend.WriteError(w, 400, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.")
+			backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: "XAmzContentSHA256Mismatch", Message: "The provided 'x-amz-content-sha256' header does not match what was computed.", ComputedSHA256: hex.EncodeToString(sum[:])})
 			return
 		}
 	}
 	if !checkContentMD5(w, r, data) {
 		return
 	}
-	upload, _ := h.backend.GetUpload(uploadId)
 	if msg := validatePartChecksumHeaders(upload, r.Header, trailer); msg != "" {
 		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", msg)
 		return
@@ -457,12 +409,7 @@ func (h *Handler) handleUploadPart(
 	part, err := h.hooks.uploadPart(h, bucketName, key, uploadId, partNumber, data)
 	if err != nil {
 		if errors.Is(err, backend.ErrNoSuchUpload) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchUpload",
-				noSuchUploadMessage,
-			)
+			h.writeMissingUpload(w, bucketName)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -485,23 +432,7 @@ func (h *Handler) handleUploadPart(
 		}
 	}
 
-	// Return SSE headers from the multipart upload
-	if upload != nil {
-		if upload.ServerSideEncryption != "" {
-			w.Header().Set("x-amz-server-side-encryption", upload.ServerSideEncryption)
-		}
-		if upload.SSEKMSKeyId != "" {
-			w.Header().Set("x-amz-server-side-encryption-aws-kms-key-id", upload.SSEKMSKeyId)
-		}
-		if upload.SSECustomerAlgorithm != "" {
-			w.Header().
-				Set("x-amz-server-side-encryption-customer-algorithm", upload.SSECustomerAlgorithm)
-		}
-		if upload.SSECustomerKeyMD5 != "" {
-			w.Header().
-				Set("x-amz-server-side-encryption-customer-key-md5", upload.SSECustomerKeyMD5)
-		}
-	}
+	setUploadEncryptionHeaders(w, upload)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -525,13 +456,21 @@ func (h *Handler) handleCompleteMultipartUpload(
 	}
 	defer func() { _ = r.Body.Close() }()
 
-	if len(body) == 0 {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", "You must specify at least one part")
-		return
-	}
 	var completeReq backend.CompleteMultipartUploadRequest
 	if err := xml.Unmarshal(body, &completeReq); err != nil || len(completeReq.Parts) == 0 {
-		backend.WriteError(w, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
+		if u, ok := h.backend.GetUpload(uploadId); !ok || u.Bucket != bucketName || u.Key != key {
+			h.writeMissingUpload(w, bucketName)
+			return
+		}
+		if len(body) == 0 {
+			backend.WriteError(w, 400, "InvalidRequest", "You must specify at least one part")
+			return
+		}
+		backend.WriteError(w, 400, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
+		return
+	}
+	if msg := validateCompleteChecksumHeaders(r.Header); msg != "" {
+		backend.WriteError(w, 400, "InvalidRequest", msg)
 		return
 	}
 	for _, p := range completeReq.Parts {
@@ -549,8 +488,13 @@ func (h *Handler) handleCompleteMultipartUpload(
 		backend.WriteDetailedError(w, http.StatusNotImplemented, backend.ErrorResponse{Code: "NotImplemented", Message: "A header you provided implies functionality that is not implemented", Header: "If-None-Match", AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API"})
 		return
 	}
-	check := func(etag string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
-		return validateCompletion(r, etag, u, parts)
+	check := backend.CompletionCheck{
+		Request: func(etag string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
+			return validateCompletion(r, etag, u, parts)
+		},
+		Payload: func(u *backend.MultipartUpload, parts []backend.CompletePart, data []byte) error {
+			return validateCompletedPayload(r, u, parts, data)
+		},
 	}
 	obj, err := h.hooks.completeMultipartUpload(h, bucketName, key, uploadId, completeReq.Parts, check)
 	if err != nil {
@@ -682,12 +626,7 @@ func (h *Handler) handleAbortMultipartUpload(
 	err := h.hooks.abortMultipartUpload(h, bucketName, key, uploadId)
 	if err != nil {
 		if errors.Is(err, backend.ErrNoSuchUpload) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchUpload",
-				noSuchUploadMessage,
-			)
+			h.writeMissingUpload(w, bucketName)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -706,17 +645,18 @@ func (h *Handler) handleListMultipartUploads(
 	query := r.URL.Query()
 
 	maxUploads, msg := multipartListInt(query, "max-uploads", 1000)
+	encoding := query.Get("encoding-type")
+	// Syntax errors precede encoding checks, which precede range errors.
+	if (msg == "" || maxUploads < 0) && encoding != "" && !strings.EqualFold(encoding, "url") {
+		backend.WriteInvalidArgument(w, "encoding-type", &encoding, "Invalid Encoding Method specified in Request")
+		return
+	}
 	if msg != "" {
 		v := query.Get("max-uploads")
 		backend.WriteInvalidArgument(w, "max-uploads", &v, msg)
 		return
 	}
 	maxUploads = min(maxUploads, 1000)
-	encoding := query.Get("encoding-type")
-	if encoding != "" && encoding != "url" {
-		backend.WriteInvalidArgument(w, "encoding-type", &encoding, "Invalid Encoding Method specified in Request")
-		return
-	}
 	if marker := query.Get("upload-id-marker"); marker != "" && query.Get("key-marker") != "" {
 		if u, ok := h.backend.GetUpload(marker); !ok || u.Bucket != bucketName {
 			backend.WriteInvalidArgument(w, "upload-id-marker", &marker, "Invalid uploadId marker")
@@ -724,7 +664,7 @@ func (h *Handler) handleListMultipartUploads(
 		}
 	}
 	encode := func(v string) string {
-		if encoding == "url" {
+		if strings.EqualFold(encoding, "url") {
 			return s3URLEncode(v)
 		}
 		return v
@@ -737,6 +677,9 @@ func (h *Handler) handleListMultipartUploads(
 		MaxUploads:     maxUploads,
 	}
 
+	if opts.KeyMarker == "" {
+		opts.UploadIdMarker = ""
+	}
 	result, err := h.hooks.listMultipartUploads(h, bucketName, opts)
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -754,6 +697,10 @@ func (h *Handler) handleListMultipartUploads(
 
 	if maxUploads == 0 {
 		result = &backend.ListMultipartUploadsInternalResult{}
+	}
+	// A common prefix is not an upload and has no continuation key/ID pair.
+	if result.NextUploadIdMarker == "" {
+		result.NextKeyMarker = ""
 	}
 	resp := backend.ListMultipartUploadsResult{
 		Xmlns:              backend.S3Xmlns,
@@ -840,12 +787,7 @@ func (h *Handler) handleListParts(
 	result, upload, err := h.hooks.listParts(h, bucketName, key, uploadId, opts)
 	if err != nil {
 		if errors.Is(err, backend.ErrNoSuchUpload) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchUpload",
-				noSuchUploadMessage,
-			)
+			h.writeMissingUpload(w, bucketName)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -867,7 +809,13 @@ func (h *Handler) handleListParts(
 	if maxParts == 0 {
 		result = &backend.ListPartsInternalResult{}
 	}
-	resp := backend.ListPartsResult{
+	h.setUploadAbortHeaders(w, upload)
+	encoding := ""
+	if strings.EqualFold(query.Get("encoding-type"), "url") {
+		encoding = "url"
+		key = s3URLEncode(key)
+	}
+	resp := backend.ListPartsResult{EncodingType: encoding,
 		Xmlns:                backend.S3Xmlns,
 		Bucket:               bucketName,
 		Key:                  key,
@@ -928,39 +876,30 @@ func (h *Handler) handleUploadPartCopy(
 		return
 	}
 
-	if errCode, errMsg := validateSSEHeaders(r); errCode != "" {
-		backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
+	upload, _ := h.backend.GetUpload(uploadId)
+	if !validatePartEncryption(w, r, upload) {
 		return
-	}
-	if upload, ok := h.backend.GetUpload(uploadId); ok && upload.SSECustomerAlgorithm != "" {
-		if errCode, errMsg := validateMultipartSSECustomerHeaders(upload, r); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
 	}
 
 	// Decode copy source
 	decodedCopySource, err := h.decodeAndParseCopySource(copySource)
-	if err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidArgument",
-			"Invalid x-amz-copy-source header: "+err.Error(),
-		)
+	if err != nil || decodedCopySource.key == "" || decodedCopySource.bucket == "" {
+		name := "x-amz-copy-source"
+		backend.WriteInvalidArgument(w, name, &name, "Invalid copy source object key")
 		return
 	}
-
 	srcObj, errCode, errMsg, statusCode := h.loadCopySourceObjectForUploadPart(decodedCopySource)
 	if errCode != "" {
 		backend.WriteError(w, statusCode, errCode, errMsg)
 		return
 	}
-	if errCode, errMsg := validateCopySourceSSECustomerHeaders(srcObj, r); errCode != "" {
-		backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
+	if srcObj.SSECustomerAlgorithm == "" && r.Header.Get("x-amz-copy-source-server-side-encryption-customer-algorithm") != "" && r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key") != "" {
+		backend.WriteError(w, 400, "InvalidRequest", "The encryption parameters are not applicable to this object.")
 		return
 	}
-
+	if denyCustomerKey(w, r.Header, srcObj, "x-amz-copy-source-server-side-encryption-customer") {
+		return
+	}
 	if !h.authorizeCopySource(
 		r,
 		decodedCopySource.bucket,
@@ -986,16 +925,10 @@ func (h *Handler) handleUploadPartCopy(
 		var parseErr error
 		rangeStart, rangeEnd, parseErr = parseByteRange(rangeHeader)
 		if parseErr != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid x-amz-copy-source-range header: "+parseErr.Error(),
-			)
+			backend.WriteInvalidArgument(w, "x-amz-copy-source-range", &rangeHeader, "The x-amz-copy-source-range value must be of the form bytes=first-last where first and last are the zero-based offsets of the first and last bytes to copy")
 			return
 		}
 	}
-
 	part, err := h.hooks.copyPart(
 		h,
 		decodedCopySource.bucket,
@@ -1010,12 +943,7 @@ func (h *Handler) handleUploadPartCopy(
 	)
 	if err != nil {
 		if errors.Is(err, backend.ErrNoSuchUpload) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchUpload",
-				noSuchUploadMessage,
-			)
+			h.writeMissingUpload(w, bucketName)
 		} else if errors.Is(err, backend.ErrSourceBucketNotFound) {
 			backend.WriteError(
 				w,
@@ -1081,23 +1009,7 @@ func (h *Handler) handleUploadPartCopy(
 		LastModified:      part.LastModified,
 	}
 
-	// Return SSE headers from the multipart upload
-	if upload, ok := h.backend.GetUpload(uploadId); ok {
-		if upload.ServerSideEncryption != "" {
-			w.Header().Set("x-amz-server-side-encryption", upload.ServerSideEncryption)
-		}
-		if upload.SSEKMSKeyId != "" {
-			w.Header().Set("x-amz-server-side-encryption-aws-kms-key-id", upload.SSEKMSKeyId)
-		}
-		if upload.SSECustomerAlgorithm != "" {
-			w.Header().
-				Set("x-amz-server-side-encryption-customer-algorithm", upload.SSECustomerAlgorithm)
-		}
-		if upload.SSECustomerKeyMD5 != "" {
-			w.Header().
-				Set("x-amz-server-side-encryption-customer-key-md5", upload.SSECustomerKeyMD5)
-		}
-	}
+	setUploadEncryptionHeaders(w, upload)
 
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -1267,17 +1179,17 @@ func applyCompleteChecksums(
 	r *http.Request,
 	upload *backend.MultipartUpload,
 	parts []backend.CompletePart,
+	data []byte,
 ) error {
 	algorithm := strings.ToUpper(strings.TrimSpace(upload.ChecksumAlgorithm))
 	for _, c := range checksumHeaders {
 		if r.Header.Get(c.header) == "" || algorithm == c.algorithm {
 			continue
 		}
-		expected := strings.ToLower(algorithm)
-		if expected == "" {
-			expected = "null"
+		if algorithm == "" {
+			return invalidCompletion("The algorithm type you specified in x-amz-checksum- header is invalid.")
 		}
-		return invalidCompletion("Checksum Type mismatch occurred, expected checksum Type: " + expected + ", actual checksum Type: " + strings.ToLower(c.algorithm))
+		return &completionError{400, "BadDigest", "The " + strings.ToLower(algorithm) + " you specified did not match the calculated checksum."}
 	}
 	if algorithm == "" {
 		return nil
@@ -1286,7 +1198,6 @@ func applyCompleteChecksums(
 	upload.ChecksumType = checksumType
 
 	partChecksums := make([]string, 0, len(parts))
-	partsData := make([][]byte, 0, len(parts))
 	canValidate := true
 	for _, p := range parts {
 		part, exists := upload.Parts[p.PartNumber]
@@ -1305,14 +1216,10 @@ func applyCompleteChecksums(
 			}
 		}
 		provided := checksumFromCompletePart(algorithm, p)
-		if provided == "" && checksumType == "COMPOSITE" {
-			return invalidCompletion(fmt.Sprintf("The upload was created using a %s checksum. The complete request must include the checksum for each part. It was missing for part %d in the request.", strings.ToLower(algorithm), p.PartNumber))
-		}
 		if provided != "" && provided != expected {
 			return &backend.MultipartPartError{Cause: backend.ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
 		}
 		partChecksums = append(partChecksums, expected)
-		partsData = append(partsData, part.Data)
 	}
 
 	if canValidate {
@@ -1322,7 +1229,7 @@ func applyCompleteChecksums(
 			finalChecksum, computed = computeCompositeChecksum(algorithm, partChecksums)
 		}
 		if !computed {
-			finalChecksum, computed = computeFullObjectChecksum(algorithm, bytes.Join(partsData, nil))
+			finalChecksum, computed = computeFullObjectChecksum(algorithm, data)
 		}
 		if computed {
 			if provided := checksumFromCompleteHeaders(algorithm, r); provided != "" &&
@@ -1333,4 +1240,59 @@ func applyCompleteChecksums(
 		}
 	}
 	return nil
+}
+
+func setUploadEncryptionHeaders(w http.ResponseWriter, upload *backend.MultipartUpload) {
+	if upload == nil {
+		return
+	}
+	// Return SSE headers
+	if upload.BucketKeyEnabled {
+		w.Header().Set(encryptionHeader+"-bucket-key-enabled", "true")
+	}
+	if upload.ServerSideEncryption != "" {
+		w.Header().Set("x-amz-server-side-encryption", upload.ServerSideEncryption)
+	}
+	if upload.SSEKMSKeyId != "" {
+		w.Header().Set("x-amz-server-side-encryption-aws-kms-key-id", upload.SSEKMSKeyId)
+	}
+	if upload.SSECustomerAlgorithm != "" {
+		w.Header().
+			Set("x-amz-server-side-encryption-customer-algorithm", upload.SSECustomerAlgorithm)
+	}
+	if upload.SSECustomerKeyMD5 != "" {
+		w.Header().Set("x-amz-server-side-encryption-customer-key-md5", upload.SSECustomerKeyMD5)
+	}
+}
+
+func (h *Handler) setUploadAbortHeaders(w http.ResponseWriter, upload *backend.MultipartUpload) {
+	cfg, err := h.backend.GetBucketLifecycleConfiguration(upload.Bucket)
+	if err != nil || cfg == nil {
+		return
+	}
+	initiated, err := time.Parse(time.RFC3339, upload.Initiated)
+	if err != nil {
+		return
+	}
+	var earliest time.Time
+	for _, rule := range cfg.Rules {
+		abort := rule.AbortIncompleteMultipartUpload
+		if rule.Status != "Enabled" || abort == nil || abort.DaysAfterInitiation <= 0 || !lifecycleRuleMatchesObjectForHeader(rule, upload.Key, &backend.Object{Tags: upload.Tags}) {
+			continue
+		}
+		deadline := initiated.UTC().Truncate(24*time.Hour).AddDate(0, 0, abort.DaysAfterInitiation+1)
+		if earliest.IsZero() || deadline.Before(earliest) {
+			earliest = deadline
+			w.Header().Set("x-amz-abort-rule-id", rule.ID)
+			w.Header().Set("x-amz-abort-date", deadline.Format(http.TimeFormat))
+		}
+	}
+}
+
+func (h *Handler) writeMissingUpload(w http.ResponseWriter, bucket string) {
+	if _, ok := h.backend.GetBucket(bucket); !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	backend.WriteError(w, 404, "NoSuchUpload", noSuchUploadMessage)
 }

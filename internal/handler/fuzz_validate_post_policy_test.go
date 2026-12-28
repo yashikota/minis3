@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -99,6 +100,6 @@ func FuzzValidateCopySourceSSECustomerHeaders(f *testing.F) {
 		if reqKeyMD5 != "" {
 			req.Header.Set("x-amz-copy-source-server-side-encryption-customer-key-md5", reqKeyMD5)
 		}
-		_, _ = validateCopySourceSSECustomerHeaders(source, req)
+		denyCustomerKey(httptest.NewRecorder(), req.Header, source, "x-amz-copy-source-server-side-encryption-customer")
 	})
 }

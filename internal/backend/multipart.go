@@ -15,7 +15,8 @@ import (
 
 // CreateMultipartUploadOptions contains options for CreateMultipartUpload.
 type CreateMultipartUploadOptions struct {
-	ACL *AccessControlPolicy
+	ACL       *AccessControlPolicy
+	Initiator *Owner
 	KMSSettings
 	WebsiteRedirectLocation string
 	ContentType             string
@@ -78,11 +79,14 @@ func (b *Backend) CreateMultipartUpload(
 	if strings.EqualFold(bucket.ObjectOwnership, ObjectOwnershipBucketOwnerEnforced) {
 		owner = OwnerForAccessKey(bucket.OwnerAccessKey)
 	}
+	if opts.Initiator == nil {
+		opts.Initiator = owner
+	}
 	upload := &MultipartUpload{
 		UploadId:                uploadId,
 		Bucket:                  bucketName,
 		Key:                     key,
-		Initiator:               owner,
+		Initiator:               opts.Initiator,
 		Owner:                   owner,
 		ACL:                     opts.ACL,
 		Initiated:               time.Now().UTC().Format(time.RFC3339),
@@ -211,12 +215,16 @@ func (b *Backend) CompleteMultipartUpload(
 	bucketName, key, uploadId string,
 	parts []CompletePart,
 ) (*Object, error) {
-	return b.CompleteMultipartUploadChecked(bucketName, key, uploadId, parts, nil)
+	return b.CompleteMultipartUploadChecked(bucketName, key, uploadId, parts, CompletionCheck{})
 }
 
-// CompletionCheck may set the final checksum on a private upload snapshot.
-// It runs under the write lock and must not call back into the backend.
-type CompletionCheck func(currentETag string, upload *MultipartUpload, parts []CompletePart) error
+// CompletionCheck separates request preconditions from final payload checks.
+// Both run against the same private upload under the write lock, so neither
+// may call back into the backend. Payload may set the final checksum.
+type CompletionCheck struct {
+	Request func(currentETag string, upload *MultipartUpload, parts []CompletePart) error
+	Payload func(upload *MultipartUpload, parts []CompletePart, data []byte) error
+}
 
 // CompleteMultipartUploadChecked validates the same parts and current version
 // that will be used for the write, so no concurrent writer can invalidate a check.
@@ -252,13 +260,16 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	if !orderedCompleteParts(parts) {
 		return nil, ErrInvalidPartOrder
 	}
-	if check != nil {
+	if check.Request != nil || check.Payload != nil {
+		upload = snapshot(upload)
+	}
+	if check.Request != nil {
 		currentETag := ""
 		if current := bucket.Objects[key].getCurrentVisibleVersion(); current != nil {
 			currentETag = current.ETag
 		}
-		upload = snapshot(upload)
-		if err := check(currentETag, upload, parts); err != nil {
+
+		if err := check.Request(currentETag, upload, parts); err != nil {
 			return nil, err
 		}
 	}
@@ -289,6 +300,11 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 		partETags = append(partETags, uploadedETag)
 	}
 
+	if check.Payload != nil {
+		if err := check.Payload(upload, parts, combinedData.Bytes()); err != nil {
+			return nil, err
+		}
+	}
 	// Calculate final ETag (S3 multipart ETag format: MD5-of-MD5s-numberOfParts)
 	md5Hash := md5.New()
 	for _, etag := range partETags {

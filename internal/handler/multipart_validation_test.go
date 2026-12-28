@@ -2,11 +2,13 @@ package handler
 
 import (
 	"encoding/base64"
+	"encoding/xml"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yashikota/minis3/internal/backend"
 )
@@ -31,6 +33,8 @@ func TestMultipartCompletionValidatesBeforeCommit(t *testing.T) {
 		{body, "x-amz-mp-object-size", "6", "InvalidRequest"},
 		{body, "x-amz-checksum-type", "FULL_OBJECT", "InvalidRequest"},
 		{body, "x-amz-checksum-type", "unknown", "InvalidRequest"},
+		{body, "x-amz-checksum-sha256", "AAAA", "InvalidRequest"},
+		{body, "x-amz-checksum-crc32c", "AAAAAA==", "BadDigest"},
 		{strings.ReplaceAll(body, "<ChecksumCRC32>NhCmhg==</ChecksumCRC32>", ""), "", "", "InvalidRequest"},
 	} {
 		headers := map[string]string{}
@@ -179,5 +183,73 @@ func TestMultipartSparsePartsAndInitiationHeaders(t *testing.T) {
 	obj, err := b.GetObject("mp-sparse", "key")
 	if err != nil || len(obj.Parts) != 1 || obj.Parts[0].PartNumber != 1 || obj.WebsiteRedirectLocation != "/index.html" {
 		t.Fatalf("completed sparse upload: %+v, %v", obj, err)
+	}
+}
+
+func TestMultipartLifecycleAndInitiator(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const bucket = "mp-identity"
+	mustCreateBucket(t, b, bucket)
+	b.SetBucketOwner(bucket, "test")
+	cfg := &backend.LifecycleConfiguration{Rules: []backend.LifecycleRule{
+		{ID: "disabled", Status: "Disabled", AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{DaysAfterInitiation: 1}},
+		{ID: "all", Status: "Enabled", AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{DaysAfterInitiation: 7}},
+		{ID: "staging", Status: "Enabled", Filter: &backend.LifecycleFilter{Prefix: "temp/"}, AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{DaysAfterInitiation: 2}},
+	}}
+	if err := b.PutBucketLifecycleConfiguration(bucket, cfg); err != nil {
+		t.Fatal(err)
+	}
+	const target = "http://example.test/mp-identity/temp/item"
+	headers := map[string]string{"Authorization": authHeader("test")}
+	w := doRequest(h, newRequest("POST", target+"?uploads", "", headers))
+	requireStatus(t, w, 200)
+	var start backend.InitiateMultipartUploadResult
+	if err := xml.Unmarshal(w.Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	u, ok := b.GetUpload(start.UploadId)
+	if !ok {
+		t.Fatal("missing upload")
+	}
+	if u.Initiator.ID != "arn:aws:iam::"+backend.DefaultAccountID+":user/test" || u.Owner.ID != backend.OwnerForAccessKey("test").ID {
+		t.Fatalf("initiator %+v owner %+v", u.Initiator, u.Owner)
+	}
+	init, err := time.Parse(time.RFC3339, u.Initiated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := init.Truncate(24*time.Hour).AddDate(0, 0, 3).Format(http.TimeFormat)
+	list := doRequest(h, newRequest("GET", target+"?uploadId="+start.UploadId, "", headers))
+	requireStatus(t, list, 200)
+	for _, hdr := range []http.Header{w.Header(), list.Header()} {
+		if hdr.Get("x-amz-abort-rule-id") != "staging" || hdr.Get("x-amz-abort-date") != expected {
+			t.Fatalf("unexpected lifecycle headers %v", hdr)
+		}
+	}
+}
+
+func TestMultipartUploadDirectoryPrefix(t *testing.T) {
+	t.Parallel()
+	_, b := newTestHandler(t)
+	if err := b.CreateDirectoryBucket(directoryName, "usw2-az1", "us-west-2", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, err := b.CreateMultipartUpload(directoryName, "temp/item", backend.CreateMultipartUploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ prefix, delimiter, want string }{{"", "/", "temp/"}, {"temp/", "/", ""}, {"", "", ""}} {
+		result, err := b.ListObjectsV2(directoryName, tc.prefix, tc.delimiter, "", "", 1000)
+		if err != nil || len(result.Objects) != 0 || strings.Join(result.CommonPrefixes, ",") != tc.want {
+			t.Fatalf("pending upload listing %+v: %+v %v", tc, result, err)
+		}
+	}
+	if err := b.AbortMultipartUpload(directoryName, u.Key, u.UploadId); err != nil {
+		t.Fatal(err)
+	}
+	result, err := b.ListObjectsV2(directoryName, "", "/", "", "", 1000)
+	if err != nil || len(result.CommonPrefixes) != 0 {
+		t.Fatalf("after abort: %+v %v", result, err)
 	}
 }
