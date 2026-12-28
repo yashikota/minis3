@@ -110,6 +110,22 @@ func (b *Backend) CreateMultipartUpload(
 		ChecksumSHA256:       opts.ChecksumSHA256,
 	}
 
+	// Apply bucket default encryption if no explicit SSE is specified
+	if upload.ServerSideEncryption == "" && upload.SSECustomerAlgorithm == "" {
+		if bucket.EncryptionConfiguration != nil && len(bucket.EncryptionConfiguration.Rules) > 0 {
+			rule := bucket.EncryptionConfiguration.Rules[0]
+			if rule.ApplyServerSideEncryptionByDefault != nil {
+				upload.ServerSideEncryption = rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm
+				if upload.SSEKMSKeyId == "" {
+					upload.SSEKMSKeyId = rule.ApplyServerSideEncryptionByDefault.KMSMasterKeyID
+				}
+			}
+		}
+	}
+
+	if upload.ServerSideEncryption == "" && upload.SSECustomerAlgorithm == "" {
+		upload.ServerSideEncryption = "AES256"
+	}
 	b.uploads[uploadId] = upload
 	return snapshot(upload), nil
 }
@@ -155,11 +171,32 @@ func (b *Backend) UploadPart(
 	return snapshot(part), nil
 }
 
+// MultipartPartError identifies the rejected part without exposing its payload.
+type MultipartPartError struct {
+	Cause  error
+	Number int
+	ETag   string
+	Size   int64
+}
+
+func (e *MultipartPartError) Error() string { return e.Cause.Error() }
+func (e *MultipartPartError) Unwrap() error { return e.Cause }
+
 // CompleteMultipartUpload completes a multipart upload by assembling previously uploaded parts.
 func (b *Backend) CompleteMultipartUpload(
 	bucketName, key, uploadId string,
 	parts []CompletePart,
 ) (*Object, error) {
+	return b.CompleteMultipartUploadChecked(bucketName, key, uploadId, parts, nil)
+}
+
+// CompletionCheck may set the final checksum on a private upload snapshot.
+// It runs under the write lock and must not call back into the backend.
+type CompletionCheck func(currentETag string, upload *MultipartUpload, parts []CompletePart) error
+
+// CompleteMultipartUploadChecked validates the same parts and current version
+// that will be used for the write, so no concurrent writer can invalidate a check.
+func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId string, parts []CompletePart, check CompletionCheck) (*Object, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -185,21 +222,29 @@ func (b *Backend) CompleteMultipartUpload(
 	// behavior (see s3-tests test_multipart_resend_first_finishes_last, where
 	// a resent part appears twice in the Complete request).
 	normalizedParts := normalizeCompleteParts(parts)
+	if check != nil {
+		currentETag := ""
+		if current := bucket.Objects[key].getCurrentVisibleVersion(); current != nil {
+			currentETag = current.ETag
+		}
+		upload = snapshot(upload)
+		if err := check(currentETag, upload, normalizedParts); err != nil {
+			return nil, err
+		}
+	}
+	for i := 1; i < len(normalizedParts); i++ {
+		if normalizedParts[i].PartNumber <= normalizedParts[i-1].PartNumber {
+			return nil, ErrInvalidPartOrder
+		}
+	}
 
-	// Validate parts are in ascending order and exist
-	var lastPartNumber int
 	var combinedData bytes.Buffer
 	var partETags []string
 
 	for _, p := range normalizedParts {
-		if p.PartNumber <= lastPartNumber {
-			return nil, ErrInvalidPartOrder
-		}
-		lastPartNumber = p.PartNumber
-
 		uploadedPart, exists := upload.Parts[p.PartNumber]
 		if !exists {
-			return nil, ErrInvalidPart
+			return nil, &MultipartPartError{Cause: ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
 		}
 
 		// Normalize ETags for comparison (remove quotes if present)
@@ -207,13 +252,13 @@ func (b *Backend) CompleteMultipartUpload(
 		uploadedETag := strings.Trim(uploadedPart.ETag, "\"")
 
 		if requestETag != uploadedETag {
-			return nil, ErrInvalidPart
+			return nil, &MultipartPartError{Cause: ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
 		}
 
 		// Check minimum part size (5MB) for all parts except the last one
 		if p.PartNumber != normalizedParts[len(normalizedParts)-1].PartNumber &&
 			uploadedPart.Size < 5*1024*1024 {
-			return nil, ErrEntityTooSmall
+			return nil, &MultipartPartError{Cause: ErrEntityTooSmall, Number: p.PartNumber, ETag: uploadedETag, Size: uploadedPart.Size}
 		}
 
 		combinedData.Write(uploadedPart.Data)
@@ -242,22 +287,9 @@ func (b *Backend) CompleteMultipartUpload(
 		versionId = NullVersionId
 	}
 
-	// Apply bucket default encryption if no explicit SSE is specified
-	if upload.ServerSideEncryption == "" && upload.SSECustomerAlgorithm == "" {
-		if bucket.EncryptionConfiguration != nil && len(bucket.EncryptionConfiguration.Rules) > 0 {
-			rule := bucket.EncryptionConfiguration.Rules[0]
-			if rule.ApplyServerSideEncryptionByDefault != nil {
-				upload.ServerSideEncryption = rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm
-				if upload.SSEKMSKeyId == "" {
-					upload.SSEKMSKeyId = rule.ApplyServerSideEncryptionByDefault.KMSMasterKeyID
-				}
-			}
-		}
-	}
-
 	contentType := upload.ContentType
 	if contentType == "" {
-		contentType = "application/octet-stream"
+		contentType = "binary/octet-stream"
 	}
 
 	storageClass := upload.StorageClass
@@ -293,6 +325,9 @@ func (b *Backend) CompleteMultipartUpload(
 	if strings.EqualFold(bucket.ObjectOwnership, ObjectOwnershipBucketOwnerEnforced) {
 		obj.Owner = OwnerForAccessKey(bucket.OwnerAccessKey)
 		obj.ACL = NewDefaultACLForOwner(obj.Owner)
+	}
+	if upload.ChecksumAlgorithm == "" {
+		upload.ChecksumAlgorithm, upload.ChecksumType = "CRC64NVME", "FULL_OBJECT"
 	}
 	obj.ChecksumAlgorithm = upload.ChecksumAlgorithm
 	obj.ChecksumType = upload.ChecksumType
@@ -406,7 +441,7 @@ func (b *Backend) GetCompletedUploadObject(bucketName, key, uploadId string) (*O
 	defer b.mu.RUnlock()
 
 	done, ok := b.completedUploads[uploadId]
-	if !ok || done.Bucket != bucketName || done.Key != key {
+	if !ok || done.Bucket != bucketName || done.Key != key || done.ETag == "" {
 		return nil, false
 	}
 	bucket, ok := b.buckets[bucketName]
@@ -489,6 +524,11 @@ func (b *Backend) AbortMultipartUpload(bucketName, key, uploadId string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	// Retrying an abort of an issued upload is idempotent, including
+	// when a completion won the race. Unknown IDs still fail.
+	if done := b.completedUploads[uploadId]; done != nil && done.Bucket == bucketName && done.Key == key {
+		return nil
+	}
 	upload, ok := b.uploads[uploadId]
 	if !ok {
 		return ErrNoSuchUpload
@@ -499,6 +539,7 @@ func (b *Backend) AbortMultipartUpload(bucketName, key, uploadId string) error {
 	}
 
 	delete(b.uploads, uploadId)
+	b.completedUploads[uploadId] = &completedUpload{Bucket: bucketName, Key: key}
 	return nil
 }
 
@@ -604,12 +645,14 @@ func (b *Backend) ListMultipartUploads(
 	result := &ListMultipartUploadsInternalResult{}
 	if len(entries) > maxUploads {
 		result.IsTruncated = true
-		last := entries[maxUploads-1]
+		entries = entries[:maxUploads]
+	}
+	if len(entries) > 0 {
+		last := entries[len(entries)-1]
 		result.NextKeyMarker = last.key
 		if !last.commonPrefix {
 			result.NextUploadIdMarker = last.upload.UploadId
 		}
-		entries = entries[:maxUploads]
 	}
 
 	for _, e := range entries {
@@ -675,10 +718,12 @@ func (b *Backend) ListParts(
 
 	if len(parts) > maxParts {
 		result.IsTruncated = true
-		result.NextPartNumberMarker = parts[maxParts-1].PartNumber
 		parts = parts[:maxParts]
 	}
 
+	if len(parts) > 0 {
+		result.NextPartNumberMarker = parts[len(parts)-1].PartNumber
+	}
 	result.Parts = parts
 	return snapshot(result), snapshot(upload), nil
 }
@@ -733,7 +778,7 @@ func (b *Backend) CopyPart(
 			return nil, ErrCopySourceDeleteMarker
 		}
 	} else {
-		srcObj = srcVersions.getLatestVersion()
+		srcObj = srcVersions.getCurrentVisibleVersion()
 		if srcObj == nil {
 			return nil, ErrSourceObjectNotFound
 		}

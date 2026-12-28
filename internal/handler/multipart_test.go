@@ -189,7 +189,7 @@ func TestMultipartHandlers(t *testing.T) {
 			),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidPart")
+		requireS3ErrorCode(t, w, "MalformedXML")
 	})
 
 	t.Run("complete multipart invalid part order", func(t *testing.T) {
@@ -686,8 +686,8 @@ func TestMultipartHandlers(t *testing.T) {
 				},
 			),
 		)
-		requireStatus(t, w, http.StatusRequestedRangeNotSatisfiable)
-		requireS3ErrorCode(t, w, "InvalidRange")
+		requireStatus(t, w, http.StatusBadRequest)
+		requireS3ErrorCode(t, w, "InvalidArgument")
 	})
 
 	t.Run("upload part copy success", func(t *testing.T) {

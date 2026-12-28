@@ -16,7 +16,6 @@ func TestMultipartAdditionalBranchesWithHooks(t *testing.T) {
 	restoreCreate := h.hooks.createMultipartUpload
 	restoreUploadPart := h.hooks.uploadPart
 	restoreComplete := h.hooks.completeMultipartUpload
-	restoreGetObject := h.hooks.getObjectForMultipartCompletion
 	restoreCompleted := h.hooks.getCompletedUploadObject
 	restoreAbort := h.hooks.abortMultipartUpload
 	restoreListUploads := h.hooks.listMultipartUploads
@@ -27,7 +26,6 @@ func TestMultipartAdditionalBranchesWithHooks(t *testing.T) {
 		h.hooks.createMultipartUpload = restoreCreate
 		h.hooks.uploadPart = restoreUploadPart
 		h.hooks.completeMultipartUpload = restoreComplete
-		h.hooks.getObjectForMultipartCompletion = restoreGetObject
 		h.hooks.getCompletedUploadObject = restoreCompleted
 		h.hooks.abortMultipartUpload = restoreAbort
 		h.hooks.listMultipartUploads = restoreListUploads
@@ -119,7 +117,7 @@ func TestMultipartAdditionalBranchesWithHooks(t *testing.T) {
 			string,
 			string,
 			string,
-			[]backend.CompletePart,
+			[]backend.CompletePart, backend.CompletionCheck,
 		) (*backend.Object, error) {
 			return nil, backend.ErrNoSuchUpload
 		}
@@ -145,7 +143,7 @@ func TestMultipartAdditionalBranchesWithHooks(t *testing.T) {
 			string,
 			string,
 			string,
-			[]backend.CompletePart,
+			[]backend.CompletePart, backend.CompletionCheck,
 		) (*backend.Object, error) {
 			return nil, errors.New("complete boom")
 		}
@@ -349,7 +347,7 @@ func TestCompleteMultipartUploadObjectLockMapping(t *testing.T) {
 		string,
 		string,
 		string,
-		[]backend.CompletePart,
+		[]backend.CompletePart, backend.CompletionCheck,
 	) (*backend.Object, error) {
 		return nil, backend.ErrInvalidRequest
 	}

@@ -482,7 +482,7 @@ func TestCompleteMultipartUploadDefaultsAndLocks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
-	if obj.ContentType != "application/octet-stream" {
+	if obj.ContentType != "binary/octet-stream" {
 		t.Fatalf("expected default content type, got %q", obj.ContentType)
 	}
 	if obj.StorageClass != "STANDARD" {

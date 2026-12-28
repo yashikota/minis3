@@ -272,7 +272,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 					"Authorization":                authHeader("minis3-access-key"),
 					"x-amz-acl":                    string(backend.ACLBucketOwnerFull),
 					"x-amz-sdk-checksum-algorithm": "SHA256",
-					"x-amz-checksum-type":          "FULL_OBJECT",
+					"x-amz-checksum-type":          "COMPOSITE",
 					"x-amz-checksum-crc32":         "c1",
 					"x-amz-checksum-crc32c":        "c2",
 					"x-amz-checksum-crc64nvme":     "c3",
@@ -286,8 +286,8 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 		if got := wCreate.Header().Get("x-amz-checksum-algorithm"); got != "SHA256" {
 			t.Fatalf("x-amz-checksum-algorithm = %q, want SHA256", got)
 		}
-		if got := wCreate.Header().Get("x-amz-checksum-type"); got != "FULL_OBJECT" {
-			t.Fatalf("x-amz-checksum-type = %q, want FULL_OBJECT", got)
+		if got := wCreate.Header().Get("x-amz-checksum-type"); got != "COMPOSITE" {
+			t.Fatalf("x-amz-checksum-type = %q, want COMPOSITE", got)
 		}
 	})
 
@@ -335,7 +335,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPost,
-				"http://example.test/mp-gap/noobj?uploadId=u1",
+				"http://example.test/mp-gap/noobj?uploadId="+createMultipartUpload(t, h, "mp-gap", "noobj", map[string]string{"Authorization": authHeader("minis3-access-key")}),
 				completeBody,
 				map[string]string{
 					"Authorization": authHeader("minis3-access-key"),
@@ -351,7 +351,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPost,
-				"http://example.test/mp-gap/exists?uploadId=u2",
+				"http://example.test/mp-gap/exists?uploadId="+createMultipartUpload(t, h, "mp-gap", "exists", map[string]string{"Authorization": authHeader("minis3-access-key")}),
 				completeBody,
 				map[string]string{
 					"Authorization": authHeader("minis3-access-key"),
@@ -378,8 +378,8 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 				},
 			),
 		)
-		requireStatus(t, wIfNoneMatch, http.StatusPreconditionFailed)
-		requireS3ErrorCode(t, wIfNoneMatch, "PreconditionFailed")
+		requireStatus(t, wIfNoneMatch, http.StatusNotImplemented)
+		requireS3ErrorCode(t, wIfNoneMatch, "NotImplemented")
 
 		uploadID := createMultipartUpload(
 			t,
@@ -417,7 +417,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, wBadPartDigest, http.StatusBadRequest)
-		requireS3ErrorCode(t, wBadPartDigest, "BadDigest")
+		requireS3ErrorCode(t, wBadPartDigest, "InvalidPart")
 
 		uploadID2 := createMultipartUpload(
 			t,
@@ -449,7 +449,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			newRequest(
 				http.MethodPost,
 				fmt.Sprintf("http://example.test/mp-gap/checksum2?uploadId=%s", uploadID2),
-				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag2+`</ETag></Part></CompleteMultipartUpload>`,
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag2+`</ETag><ChecksumSHA256>`+wPart2.Header().Get("x-amz-checksum-sha256")+`</ChecksumSHA256></Part></CompleteMultipartUpload>`,
 				map[string]string{
 					"Authorization":         authHeader("minis3-access-key"),
 					"x-amz-checksum-sha256": "wrong",
@@ -523,7 +523,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 		requireStatus(t, wUnknownAlgo, http.StatusOK)
 
 		origComplete := h.hooks.completeMultipartUpload
-		h.hooks.completeMultipartUpload = func(*Handler, string, string, string, []backend.CompletePart) (*backend.Object, error) {
+		h.hooks.completeMultipartUpload = func(*Handler, string, string, string, []backend.CompletePart, backend.CompletionCheck) (*backend.Object, error) {
 			return nil, backend.ErrBadDigest
 		}
 		t.Cleanup(func() {
@@ -1579,7 +1579,7 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 			"obj",
 			map[string]string{
 				"Authorization":            authHeader("minis3-access-key"),
-				"x-amz-checksum-algorithm": "SHA256",
+				"x-amz-checksum-algorithm": "CRC32",
 				"x-amz-checksum-type":      "FULL_OBJECT",
 			},
 		)
