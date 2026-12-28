@@ -92,7 +92,8 @@ var operationRoutes = []operationRoute{
 	{method: "GET", target: "/?publicAccessBlock", op: "GetPublicAccessBlock"},
 	{method: "PUT", target: "/?publicAccessBlock", op: "PutPublicAccessBlock"},
 	{method: "DELETE", target: "/?publicAccessBlock", op: "DeletePublicAccessBlock"},
-	{method: "GET", target: "/?notification", op: ""},
+	{method: "GET", target: "/?notification", op: "GetBucketNotificationConfiguration"},
+	{method: "PUT", target: "/?notification", op: "PutBucketNotificationConfiguration"},
 	{method: "PUT", target: "/?replication", op: ""},
 	{method: "GET", target: "/?analytics&id=sample", op: "GetBucketAnalyticsConfiguration"},
 	{method: "PUT", target: "/?analytics&id=sample", op: "PutBucketAnalyticsConfiguration"},
@@ -248,6 +249,8 @@ var operationRoutes = []operationRoute{
 // S3 API Reference. It is kept apart from the router's table so a wrong
 // entry there fails TestOperationTable and the matrix.
 var wantOperationActions = map[string][2]string{
+	"GetBucketNotificationConfiguration":          {"s3:GetBucketNotification"},
+	"PutBucketNotificationConfiguration":          {"s3:PutBucketNotification"},
 	"PutBucketDefaultStorageClass":                {"s3:PutBucketDefaultStorageClass"},
 	"GetBucketDefaultStorageClass":                {"s3:GetBucketDefaultStorageClass"},
 	"PutBucketAbac":                               {"s3:PutBucketABAC"},

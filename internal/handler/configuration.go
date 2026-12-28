@@ -29,6 +29,7 @@ func configurationFor(q url.Values) (configuration, bool) {
 		{"intelligent-tiering", "IntelligentTieringConfiguration", "ListIntelligentTieringConfigurationsResult"},
 		{"abac", "AbacStatus", ""},
 		{"default-storage-class", "DefaultStorageClassConfiguration", ""},
+		{"notification", "NotificationConfiguration", ""},
 		{"accelerate", "AccelerateConfiguration", ""},
 	} {
 		if q.Has(c.query) {
@@ -41,6 +42,8 @@ func configurationFor(q url.Values) (configuration, bool) {
 func (c configuration) operation(method, id string) s3Operation {
 	operation, action := "Bucket"+c.root, c.root
 	switch c.query {
+	case "notification":
+		action = "BucketNotification"
 	case "abac":
 		operation, action = "BucketAbac", "BucketABAC"
 	case "default-storage-class":
