@@ -147,6 +147,10 @@ func (h *Handler) addCredential(accessKey, secretKey string) {
 // handleRequest is the main dispatch point.
 func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	h.applyLifecycleIfDue(time.Now().UTC())
+	if path, ok := strings.CutPrefix(r.URL.Path, websiteRoot); ok {
+		h.serveWebsite(w, r, path)
+		return
+	}
 	r = r.WithContext(context.WithValue(
 		r.Context(),
 		credentialLookupContextKey{},

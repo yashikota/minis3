@@ -137,7 +137,7 @@ func denyCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, 
 	case obj.SSECustomerAlgorithm == "":
 		msg = "The encryption parameters are not applicable to this object."
 	case algo == "":
-		msg = "The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object."
+		msg = missingCustomerKeyMessage
 	case h.Get(prefix+"-key-md5") != obj.SSECustomerKeyMD5:
 		msg = "The provided encryption parameters did not match the ones used originally."
 	default:
@@ -146,3 +146,5 @@ func denyCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, 
 	backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", msg)
 	return true
 }
+
+const missingCustomerKeyMessage = "The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object."
