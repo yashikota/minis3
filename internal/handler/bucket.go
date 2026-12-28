@@ -446,7 +446,6 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 var unsupportedBucketSubresources = []string{
 	"select",
 	"select-type",
-	"session",
 }
 
 // isUnsupportedSubresource reports whether q carries an unimplemented S3 subresource.
@@ -658,6 +657,10 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			backend.WriteError(w, 400, "InvalidNamespaceHeader", fmt.Sprintf("The x-amz-bucket-namespace header value %s is not valid. Only account-regional or global is supported.", namespace))
 			return
 		}
+		if strings.HasSuffix(bucketName, "--x-s3") && r.ContentLength == 0 {
+			backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
+			return
+		}
 		var tags map[string]string
 		locationConstraint := ""
 		requestedOwnership := strings.TrimSpace(r.Header.Get("x-amz-object-ownership"))
@@ -678,6 +681,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			if len(body) > 0 {
 				var config struct {
 					backend.CreateBucketConfiguration
+					directoryConfiguration
 					Tags    []bucketTag `xml:"Tags>Tag"`
 					Unknown []struct{}  `xml:",any"`
 				}
@@ -697,6 +701,10 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 				var valid bool
 				tags, valid = bucketTags(w, config.Tags, true)
 				if !valid {
+					return
+				}
+				if config.Location != nil || config.Bucket != nil || strings.HasSuffix(bucketName, "--x-s3") {
+					h.createDirectoryBucket(w, r, bucketName, config.directoryConfiguration, config.LocationConstraint, tags)
 					return
 				}
 				locationConstraint = strings.TrimSpace(config.LocationConstraint)
@@ -916,7 +924,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		err := h.hooks.deleteBucket(h, bucketName)
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotEmpty) {
-				backend.WriteError(w, http.StatusConflict, "BucketNotEmpty", err.Error())
+				backend.WriteError(w, http.StatusConflict, "BucketNotEmpty", "The bucket you tried to delete is not empty")
 			} else if errors.Is(err, backend.ErrBucketNotFound) {
 				backend.WriteError(
 					w,
@@ -940,7 +948,13 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		w.Header().Set("x-amz-bucket-region", bucketRegion(b.Location))
-		w.Header().Set("x-amz-bucket-arn", bucketARN(bucketName))
+		if b.DirectoryZone != "" {
+			w.Header().Set("x-amz-bucket-location-type", "AvailabilityZone")
+			w.Header().Set("x-amz-bucket-location-name", b.DirectoryZone)
+			w.Header().Set("x-amz-bucket-arn", h.directoryARN(b))
+		} else {
+			w.Header().Set("x-amz-bucket-arn", bucketARN(bucketName))
+		}
 		w.Header().Set("x-amz-access-point-alias", "false")
 		if r.URL.Query().Get("read-stats") == "true" {
 			objectCount, bytesUsed, err := h.hooks.getBucketUsage(h, bucketName)

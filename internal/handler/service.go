@@ -31,6 +31,12 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 
 	query := r.URL.Query()
 
+	_, service := signingScope(r)
+	if service == "s3express" || query.Get("x-id") == "ListDirectoryBuckets" || query.Has("max-directory-buckets") {
+		h.listDirectoryBuckets(w, r)
+		return
+	}
+
 	// Parse query parameters per S3 ListBuckets API
 	opts := backend.ListBucketsOptions{
 		Prefix:            query.Get("prefix"),
@@ -66,6 +72,9 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	allBuckets := h.backend.ListBuckets()
 	views := make([]bucketView, 0, len(allBuckets))
 	for _, b := range allBuckets {
+		if b.DirectoryZone != "" {
+			continue
+		}
 		if accessKey != "" && b.OwnerAccessKey != accessKey {
 			continue
 		}

@@ -106,25 +106,36 @@ func (b *Backend) CreateBucket(name string) error {
 		return err
 	}
 
+	return b.insertBucket(&Bucket{Name: name})
+}
+
+// CreateDirectoryBucket publishes the zonal identity, ownership and encryption
+// defaults together, before a client can create a session against this bucket.
+func (b *Backend) CreateDirectoryBucket(name, zone, region, owner string, tags map[string]string) error {
+	base, ok := strings.CutSuffix(name, "--"+zone+"--x-s3")
+	if !ok || len(name) > 63 || zone == "" || region == "" || strings.Contains(base, ".") || !bucketNameRegex.MatchString(base) || strings.HasPrefix(base, "xn--") {
+		return ErrInvalidBucketName
+	}
+	return b.insertBucket(&Bucket{
+		Name: name, DirectoryZone: zone, Location: region, OwnerAccessKey: owner, Tags: snapshot(tags),
+		ACL: NewDefaultACLForOwner(OwnerForAccessKey(owner)), ObjectOwnership: ObjectOwnershipBucketOwnerEnforced,
+		DefaultStorageClass:     "EXPRESS_ONEZONE",
+		EncryptionConfiguration: &ServerSideEncryptionConfiguration{Xmlns: S3Xmlns, Rules: []ServerSideEncryptionRule{{ApplyServerSideEncryptionByDefault: &ServerSideEncryptionByDefault{SSEAlgorithm: SSEAlgorithmAES256}}}},
+	})
+}
+
+func (b *Backend) insertBucket(bucket *Bucket) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	if _, exists := b.buckets[name]; exists {
-		// In minis3 (single-user mock), existing bucket means "already owned by you"
+	if _, exists := b.buckets[bucket.Name]; exists {
 		return ErrBucketAlreadyOwnedByYou
 	}
-
-	b.buckets[name] = &Bucket{
-		Name:             name,
-		CreationDate:     time.Now().UTC(),
-		VersioningStatus: VersioningUnset,
-		MFADelete:        MFADeleteDisabled,
-		Objects:          make(map[string]*ObjectVersions),
-		// Keep ownership controls unset by default. ACLs remain enabled unless
-		// ObjectOwnership is explicitly configured to BucketOwnerEnforced.
-		ObjectOwnership:     "",
-		RequestPaymentPayer: RequestPayerBucketOwner,
-	}
+	bucket.CreationDate = time.Now().UTC()
+	bucket.VersioningStatus = VersioningUnset
+	bucket.MFADelete = MFADeleteDisabled
+	bucket.Objects = make(map[string]*ObjectVersions)
+	bucket.RequestPaymentPayer = RequestPayerBucketOwner
+	b.buckets[bucket.Name] = bucket
 	return nil
 }
 
@@ -166,6 +177,13 @@ func (b *Backend) DeleteBucket(name string) error {
 		return ErrBucketNotEmpty
 	}
 
+	if bucket.DirectoryZone != "" {
+		for _, u := range b.uploads {
+			if u.Bucket == name {
+				return ErrBucketNotEmpty
+			}
+		}
+	}
 	delete(b.buckets, name)
 	b.purgeBucketUploadsLocked(name)
 	return nil

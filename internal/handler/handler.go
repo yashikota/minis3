@@ -27,8 +27,9 @@ type Handler struct {
 	loggingMu         sync.Mutex
 	pendingLogBatches map[string]*serverAccessLogBatch
 
-	credentialsMu    sync.RWMutex
-	extraCredentials map[string]string
+	credentialsMu     sync.RWMutex
+	extraCredentials  map[string]string
+	directorySessions map[string]directorySession
 
 	hooks handlerHooks
 }
@@ -213,6 +214,14 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	session, ok := h.prepareDirectorySession(w, r)
+	if !ok {
+		return
+	}
+	if session != nil {
+		r = r.WithContext(context.WithValue(r.Context(), credentialLookupContextKey{}, session.lookup))
+	}
+
 	// Verify presigned URL if applicable
 	if isPresignedURL(r) {
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
@@ -233,6 +242,9 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if session != nil {
+		r = withCallerAccessKey(r, session.caller)
+	}
 	path := r.URL.Path
 	if path == "/" {
 		h.handleService(w, r)
@@ -264,6 +276,9 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.HasSuffix(bucketName, "--x-s3") && h.handleDirectoryRequest(w, r, bucketName, key) {
+		return
+	}
 	if key == "" {
 		h.handleBucket(w, r, bucketName)
 	} else {
@@ -1780,6 +1795,9 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 		return
 	}
 	bucket, key := extractBucketAndKey(r.URL.Path)
+	if strings.HasSuffix(bucket, "--x-s3") && e.Code == "NoSuchBucket" {
+		e.Message = "The specified bucket does not exist."
+	}
 	switch e.Code {
 	case "NoSuchCORSConfiguration", "NoSuchWebsiteConfiguration", "NoSuchTagSet", "OwnershipControlsNotFoundError", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
 		e.BucketName = bucket
