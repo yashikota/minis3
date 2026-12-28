@@ -2772,7 +2772,9 @@ func (h *Handler) handleGetBucketLifecycleConfiguration(
 	}
 
 	config.Xmlns = backend.S3Xmlns
-	w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
+	if !strings.HasSuffix(bucketName, "--x-s3") {
+		w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
+	}
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
 	output, err := h.hooks.xmlMarshal(config)
@@ -2818,6 +2820,12 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		)
 		return
 	}
+	if strings.HasSuffix(bucketName, "--x-s3") {
+		if msg := directoryLifecycleError(r, &config); msg != "" {
+			backend.WriteError(w, 501, "NotImplemented", msg)
+			return
+		}
+	}
 	if !validateLifecycleRequest(w, r, &config) {
 		return
 	}
@@ -2840,7 +2848,9 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		return
 	}
 
-	w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
+	if !strings.HasSuffix(bucketName, "--x-s3") {
+		w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
+	}
 	w.WriteHeader(http.StatusOK)
 }
 

@@ -77,12 +77,12 @@ func (h *Handler) createDirectoryBucket(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	stem := strings.TrimSuffix(name, "--x-s3")
-	_, zone, ok := strings.Cut(stem, "--")
+	zone := ""
 	if index := strings.LastIndex(stem, "--"); index >= 0 {
 		zone = stem[index+2:]
 	}
 	region := directoryZones[zone]
-	if !ok || region == "" {
+	if region == "" {
 		backend.WriteError(w, 400, "InvalidBucketName", "The specified bucket is not valid.")
 		return
 	}
@@ -226,7 +226,14 @@ func (h *Handler) prepareDirectorySession(w http.ResponseWriter, r *http.Request
 		token = r.URL.Query().Get("X-Amz-S3session-Token")
 	}
 	name, key := extractBucketAndKey(r.URL.Path)
-	if name != s.bucket || token != s.token || !s.expires.After(time.Now()) || s.readOnly && r.Method != "GET" && r.Method != "HEAD" || key == "" && !r.URL.Query().Has("uploads") && !r.URL.Query().Has("list-type") && !r.URL.Query().Has("delete") {
+	allowed := key != ""
+	if key == "" {
+		switch resolveS3Operation(r, key).Name {
+		case "HeadBucket", "ListObjectsV2", "ListMultipartUploads", "DeleteObjects", "GetBucketRequestPayment":
+			allowed = true
+		}
+	}
+	if name != s.bucket || token != s.token || !s.expires.After(time.Now()) || !allowed || r.URL.Query().Has("session") || s.readOnly && r.Method != "GET" && r.Method != "HEAD" {
 		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
 		return nil, false
 	}
@@ -276,13 +283,13 @@ func (h *Handler) handleDirectoryRequest(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	if key == "" {
-		for _, resource := range []string{"versioning", "notification", "replication", "acl", "logging", "requestPayment", "ownershipControls", "website", "accelerate", "publicAccessBlock"} {
+		for _, resource := range []string{"versioning", "notification", "replication", "acl", "logging", "requestPayment", "ownershipControls", "website", "accelerate", "publicAccessBlock", "default-storage-class"} {
 			if !q.Has(resource) {
 				continue
 			}
 			if r.Method == http.MethodPut {
 				switch resource {
-				case "versioning", "notification", "replication":
+				case "versioning", "notification", "replication", "accelerate":
 					configuration := strings.ToUpper(resource[:1]) + resource[1:] + "Configuration"
 					backend.WriteError(w, 400, "InvalidArgument", configuration+" is not valid, expected CreateBucketConfiguration")
 				default:
@@ -294,6 +301,30 @@ func (h *Handler) handleDirectoryRequest(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		return false
+	}
+	if v := q.Get("versionId"); v != "" && v != "null" {
+		backend.WriteError(w, 400, "InvalidArgument", "Invalid version id specified")
+		return true
+	}
+	if r.Header.Get("x-amz-server-side-encryption-customer-algorithm") != "" {
+		backend.WriteError(w, 501, "NotImplemented", "This bucket does not support server side encryption with a customer provided key.")
+		return true
+	}
+	if r.Header.Get("Content-MD5") != "" && r.Method == "PUT" {
+		backend.WriteError(w, 501, "NotImplemented", "This bucket does not support Content Md5 header.")
+		return true
+	}
+	if r.Method == http.MethodDelete && q.Has("uploadId") {
+		if raw := r.Header.Get("x-amz-if-match-initiated-time"); raw != "" {
+			if u, found := h.backend.GetUpload(q.Get("uploadId")); found && u.Bucket == name && u.Key == key {
+				t, err := http.ParseTime(raw)
+				actual, _ := time.Parse(time.RFC3339, u.Initiated)
+				if err != nil || !actual.Equal(t) {
+					backend.WriteError(w, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+					return true
+				}
+			}
+		}
 	}
 	if q.Has("tagging") || r.Header.Get("x-amz-tagging") != "" {
 		backend.WriteError(w, 501, "NotImplemented", "This bucket does not support Object Tags.")
@@ -309,4 +340,55 @@ func (h *Handler) handleDirectoryRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	return false
+}
+
+// describeAvailabilityZones exposes the regional zone catalog to clients
+// that discover placement through the EC2 Query API before creating a bucket.
+func describeAvailabilityZones(w http.ResponseWriter, r *http.Request) {
+	region, _ := signingScope(r)
+	if region == "" {
+		region = "us-east-1"
+	}
+	type zone struct {
+		ID     string `xml:"zoneId"`
+		Name   string `xml:"zoneName"`
+		Region string `xml:"regionName"`
+		Type   string `xml:"zoneType"`
+		State  string `xml:"zoneState"`
+	}
+	var resp struct {
+		XMLName   xml.Name `xml:"DescribeAvailabilityZonesResponse"`
+		RequestID string   `xml:"requestId"`
+		Zones     []zone   `xml:"availabilityZoneInfo>item"`
+	}
+	resp.RequestID = w.Header().Get("x-amz-request-id")
+	for id, home := range directoryZones {
+		if home == region {
+			resp.Zones = append(resp.Zones, zone{ID: id, Region: home, Type: "availability-zone", State: "available"})
+		}
+	}
+	sort.Slice(resp.Zones, func(i, j int) bool { return resp.Zones[i].ID < resp.Zones[j].ID })
+	for i := range resp.Zones {
+		resp.Zones[i].Name = region + string(rune('a'+i))
+	}
+	directoryXML(w, resp)
+}
+
+func directoryLifecycleError(r *http.Request, c *backend.LifecycleConfiguration) string {
+	if r.Header.Get(transitionSizeHeader) != "" {
+		return "A header you provided implies functionality that is not implemented"
+	}
+	for _, rule := range c.Rules {
+		switch {
+		case len(rule.Transition) > 0 || len(rule.NoncurrentVersionTransition) > 0:
+			return "Transition rules are not supported in S3 Express lifecycle configurations."
+		case rule.Filter != nil && (rule.Filter.Tag != nil || rule.Filter.And != nil && len(rule.Filter.And.Tags) > 0):
+			return "Tag filters are not supported in S3 Express lifecycle configurations."
+		case rule.Expiration != nil && rule.Expiration.Date != "":
+			return "Expiration based on Date is not supported in S3 Express lifecycle configurations."
+		case rule.NoncurrentVersionExpiration != nil || rule.Expiration != nil && rule.Expiration.ExpiredObjectDeleteMarker:
+			return "Noncurrent version and delete marker expiration rules are not supported in S3 Express lifecycle configurations."
+		}
+	}
+	return ""
 }

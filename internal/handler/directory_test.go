@@ -135,3 +135,59 @@ func TestDirectorySessionScope(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoryBucketRestrictions(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	if err := b.CreateDirectoryBucket(directoryName, "usw2-az1", "us-west-2", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ method, target, header, value, body, code string }{
+		{"GET", "/key?versionId=bogus", "", "", "", "InvalidArgument"},
+		{"PUT", "/key", "Content-MD5", "kAFQmDzST7DWlj99KOF/cg==", "abc", "NotImplemented"},
+		{"POST", "/key?uploads", "x-amz-server-side-encryption-customer-algorithm", "AES256", "", "NotImplemented"},
+		{"GET", "?session", "x-amz-server-side-encryption", "aws:kms", "", "InvalidRequest"},
+		{"PUT", "?lifecycle", "", "", `<LifecycleConfiguration><Rule><Transition/></Rule></LifecycleConfiguration>`, "NotImplemented"},
+		{"PUT", "?lifecycle", "", "", `<LifecycleConfiguration><Rule><Filter><Tag><Key>k</Key></Tag></Filter></Rule></LifecycleConfiguration>`, "NotImplemented"},
+		{"PUT", "?lifecycle", "", "", `<LifecycleConfiguration><Rule><Expiration><Date>2030-01-01</Date></Expiration></Rule></LifecycleConfiguration>`, "NotImplemented"},
+		{"PUT", "?lifecycle", "", "", `<LifecycleConfiguration><Rule><Expiration><ExpiredObjectDeleteMarker>true</ExpiredObjectDeleteMarker></Expiration></Rule></LifecycleConfiguration>`, "NotImplemented"},
+	} {
+		headers := map[string]string{"Authorization": authHeader("test")}
+		if tc.header != "" {
+			headers[tc.header] = tc.value
+		}
+		w := doRequest(h, newRequest(tc.method, "http://example.test/"+directoryName+tc.target, tc.body, headers))
+		requireS3ErrorCode(t, w, tc.code)
+	}
+	missing := doRequest(h, newRequest(http.MethodGet, "http://example.test/"+directoryName+"?lifecycle", "", map[string]string{"Authorization": authHeader("test")}))
+	requireS3ErrorCode(t, missing, "NoSuchLifecycleConfiguration")
+	if !strings.Contains(missing.Body.String(), "<Message>The bucket lifecycle configuration does not exist</Message>") {
+		t.Fatalf("lifecycle error: %s", missing.Body.String())
+	}
+	zones := doRequest(h, newRequest(http.MethodGet, "http://example.test/?Action=DescribeAvailabilityZones", "", map[string]string{"Authorization": authHeader("test")}))
+	requireStatus(t, zones, 200)
+	if !strings.Contains(zones.Body.String(), "<zoneId>use1-az4</zoneId>") || strings.Contains(zones.Body.String(), "usw2-az1") {
+		t.Fatalf("zones: %s", zones.Body.String())
+	}
+	u, err := b.CreateMultipartUpload(directoryName, "key", backend.CreateMultipartUploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := b.UploadPart(directoryName, "key", u.UploadId, 2, []byte("part"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.CompleteMultipartUpload(directoryName, "key", u.UploadId, []backend.CompletePart{{PartNumber: 2, ETag: part.ETag}}); err != backend.ErrInvalidPartOrder {
+		t.Fatalf("part numbering: %v", err)
+	}
+	path := "http://example.test/" + directoryName + "/key?uploadId=" + u.UploadId
+	initiated, _ := time.Parse(time.RFC3339, u.Initiated)
+	for _, delta := range []time.Duration{time.Hour, 0} {
+		w := doRequest(h, newRequest(http.MethodDelete, path, "", map[string]string{"Authorization": authHeader("test"), "x-amz-if-match-initiated-time": initiated.Add(delta).Format(http.TimeFormat)}))
+		if delta != 0 {
+			requireStatus(t, w, 412)
+		} else {
+			requireStatus(t, w, 204)
+		}
+	}
+}

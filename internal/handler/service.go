@@ -15,6 +15,10 @@ import (
 // handleService handles service-level operations (ListBuckets).
 func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	if action := iamAction(r); action != "" {
+		if action == "DescribeAvailabilityZones" {
+			describeAvailabilityZones(w, r)
+			return
+		}
 		h.handleIAMAction(w, r, action)
 		return
 	}
