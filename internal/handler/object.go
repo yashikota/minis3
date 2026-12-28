@@ -40,6 +40,19 @@ func extractMetadata(r *http.Request) map[string]string {
 					value = decoded
 				}
 			}
+			// RFC 2047 encoding preserves raw Latin-1 metadata in the stored
+			// representation and on subsequent HEAD and GET responses.
+			if !utf8.ValidString(value) {
+				runes := make([]rune, len(value))
+				for i, c := range []byte(value) {
+					runes[i] = rune(c)
+				}
+				value = strings.ReplaceAll(
+					mime.QEncoding.Encode("UTF-8", string(runes)),
+					"=?UTF-8?q?",
+					"=?UTF-8?Q?",
+				)
+			}
 			metadata[metaKey] = value
 		}
 	}
@@ -1069,7 +1082,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 			return
 		}
-		if !validWriteCondition(w, r) {
+		if !h.options.Ceph && !validWriteCondition(w, r) {
 			return
 		}
 		copySource := r.Header.Get("x-amz-copy-source")
@@ -1099,22 +1112,11 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), inlineTags) {
 			return
 		}
-		var data []byte
-		var err error
-
-		// Check for AWS chunked encoding
 		contentEncoding := r.Header.Get("Content-Encoding")
-		var trailer http.Header
-		if isAWSChunkedEncoding(contentEncoding) {
-			data, trailer, err = decodeAWSChunkedBodyWithTrailer(r.Body)
-		} else {
-			data, err = h.hooks.readAll(r.Body)
-		}
-		if err != nil {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
+		data, trailer, ok := h.readUploadPayload(w, r)
+		if !ok {
 			return
 		}
-		defer func() { _ = r.Body.Close() }()
 
 		if !checkContentMD5Format(w, r, data, true) {
 			return
@@ -2136,7 +2138,10 @@ func (h *Handler) handleCopyObject(
 				)
 				return
 			}
-			if r.Header.Get("x-amz-object-annotation-directive") == "COPY" {
+			if directive := r.Header.Get(
+				"x-amz-object-annotation-directive",
+			); directive == "COPY" ||
+				directive != "EXCLUDE" && len(srcObj.Annotations) > 0 {
 				backend.WriteError(
 					w,
 					501,

@@ -64,6 +64,8 @@ type Bucket struct {
 	NotificationDocument    string
 	Replication             *ReplicationPlan
 	Metadata                *BucketMetadata
+	DirectoryARN            string // Immutable regional resource name for S3 Express policy evaluation
+	DirectoryKeyARN         string // The only customer managed key permitted for this bucket lifetime
 	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
 	ABACEnabled             bool
 	DefaultStorageClass     string
@@ -266,6 +268,9 @@ var (
 	ErrNoSuchLifecycleConfiguration = errors.New(
 		"the lifecycle configuration does not exist",
 	)
+	ErrDirectoryKeyChange = errors.New(
+		"cannot replace a directory bucket KMS key",
+	)
 	ErrServerSideEncryptionConfigurationNotFound = errors.New(
 		"the server side encryption configuration was not found",
 	)
@@ -383,6 +388,23 @@ func (b *Backend) CreateIAMAccessKey(userName string) (*IAMAccessKey, error) {
 	b.iamKeysByUser[userName] = append(b.iamKeysByUser[userName], accessKeyID)
 
 	return snapshot(key), nil
+}
+
+// UpdateIAMAccessKey keeps an inactive key available for listing and reactivation.
+func (b *Backend) UpdateIAMAccessKey(account, userName, id, status string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := b.iamAccessKeys[id]
+	user := b.iamUsers[userName]
+	if key == nil || key.UserName != userName || user == nil ||
+		!strings.HasPrefix(user.Arn, "arn:aws:iam::"+account+":user/") {
+		return ErrIAMAccessKeyNotFound
+	}
+	if status != "Active" && status != "Inactive" {
+		return ErrInvalidRequest
+	}
+	key.Status = status
+	return nil
 }
 
 // DeleteIAMAccessKey deletes an access key.
@@ -552,7 +574,7 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	if k, ok := b.iamAccessKeys[accessKey]; ok {
+	if k, ok := b.iamAccessKeys[accessKey]; ok && k.Status == "Active" {
 		return k.SecretAccessKey, true
 	}
 	return "", false

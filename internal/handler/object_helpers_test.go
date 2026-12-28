@@ -692,3 +692,27 @@ func TestWriteHeaderValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCephConditionalWriteETag(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	h.options.Ceph = true
+	if err := b.CreateBucket("condition-bucket"); err != nil {
+		t.Fatal(err)
+	}
+	put := func(condition string) *httptest.ResponseRecorder {
+		return doRequest(
+			h,
+			newRequest(
+				"PUT",
+				"http://example.test/condition-bucket/key",
+				"data",
+				map[string]string{"If-None-Match": condition},
+			),
+		)
+	}
+	w := put("*")
+	requireStatus(t, w, 200)
+	requireStatus(t, put(w.Header().Get("ETag")), 412)
+	requireStatus(t, put(`"different"`), 200)
+}

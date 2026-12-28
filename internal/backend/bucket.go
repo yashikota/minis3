@@ -156,6 +156,15 @@ func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) err
 	return b.insertBucket(bucket)
 }
 
+func (b *Backend) DirectoryBucketARN(name, region, owner string) string {
+	return fmt.Sprintf(
+		"arn:aws:s3express:%s:%s:bucket/%s",
+		region,
+		b.PrincipalForAccessKey(owner).AccountID,
+		name,
+	)
+}
+
 // CreateDirectoryBucket publishes the zonal identity, ownership and encryption
 // defaults together, before a client can create a session against this bucket.
 func (b *Backend) CreateDirectoryBucket(
@@ -171,6 +180,7 @@ func (b *Backend) CreateDirectoryBucket(
 	return b.insertBucket(&Bucket{
 		Name:           name,
 		DirectoryZone:  zone,
+		DirectoryARN:   b.DirectoryBucketARN(name, region, owner),
 		Location:       region,
 		OwnerAccessKey: owner,
 		Tags:           snapshot(tags),
@@ -238,7 +248,10 @@ func (b *Backend) GetBucket(name string) (*Bucket, bool) {
 func (b *Backend) DeleteBucket(name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.deleteBucketLocked(name)
+}
 
+func (b *Backend) deleteBucketLocked(name string) error {
 	bucket, exists := b.buckets[name]
 	if !exists {
 		return ErrBucketNotFound
@@ -562,17 +575,7 @@ func (b *Backend) putBucketPolicy(bucketName, policy string, denySelfAccess, str
 	if strict {
 		roles = b.iamRoles
 	}
-	var directoryARN string
-	if bucket.DirectoryZone != "" {
-		owner := PrincipalForAccessKey(bucket.OwnerAccessKey)
-		if key := b.iamAccessKeys[bucket.OwnerAccessKey]; key != nil {
-			if user := b.iamUsers[key.UserName]; user != nil {
-				owner = PrincipalForIAMUser(user, bucket.OwnerAccessKey)
-			}
-		}
-		directoryARN = bucket.DirectoryARN(owner.AccountID)
-	}
-	if err := validateBucketPolicy(policy, bucketName, roles, directoryARN); err != nil {
+	if err := validateBucketPolicy(policy, bucketName, roles, bucket.DirectoryARN); err != nil {
 		return err
 	}
 
@@ -1354,6 +1357,17 @@ func (b *Backend) PutBucketEncryption(
 		return ErrBucketNotFound
 	}
 
+	// Compare and bind under the same lock as the config update. Switching
+	// back to AES256 or deleting the default must not reset this association.
+	if bucket.DirectoryZone != "" && config != nil && len(config.Rules) == 1 {
+		if d := config.Rules[0].ApplyServerSideEncryptionByDefault; d != nil &&
+			d.SSEAlgorithm == SSEAlgorithmAWSKMS {
+			if bucket.DirectoryKeyARN != "" && d.KMSMasterKeyID != bucket.DirectoryKeyARN {
+				return ErrDirectoryKeyChange
+			}
+			bucket.DirectoryKeyARN = d.KMSMasterKeyID
+		}
+	}
 	bucket.EncryptionConfiguration = snapshot(config)
 	return nil
 }
@@ -1537,7 +1551,14 @@ func (b *Backend) ObjectACLTarget(bucket, key, id string) (*Object, error) {
 	}, nil
 }
 
-// DirectoryARN returns the resource name used by directory bucket policies.
-func (bucket *Bucket) DirectoryARN(account string) string {
-	return fmt.Sprintf("arn:aws:s3express:%s:%s:bucket/%s", bucket.Location, account, bucket.Name)
+// DeleteStackBucket atomically checks the resource identity. Removing a stack
+// must never delete an independently recreated bucket with the same name.
+func (b *Backend) DeleteStackBucket(name, owner string, created time.Time) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	bucket := b.buckets[name]
+	if bucket == nil || bucket.OwnerAccessKey != owner || !bucket.CreationDate.Equal(created) {
+		return nil
+	}
+	return b.deleteBucketLocked(name)
 }

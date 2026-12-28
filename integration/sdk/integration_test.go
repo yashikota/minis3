@@ -1522,6 +1522,8 @@ func TestDeleteObjectsWithVersioning(t *testing.T) {
 			Bucket: aws.String(bucketName),
 			Delete: &types.Delete{
 				Objects: []types.ObjectIdentifier{
+					// A previously deleted version is well-formed but absent.
+					{Key: aws.String(key), VersionId: aws.String(versionIds[1])},
 					{Key: aws.String(key), VersionId: aws.String("nonexistent-version-id")},
 				},
 			},
@@ -1530,12 +1532,11 @@ func TestDeleteObjectsWithVersioning(t *testing.T) {
 			t.Fatalf("DeleteObjects should succeed even for non-existent version: %v", err)
 		}
 
-		// S3 returns success for non-existent versions
-		if len(deleteResp.Deleted) != 1 {
-			t.Errorf(
-				"Expected 1 deleted entry (even for non-existent), got %d",
-				len(deleteResp.Deleted),
-			)
+		if len(deleteResp.Deleted) != 1 || aws.ToString(deleteResp.Deleted[0].VersionId) != versionIds[1] {
+			t.Fatalf("expected idempotent deletion of %s: %+v", versionIds[1], deleteResp.Deleted)
+		}
+		if len(deleteResp.Errors) != 1 || aws.ToString(deleteResp.Errors[0].Code) != "NoSuchVersion" || aws.ToString(deleteResp.Errors[0].VersionId) != "nonexistent-version-id" {
+			t.Fatalf("expected a per-entry error for the malformed version: %+v", deleteResp.Errors)
 		}
 	})
 
