@@ -2,7 +2,7 @@ package handler
 
 import (
 	"bytes"
-	"crypto/md5"
+
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -345,6 +345,9 @@ func (h *Handler) handleCreateMultipartUpload(
 		opts.SSECustomerKeyMD5 = sseCKMD5
 	}
 
+	if !h.allowCustomerEncryption(w, r, bucketName, key) {
+		return
+	}
 	upload, err := h.hooks.createMultipartUpload(h, bucketName, key, opts)
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -455,20 +458,8 @@ func (h *Handler) handleUploadPart(
 			return
 		}
 	}
-	if _, present := r.Header["Content-Md5"]; present {
-		v := r.Header.Get("Content-MD5")
-		if code, msg := validateContentMD5(v, data); code != "" {
-			detail := backend.ErrorResponse{Code: code, Message: msg}
-			if code == "BadDigest" {
-				sum := md5.Sum(data)
-				detail.CalculatedDigest = base64.StdEncoding.EncodeToString(sum[:])
-				detail.ExpectedDigest = v
-			} else {
-				detail.ContentMD5 = v
-			}
-			backend.WriteDetailedError(w, http.StatusBadRequest, detail)
-			return
-		}
+	if !checkContentMD5(w, r, data) {
+		return
 	}
 	upload, _ := h.backend.GetUpload(uploadId)
 	if msg := validatePartChecksumHeaders(upload, r.Header, trailer); msg != "" {

@@ -72,3 +72,42 @@ func TestBucketConfigurationValidation(t *testing.T) {
 		}
 	}
 }
+
+func allowSSECForTest(t *testing.T, b *backend.Backend, bucket string) {
+	t.Helper()
+	rule := defaultEncryptionRule()
+	rule.BlockedEncryptionTypes.Types = []string{"NONE"}
+	if err := b.PutBucketEncryption(bucket, &backend.ServerSideEncryptionConfiguration{Rules: []backend.ServerSideEncryptionRule{rule}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBucketEncryptionPolicy(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "customer-key")
+	const url = "http://example.test/customer-key?encryption"
+	for _, value := range []string{"SSE-C", "NONE", "bogus"} {
+		body := "<ServerSideEncryptionConfiguration><Rule><BlockedEncryptionTypes><EncryptionType>" + value + "</EncryptionType></BlockedEncryptionTypes></Rule></ServerSideEncryptionConfiguration>"
+		w := doRequest(h, newRequest("PUT", url, body, nil))
+		if value == "bogus" {
+			requireStatus(t, w, 400)
+			requireS3ErrorCode(t, w, "MalformedXML")
+			value = "NONE"
+		} else {
+			requireStatus(t, w, 200)
+		}
+		get := doRequest(h, newRequest("GET", url, "", nil))
+		if !strings.Contains(get.Body.String(), "<EncryptionType>"+value+"</EncryptionType>") {
+			t.Fatal(get.Body.String())
+		}
+	}
+	requireStatus(t, doRequest(h, newRequest("DELETE", url, "", nil)), 204)
+	w := doRequest(h, newRequest("PUT", "http://example.test/customer-key/key", "data", map[string]string{
+		"x-amz-server-side-encryption-customer-algorithm": "AES256",
+		"x-amz-server-side-encryption-customer-key":       "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"x-amz-server-side-encryption-customer-key-MD5":   "cLyPS3KoaSFGi/joRB3OUQ==",
+	}))
+	requireStatus(t, w, 403)
+	requireS3ErrorCode(t, w, "AccessDenied")
+}

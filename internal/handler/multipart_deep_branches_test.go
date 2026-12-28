@@ -15,6 +15,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustPublicWriteBucket(t, b, "mp-sse", "minis3-access-key")
+	allowSSECForTest(t, b, "mp-sse")
 
 	t.Run("upload part echoes sse-kms headers", func(t *testing.T) {
 		uploadID := createMultipartUpload(
@@ -226,6 +227,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 	mustCreateBucket(t, b, "src-copy-branch")
 	mustPutObject(t, b, "src-copy-branch", "src", "source-data")
 	mustPublicWriteBucket(t, b, "dst-copy-branch", "dst-owner")
+	allowSSECForTest(t, b, "dst-copy-branch")
 
 	t.Run("source access denied", func(t *testing.T) {
 		b.SetBucketOwner("src-copy-branch", "src-owner")

@@ -192,6 +192,7 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustCreateBucket(t, b, "obj-ssec")
+	allowSSECForTest(t, b, "obj-ssec")
 
 	keyRaw := []byte("0123456789abcdef0123456789abcdef")
 	keyB64 := base64.StdEncoding.EncodeToString(keyRaw)

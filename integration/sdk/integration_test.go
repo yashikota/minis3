@@ -2056,18 +2056,18 @@ func TestBucketEncryption(t *testing.T) {
 		t.Fatalf("CreateBucket failed: %v", err)
 	}
 
-	t.Run("NoEncryptionInitially", func(t *testing.T) {
-		_, err := client.GetBucketEncryption(context.TODO(), &s3.GetBucketEncryptionInput{
-			Bucket: aws.String(bucketName),
-		})
-		// Should return ServerSideEncryptionConfigurationNotFoundError
-		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) ||
-			apiErr.ErrorCode() != "ServerSideEncryptionConfigurationNotFoundError" {
-			t.Errorf("Expected ServerSideEncryptionConfigurationNotFoundError, got: %v", err)
+	assertDefaultEncryption := func(t *testing.T) {
+		t.Helper()
+		resp, err := client.GetBucketEncryption(context.TODO(), &s3.GetBucketEncryptionInput{Bucket: aws.String(bucketName)})
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-
+		rules := resp.ServerSideEncryptionConfiguration.Rules
+		if len(rules) != 1 || rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm != "AES256" || aws.ToBool(rules[0].BucketKeyEnabled) {
+			t.Fatalf("unexpected encryption defaults: %+v", rules)
+		}
+	}
+	t.Run("DefaultEncryptionInitially", assertDefaultEncryption)
 	t.Run("PutAndGetEncryption", func(t *testing.T) {
 		_, err := client.PutBucketEncryption(context.TODO(), &s3.PutBucketEncryptionInput{
 			Bucket: aws.String(bucketName),
@@ -2120,17 +2120,7 @@ func TestBucketEncryption(t *testing.T) {
 			t.Fatalf("DeleteBucketEncryption failed: %v", err)
 		}
 
-		_, err = client.GetBucketEncryption(context.TODO(), &s3.GetBucketEncryptionInput{
-			Bucket: aws.String(bucketName),
-		})
-		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) ||
-			apiErr.ErrorCode() != "ServerSideEncryptionConfigurationNotFoundError" {
-			t.Errorf(
-				"Expected ServerSideEncryptionConfigurationNotFoundError after delete, got: %v",
-				err,
-			)
-		}
+		assertDefaultEncryption(t)
 	})
 }
 

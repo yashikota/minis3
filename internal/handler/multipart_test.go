@@ -48,6 +48,7 @@ func TestMultipartHandlers(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustPublicWriteBucket(t, b, "mp-bucket", "minis3-access-key")
+	allowSSECForTest(t, b, "mp-bucket")
 	mustPublicWriteBucket(t, b, "src-bucket", "minis3-access-key")
 	mustPutObject(t, b, "src-bucket", "src-key", "hello-copy")
 
