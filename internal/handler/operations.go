@@ -213,7 +213,7 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 		return unauthorizedOp
 	}
 	if method == http.MethodPost && (query.Has("select") || query.Has("select-type")) {
-		return unauthorizedOp
+		return routerOp("SelectObjectContent", "s3:GetObject")
 	}
 	if query.Has("encryption") && method == http.MethodPut {
 		return routerOp("UpdateObjectEncryption", "s3:UpdateObjectEncryption")

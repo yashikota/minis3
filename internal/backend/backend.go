@@ -324,6 +324,11 @@ func generateRandomID(n int) string {
 
 // CreateIAMUser creates a new IAM user.
 func (b *Backend) CreateIAMUser(userName, path string) (*IAMUser, error) {
+	return b.CreateIAMUserInAccount(iamAccountID, userName, path)
+}
+
+// CreateIAMUserInAccount associates API-created users with their signing account.
+func (b *Backend) CreateIAMUserInAccount(account, userName, path string) (*IAMUser, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -332,7 +337,7 @@ func (b *Backend) CreateIAMUser(userName, path string) (*IAMUser, error) {
 	}
 
 	userID := "AID" + strings.ToUpper(generateRandomID(10))
-	arn := fmt.Sprintf("arn:aws:iam::%s:user%s%s", iamAccountID, path, userName)
+	arn := fmt.Sprintf("arn:aws:iam::%s:user%s%s", account, path, userName)
 
 	user := &IAMUser{
 		UserName:   userName,

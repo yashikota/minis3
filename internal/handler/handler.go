@@ -1168,25 +1168,20 @@ func (h *Handler) checkAccessWithContext(
 
 	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
 
-	role, assumed := h.backend.RoleSession(accessKey)
-	for name, value := range role.Tags {
-		ctx.ConditionKeys["aws:principaltag/"+name] = []string{value}
-	}
-	if bucket.ABACEnabled {
-		for name, value := range bucket.Tags {
-			ctx.ConditionKeys["aws:resourcetag/"+strings.ToLower(name)] = []string{value}
-		}
-	}
+	identity, managed := h.identityPolicyEffect(bucket, ctx)
 	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
-	if assumed {
-		identity := h.backend.RoleEffect(role, ctx)
+	if managed {
 		if identity == backend.PolicyEffectDeny || effect == backend.PolicyEffectDeny {
 			return false
 		}
-		if role.Account != h.backend.PrincipalForAccessKey(bucket.OwnerAccessKey).AccountID {
+		if ctx.Principal.AccountID == h.backend.PrincipalForAccessKey(
+			bucket.OwnerAccessKey,
+		).AccountID {
+			return identity == backend.PolicyEffectAllow || effect == backend.PolicyEffectAllow
+		}
+		if _, assumed := h.backend.RoleSession(accessKey); assumed {
 			return identity == backend.PolicyEffectAllow && effect == backend.PolicyEffectAllow
 		}
-		return identity == backend.PolicyEffectAllow || effect == backend.PolicyEffectAllow
 	}
 	// Explicit Deny overrides everything, even for owner —
 	// UNLESS the owner is managing bucket policy operations and the policy
@@ -1981,32 +1976,44 @@ func (h *Handler) writeDeniedOperation(
 	)
 }
 
-func (h *Handler) operationDenial(r *http.Request, bucket, action, key string) string {
-	reason := ""
-	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
-		if b, exists := h.backend.GetBucket(
-			bucket,
-		); exists &&
-			h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID == s.Account {
-			ctx := h.fillPolicyContext(r, bucket, action, key, backend.PolicyEvalContext{})
-			switch {
-			case backend.EvaluateBucketPolicyAccess(b.Policy, ctx) == backend.PolicyEffectDeny:
-				reason = "with an explicit deny in a resource-based policy"
-			case h.backend.RoleEffect(s, ctx) == backend.PolicyEffectDeny:
-				reason = "with an explicit deny in an identity-based policy"
-			default:
-				reason = "because no identity-based policy allows the " + action + " action"
-			}
+// Populate tag condition keys once for both identity and bucket policy evaluation.
+func (h *Handler) identityPolicyEffect(
+	bucket *backend.Bucket,
+	ctx backend.PolicyEvalContext,
+) (backend.PolicyEffect, bool) {
+	role, assumed := h.backend.RoleSession(ctx.AccessKey)
+	for name, value := range role.Tags {
+		ctx.ConditionKeys["aws:principaltag/"+name] = []string{value}
+	}
+	if bucket.ABACEnabled {
+		for name, value := range bucket.Tags {
+			ctx.ConditionKeys["aws:resourcetag/"+strings.ToLower(name)] = []string{value}
 		}
 	}
-	if b, ok := h.backend.GetBucket(
-		bucket,
-	); ok && b.OwnerAccessKey == extractAccessKey(r) &&
-		b.Policy != "" {
-		ctx := h.fillPolicyContext(r, bucket, action, key, backend.PolicyEvalContext{})
-		if backend.EvaluateBucketPolicyAccess(b.Policy, ctx) == backend.PolicyEffectDeny {
-			reason = "with an explicit deny in a resource-based policy"
-		}
+	if assumed {
+		return h.backend.RoleEffect(role, ctx), true
+	}
+	return h.backend.UserPolicyEffect(ctx)
+}
+
+func (h *Handler) operationDenial(r *http.Request, bucket, action, key string) string {
+	b, ok := h.backend.GetBucket(bucket)
+	if !ok || isAnonymousRequest(r) {
+		return h.accessDeniedMessage(r, action, bucket, key, "")
+	}
+	ctx := h.fillPolicyContext(r, bucket, action, key, backend.PolicyEvalContext{})
+	if ctx.Principal.AccountID != h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID {
+		return "Access Denied"
+	}
+	identity, managed := h.identityPolicyEffect(b, ctx)
+	reason := ""
+	switch {
+	case backend.EvaluateBucketPolicyAccess(b.Policy, ctx) == backend.PolicyEffectDeny:
+		reason = "with an explicit deny in a resource-based policy"
+	case identity == backend.PolicyEffectDeny:
+		reason = "with an explicit deny in an identity-based policy"
+	case managed && identity != backend.PolicyEffectAllow:
+		reason = "because no identity-based policy allows the " + action + " action"
 	}
 	return h.accessDeniedMessage(r, action, bucket, key, reason)
 }

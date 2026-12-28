@@ -905,7 +905,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 	if r.Method == http.MethodPost &&
 		(r.URL.Query().Has("select") || r.URL.Query().Has("select-type")) {
-		writeNotImplemented(w)
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				Method:       r.Method,
+				ResourceType: "OBJECT",
+			},
+		)
 		return
 	}
 	if query.Has("renameObject") && r.Method == http.MethodPut {

@@ -89,3 +89,36 @@ func TestReadPermissionDisclosure(t *testing.T) {
 	requireS3ErrorCode(t, w, "AccessDenied")
 	requireStatus(t, doRequest(h, newRequest("GET", bucket+"/existing", "", headers)), 200)
 }
+
+func TestSelectObjectContentChecksIdentityPolicy(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "private")
+	b.SetBucketOwner("private", "test")
+	mustPutObject(t, b, "private", "data", "secret")
+	user, err := b.CreateIAMUserInAccount(backend.DefaultAccountID, "reader", "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := b.CreateIAMAccessKey(user.UserName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Authorization": authHeader(key.AccessKeyId)}
+	const target = "http://example.test/private/data?select&select-type=2"
+	requireStatus(t, doRequest(h, newRequest("POST", target, "", headers)), 403)
+	for _, effect := range []string{"Allow", "Deny"} {
+		doc := `{"Version":"2012-10-17","Statement":{"Effect":"` + effect + `","Action":"s3:GetObject","Resource":"arn:aws:s3:::private/data"}}`
+		if err := b.PutIAMUserPolicy(user.UserName, "read", doc); err != nil {
+			t.Fatal(err)
+		}
+		w := doRequest(h, newRequest("POST", target, "", headers))
+		if effect == "Allow" {
+			requireStatus(t, w, 405)
+			requireS3ErrorCode(t, w, "MethodNotAllowed")
+		} else {
+			requireStatus(t, w, 403)
+			requireS3ErrorCode(t, w, "AccessDenied")
+		}
+	}
+}

@@ -232,3 +232,17 @@ func rolePolicyEffect(policies map[string]string, ctx PolicyEvalContext) PolicyE
 	}
 	return result
 }
+
+// UserPolicyEffect distinguishes IAM users with inline policies from local
+// static credentials. Permissions are evaluated on the current policy set.
+func (b *Backend) UserPolicyEffect(ctx PolicyEvalContext) (PolicyEffect, bool) {
+	b.mu.RLock()
+	key, ok := b.iamAccessKeys[ctx.AccessKey]
+	if !ok {
+		b.mu.RUnlock()
+		return PolicyEffectDefault, false
+	}
+	policies := maps.Clone(b.iamUserPolicies[key.UserName])
+	b.mu.RUnlock()
+	return rolePolicyEffect(policies, ctx), true
+}

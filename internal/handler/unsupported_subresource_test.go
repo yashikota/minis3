@@ -64,7 +64,7 @@ func TestUnsupportedBucketSubresourcesWithValueReturn501(t *testing.T) {
 	}
 }
 
-func TestUnsupportedObjectSubresourcesReturn501(t *testing.T) {
+func TestSelectObjectContentMethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
@@ -84,8 +84,8 @@ func TestUnsupportedObjectSubresourcesReturn501(t *testing.T) {
 			mustCreateBucket(t, b, "notimpl-bucket")
 			mustPutObject(t, b, "notimpl-bucket", "k", "v")
 			w := doRequest(h, newRequest(tc.method, tc.target, "", nil))
-			requireStatus(t, w, http.StatusNotImplemented)
-			requireS3ErrorCode(t, w, "NotImplemented")
+			requireStatus(t, w, http.StatusMethodNotAllowed)
+			requireS3ErrorCode(t, w, "MethodNotAllowed")
 		})
 	}
 }
