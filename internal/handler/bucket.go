@@ -1779,7 +1779,7 @@ func (h *Handler) handlePutBucketVersioning(
 				w,
 				http.StatusConflict,
 				"InvalidBucketState",
-				"Cannot suspend versioning on a bucket with Object Lock enabled.",
+				"An Object Lock configuration is present on this bucket, so the versioning state cannot be changed.",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())

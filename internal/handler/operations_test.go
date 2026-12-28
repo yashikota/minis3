@@ -690,7 +690,7 @@ func TestBypassGovernanceRetentionNeedsPermission(t *testing.T) {
 		))
 	}
 
-	t.Run("without s3:BypassGovernanceRetention the header is ignored", func(t *testing.T) {
+	t.Run("without s3:BypassGovernanceRetention the request is denied", func(t *testing.T) {
 		h, vid := setup(t, "s3:DeleteObjectVersion")
 		w := del(h, vid, authzAltKey)
 		requireStatus(t, w, http.StatusForbidden)

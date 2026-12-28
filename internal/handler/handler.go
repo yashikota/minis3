@@ -309,7 +309,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
 			if pe, ok := err.(*presignedError); ok {
-				pe.write(w)
+				pe.write(w, h.options.Ceph)
 			} else {
 				backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 			}
@@ -318,7 +318,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.hooks.verifyAuthorizationHeader(r); err != nil {
 		if pe, ok := err.(*presignedError); ok {
-			pe.write(w)
+			pe.write(w, h.options.Ceph)
 		} else {
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 		}

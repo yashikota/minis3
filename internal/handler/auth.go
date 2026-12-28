@@ -597,9 +597,9 @@ type presignedError struct {
 	detail  *backend.ErrorResponse
 }
 
-func (e *presignedError) write(w http.ResponseWriter) {
+func (e *presignedError) write(w http.ResponseWriter, ceph bool) {
 	status := http.StatusForbidden
-	if e.code == "AuthorizationQueryParametersError" {
+	if e.code == "AuthorizationQueryParametersError" && !ceph {
 		status = http.StatusBadRequest
 	}
 	if e.detail == nil {
