@@ -149,13 +149,14 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 				return "", invalidNotification("Event", &event, "The event is not supported for notifications")
 			}
 		}
+		m, err := rule.match()
+		if err == malformedConfig {
+			return "", err
+		}
 		if ids[rule.ID] {
 			return "", invalidNotification("Id", &rule.ID, "Same ID used for multiple configurations. IDs must be unique.")
 		}
 		ids[rule.ID] = true
-	}
-	for _, rule := range doc.Rules {
-		m, err := rule.match()
 		if err != nil {
 			return "", err
 		}

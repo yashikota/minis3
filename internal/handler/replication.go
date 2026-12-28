@@ -18,13 +18,14 @@ func (v *replicationStatus) valid() bool {
 }
 
 type replicationRule struct {
-	ID                      string `xml:",omitempty"`
-	Priority                *int64
-	Status                  string
-	Prefix                  *string
-	Filters                 []configurationFilter `xml:"Filter"`
-	DeleteMarkerReplication *replicationStatus
-	SourceSelectionCriteria *struct {
+	ExistingObjectReplication *replicationStatus
+	ID                        string `xml:",omitempty"`
+	Priority                  *int64
+	Status                    string
+	Prefix                    *string
+	Filters                   []configurationFilter `xml:"Filter"`
+	DeleteMarkerReplication   *replicationStatus
+	SourceSelectionCriteria   *struct {
 		SseKmsEncryptedObjects, ReplicaModifications *replicationStatus
 		Unknown                                      []struct{} `xml:",any"`
 	}
@@ -90,7 +91,7 @@ func (d replicationDestination) validate() *configurationError {
 		if m.Status != "Enabled" && m.Status != "Disabled" {
 			return malformedConfig
 		}
-		if t != nil && t.Status != m.Status {
+		if t != nil && t.Status != m.Status && m.EventThreshold != nil {
 			return replicationArgument("ReplicationTime and ReplicationMetrics should have the same status")
 		}
 		if m.EventThreshold != nil {
@@ -111,7 +112,7 @@ func (d replicationDestination) validate() *configurationError {
 }
 
 func (r replicationRule) validate() *configurationError {
-	if len(r.Unknown) > 0 || r.Status != "Enabled" && r.Status != "Disabled" || !r.DeleteMarkerReplication.valid() || len(r.Filters) > 1 || r.Destination.Bucket == nil {
+	if !r.ExistingObjectReplication.valid() || len(r.Unknown) > 0 || r.Status != "Enabled" && r.Status != "Disabled" || !r.DeleteMarkerReplication.valid() || len(r.Filters) > 1 || r.Destination.Bucket == nil {
 		return malformedConfig
 	}
 	if err := r.Destination.validate(); err != nil {
@@ -220,6 +221,9 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (s
 	}
 	ids, priorities := map[string]bool{}, map[int64]bool{}
 	for _, rule := range doc.Rule {
+		if rule.ExistingObjectReplication != nil {
+			return "", malformedConfig
+		}
 		switch rule.Destination.StorageClass {
 		case "", "STANDARD", "REDUCED_REDUNDANCY", "STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER", "GLACIER_IR", "DEEP_ARCHIVE":
 		default:
