@@ -44,6 +44,16 @@ func checksumFromCompletePart(algorithm string, p backend.CompletePart) string {
 		return p.ChecksumSHA1
 	case "SHA256":
 		return p.ChecksumSHA256
+	case "MD5":
+		return p.ChecksumMD5
+	case "SHA512":
+		return p.ChecksumSHA512
+	case "XXHASH3":
+		return p.ChecksumXXHASH3
+	case "XXHASH64":
+		return p.ChecksumXXHASH64
+	case "XXHASH128":
+		return p.ChecksumXXHASH128
 	default:
 		return ""
 	}
@@ -64,26 +74,28 @@ func checksumFromPartInfo(algorithm string, p *backend.PartInfo) string {
 		return p.ChecksumSHA1
 	case "SHA256":
 		return p.ChecksumSHA256
+	case "MD5":
+		return p.ChecksumMD5
+	case "SHA512":
+		return p.ChecksumSHA512
+	case "XXHASH3":
+		return p.ChecksumXXHASH3
+	case "XXHASH64":
+		return p.ChecksumXXHASH64
+	case "XXHASH128":
+		return p.ChecksumXXHASH128
 	default:
 		return ""
 	}
 }
 
 func checksumFromCompleteHeaders(algorithm string, r *http.Request) string {
-	switch strings.ToUpper(algorithm) {
-	case "CRC32":
-		return r.Header.Get("x-amz-checksum-crc32")
-	case "CRC32C":
-		return r.Header.Get("x-amz-checksum-crc32c")
-	case "CRC64NVME":
-		return r.Header.Get("x-amz-checksum-crc64nvme")
-	case "SHA1":
-		return r.Header.Get("x-amz-checksum-sha1")
-	case "SHA256":
-		return r.Header.Get("x-amz-checksum-sha256")
-	default:
-		return ""
+	for _, c := range checksumHeaders {
+		if strings.EqualFold(algorithm, c.algorithm) {
+			return r.Header.Get(c.header)
+		}
 	}
+	return ""
 }
 
 func setUploadFinalChecksum(upload *backend.MultipartUpload, algorithm, value string) {
@@ -98,6 +110,16 @@ func setUploadFinalChecksum(upload *backend.MultipartUpload, algorithm, value st
 		upload.ChecksumSHA1 = value
 	case "SHA256":
 		upload.ChecksumSHA256 = value
+	case "MD5":
+		upload.ChecksumMD5 = value
+	case "SHA512":
+		upload.ChecksumSHA512 = value
+	case "XXHASH3":
+		upload.ChecksumXXHASH3 = value
+	case "XXHASH64":
+		upload.ChecksumXXHASH64 = value
+	case "XXHASH128":
+		upload.ChecksumXXHASH128 = value
 	}
 }
 
@@ -461,20 +483,10 @@ func (h *Handler) handleUploadPart(
 			}
 		}
 	}
-	if part.ChecksumCRC32 != "" {
-		w.Header().Set("x-amz-checksum-crc32", part.ChecksumCRC32)
-	}
-	if part.ChecksumCRC32C != "" {
-		w.Header().Set("x-amz-checksum-crc32c", part.ChecksumCRC32C)
-	}
-	if part.ChecksumCRC64NVME != "" {
-		w.Header().Set("x-amz-checksum-crc64nvme", part.ChecksumCRC64NVME)
-	}
-	if part.ChecksumSHA1 != "" {
-		w.Header().Set("x-amz-checksum-sha1", part.ChecksumSHA1)
-	}
-	if part.ChecksumSHA256 != "" {
-		w.Header().Set("x-amz-checksum-sha256", part.ChecksumSHA256)
+	for _, c := range checksumHeaders {
+		if value := checksumFromPartInfo(c.algorithm, part); value != "" {
+			w.Header().Set(c.header, value)
+		}
 	}
 
 	// Return SSE headers from the multipart upload
@@ -625,6 +637,11 @@ func (h *Handler) handleCompleteMultipartUpload(
 		ChecksumCRC64NVME: obj.ChecksumCRC64NVME,
 		ChecksumSHA1:      obj.ChecksumSHA1,
 		ChecksumSHA256:    obj.ChecksumSHA256,
+		ChecksumMD5:       obj.ChecksumMD5,
+		ChecksumSHA512:    obj.ChecksumSHA512,
+		ChecksumXXHASH3:   obj.ChecksumXXHASH3,
+		ChecksumXXHASH64:  obj.ChecksumXXHASH64,
+		ChecksumXXHASH128: obj.ChecksumXXHASH128,
 		ChecksumType:      obj.ChecksumType,
 	}
 
@@ -870,6 +887,11 @@ func (h *Handler) handleListParts(
 			ChecksumCRC64NVME: part.ChecksumCRC64NVME,
 			ChecksumSHA1:      part.ChecksumSHA1,
 			ChecksumSHA256:    part.ChecksumSHA256,
+			ChecksumMD5:       part.ChecksumMD5,
+			ChecksumSHA512:    part.ChecksumSHA512,
+			ChecksumXXHASH3:   part.ChecksumXXHASH3,
+			ChecksumXXHASH64:  part.ChecksumXXHASH64,
+			ChecksumXXHASH128: part.ChecksumXXHASH128,
 		})
 	}
 
@@ -1043,6 +1065,11 @@ func (h *Handler) handleUploadPartCopy(
 		ChecksumCRC64NVME: part.ChecksumCRC64NVME,
 		ChecksumSHA1:      part.ChecksumSHA1,
 		ChecksumSHA256:    part.ChecksumSHA256,
+		ChecksumMD5:       part.ChecksumMD5,
+		ChecksumSHA512:    part.ChecksumSHA512,
+		ChecksumXXHASH3:   part.ChecksumXXHASH3,
+		ChecksumXXHASH64:  part.ChecksumXXHASH64,
+		ChecksumXXHASH128: part.ChecksumXXHASH128,
 		ETag:              part.ETag,
 		LastModified:      part.LastModified,
 	}
@@ -1235,6 +1262,16 @@ func applyCompleteChecksums(
 	parts []backend.CompletePart,
 ) error {
 	algorithm := strings.ToUpper(strings.TrimSpace(upload.ChecksumAlgorithm))
+	for _, c := range checksumHeaders {
+		if r.Header.Get(c.header) == "" || algorithm == c.algorithm {
+			continue
+		}
+		expected := strings.ToLower(algorithm)
+		if expected == "" {
+			expected = "null"
+		}
+		return invalidCompletion("Checksum Type mismatch occurred, expected checksum Type: " + expected + ", actual checksum Type: " + strings.ToLower(c.algorithm))
+	}
 	if algorithm == "" {
 		return nil
 	}
@@ -1267,7 +1304,6 @@ func applyCompleteChecksums(
 	}
 
 	if canValidate {
-
 		finalChecksum := ""
 		computed := false
 		if checksumType == "COMPOSITE" {

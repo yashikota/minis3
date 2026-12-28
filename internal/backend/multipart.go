@@ -3,12 +3,10 @@ package backend
 import (
 	"bytes"
 	"crypto/md5"
-	"crypto/sha1"
-	"crypto/sha256"
-	"encoding/base64"
+
 	"encoding/hex"
 	"fmt"
-	"hash/crc32"
+
 	"io"
 	"sort"
 	"strings"
@@ -331,43 +329,43 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	}
 	obj.ChecksumAlgorithm = upload.ChecksumAlgorithm
 	obj.ChecksumType = upload.ChecksumType
-	switch strings.ToUpper(upload.ChecksumAlgorithm) {
+	// Keep the validated composite digest, or compute a full checksum
+	// for uploads without an explicit digest at completion.
+	var digest *string
+	switch obj.ChecksumAlgorithm {
 	case "CRC32":
-		if upload.ChecksumCRC32 != "" {
-			obj.ChecksumCRC32 = upload.ChecksumCRC32
-		} else {
-			h := crc32.NewIEEE()
-			_, _ = h.Write(data)
-			obj.ChecksumCRC32 = base64.StdEncoding.EncodeToString(h.Sum(nil))
-		}
+		digest = &obj.ChecksumCRC32
+		*digest = upload.ChecksumCRC32
 	case "CRC32C":
-		if upload.ChecksumCRC32C != "" {
-			obj.ChecksumCRC32C = upload.ChecksumCRC32C
-		} else {
-			h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-			_, _ = h.Write(data)
-			obj.ChecksumCRC32C = base64.StdEncoding.EncodeToString(h.Sum(nil))
-		}
+		digest = &obj.ChecksumCRC32C
+		*digest = upload.ChecksumCRC32C
 	case "CRC64NVME":
-		if upload.ChecksumCRC64NVME != "" {
-			obj.ChecksumCRC64NVME = upload.ChecksumCRC64NVME
-		} else {
-			obj.ChecksumCRC64NVME = checksumCRC64NVMEBase64(data)
-		}
+		digest = &obj.ChecksumCRC64NVME
+		*digest = upload.ChecksumCRC64NVME
 	case "SHA1":
-		if upload.ChecksumSHA1 != "" {
-			obj.ChecksumSHA1 = upload.ChecksumSHA1
-		} else {
-			sum := sha1.Sum(data)
-			obj.ChecksumSHA1 = base64.StdEncoding.EncodeToString(sum[:])
-		}
+		digest = &obj.ChecksumSHA1
+		*digest = upload.ChecksumSHA1
 	case "SHA256":
-		if upload.ChecksumSHA256 != "" {
-			obj.ChecksumSHA256 = upload.ChecksumSHA256
-		} else {
-			sum := sha256.Sum256(data)
-			obj.ChecksumSHA256 = base64.StdEncoding.EncodeToString(sum[:])
-		}
+		digest = &obj.ChecksumSHA256
+		*digest = upload.ChecksumSHA256
+	case "MD5":
+		digest = &obj.ChecksumMD5
+		*digest = upload.ChecksumMD5
+	case "SHA512":
+		digest = &obj.ChecksumSHA512
+		*digest = upload.ChecksumSHA512
+	case "XXHASH3":
+		digest = &obj.ChecksumXXHASH3
+		*digest = upload.ChecksumXXHASH3
+	case "XXHASH64":
+		digest = &obj.ChecksumXXHASH64
+		*digest = upload.ChecksumXXHASH64
+	case "XXHASH128":
+		digest = &obj.ChecksumXXHASH128
+		*digest = upload.ChecksumXXHASH128
+	}
+	if digest != nil && *digest == "" {
+		*digest, _ = checksumForAlgorithm(obj.ChecksumAlgorithm, data)
 	}
 
 	// Save part information for PartNumber support in GetObject/HeadObject
@@ -384,6 +382,11 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 			ChecksumCRC64NVME: uploadedPart.ChecksumCRC64NVME,
 			ChecksumSHA1:      uploadedPart.ChecksumSHA1,
 			ChecksumSHA256:    uploadedPart.ChecksumSHA256,
+			ChecksumMD5:       uploadedPart.ChecksumMD5,
+			ChecksumSHA512:    uploadedPart.ChecksumSHA512,
+			ChecksumXXHASH3:   uploadedPart.ChecksumXXHASH3,
+			ChecksumXXHASH64:  uploadedPart.ChecksumXXHASH64,
+			ChecksumXXHASH128: uploadedPart.ChecksumXXHASH128,
 		})
 		offset += uploadedPart.Size
 	}
@@ -491,6 +494,16 @@ func setPartChecksum(part *PartInfo, algorithm string, data []byte) {
 		part.ChecksumSHA1 = value
 	case "SHA256":
 		part.ChecksumSHA256 = value
+	case "MD5":
+		part.ChecksumMD5 = value
+	case "SHA512":
+		part.ChecksumSHA512 = value
+	case "XXHASH3":
+		part.ChecksumXXHASH3 = value
+	case "XXHASH64":
+		part.ChecksumXXHASH64 = value
+	case "XXHASH128":
+		part.ChecksumXXHASH128 = value
 	}
 }
 
