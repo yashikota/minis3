@@ -30,8 +30,8 @@ func (h *Handler) handleAccessPoint(w http.ResponseWriter, r *http.Request, name
 	case "PUT":
 		var input struct {
 			Bucket  string
-			Tags    []backend.Tag `xml:"Tags>Tag"`
-			Unknown []struct{}    `xml:",any"`
+			Tags    []bucketTag `xml:"Tags>Tag"`
+			Unknown []struct{}  `xml:",any"`
 		}
 		if xml.NewDecoder(r.Body).Decode(&input) != nil || input.Bucket == "" {
 			backend.WriteDetailedError(w, 400, *malformedConfig)
@@ -41,13 +41,17 @@ func (h *Handler) handleAccessPoint(w http.ResponseWriter, r *http.Request, name
 			writeNotImplemented(w)
 			return
 		}
+		tags, valid := bucketTags(w, input.Tags, true)
+		if !valid {
+			return
+		}
 		p, err := h.backend.CreateAccessPoint(
 			name,
 			input.Bucket,
 			owner,
 			region,
 			account,
-			input.Tags,
+			sortedTags(tags),
 		)
 		switch {
 		case errors.Is(err, backend.ErrBucketNotFound):
@@ -119,8 +123,16 @@ func (h *Handler) accessPointPath(w http.ResponseWriter, r *http.Request) (strin
 		)
 		return "", false
 	}
-	if p, found := h.backend.AccessPoint(bucket); found {
-		if key == "" && r.Method == "DELETE" && !r.URL.Query().Has("delete") {
+	lookup := bucket
+	if virtual && len(bucket) > 13 && bucket[len(bucket)-13] == '-' {
+		region, _ := signingScope(r)
+		id := bucket[len(bucket)-12:]
+		if validExpectedOwner(id) && region != "" {
+			lookup = "arn:aws:s3:" + region + ":" + id + ":accesspoint/" + bucket[:len(bucket)-13]
+		}
+	}
+	if p, found := h.backend.AccessPoint(lookup); found {
+		if key == "" && (r.Method == "DELETE" || r.Method == "PUT") {
 			writeMethodNotAllowed(w)
 			return "", false
 		}

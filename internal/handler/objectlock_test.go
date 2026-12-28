@@ -245,7 +245,7 @@ func TestObjectRetentionHandlers(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/lock-bucket/locked?retention&versionId=nope",
+				"http://example.test/lock-bucket/locked?retention&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -382,7 +382,7 @@ func TestObjectLegalHoldHandlers(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/lock-bucket/obj?legal-hold&versionId=nope",
+				"http://example.test/lock-bucket/obj?legal-hold&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),

@@ -158,7 +158,7 @@ func (h *Handler) validateCompletedPayload(
 	r *http.Request,
 	u *backend.MultipartUpload,
 	parts []backend.CompletePart,
-	data []byte,
+	data backend.Body,
 ) error {
 	if raw := r.Header.Get("x-amz-mp-object-size"); raw != "" {
 		size, err := strconv.ParseInt(raw, 10, 64)
@@ -172,7 +172,7 @@ func (h *Handler) validateCompletedPayload(
 				"Value for x-amz-mp-object-size header is less than zero: '" + raw + "'",
 			)
 		}
-		total := int64(len(data))
+		total := data.Size()
 		if size != total {
 			return invalidCompletion(
 				fmt.Sprintf(

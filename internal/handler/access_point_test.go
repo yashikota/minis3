@@ -35,7 +35,9 @@ func TestAccessPointLifetime(t *testing.T) {
 	control("PUT", "other", 403)
 	control("PUT", "test", 200)
 	control("GET", "test", 200)
-	p, ok := b.AccessPoint("reports-" + backend.DefaultAccountID)
+	p, ok := b.AccessPoint(
+		"arn:aws:s3:us-east-1:" + backend.DefaultAccountID + ":accesspoint/reports",
+	)
 	if !ok || !strings.HasSuffix(p.Alias, "-s3alias") {
 		t.Fatal(p)
 	}
@@ -91,5 +93,51 @@ func TestLambdaLoggingLifecycle(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.handleLogGroup(w, withCallerAccessKey(r, "test"), tc.op)
 		requireStatus(t, w, tc.status)
+	}
+}
+
+func TestResourceTagsMergeAndDelete(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	if err := b.CreateGeneralBucket(
+		"tagged",
+		backend.CreateBucketOptions{Owner: "test", Tags: map[string]string{"one": "1"}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, body string, status int) string {
+		t.Helper()
+		r := newRequest(
+			method,
+			"/?tagKeys=one",
+			body,
+			map[string]string{"x-amz-account-id": backend.DefaultAccountID},
+		)
+		w := httptest.NewRecorder()
+		h.handleResourceTags(w, withCallerAccessKey(r, "test"), "tagged")
+		requireStatus(t, w, status)
+		return w.Body.String()
+	}
+	call(
+		"POST",
+		"<TagResourceRequest><Tags><Tag><Key>two</Key><Value>2</Value></Tag></Tags></TagResourceRequest>",
+		204,
+	)
+	if v := call(
+		"GET",
+		"",
+		200,
+	); !strings.Contains(v, "<Key>one</Key>") ||
+		!strings.Contains(v, "<Key>two</Key>") {
+		t.Fatal(v)
+	}
+	call("DELETE", "", 204)
+	if v := call(
+		"GET",
+		"",
+		200,
+	); strings.Contains(v, "<Key>one</Key>") ||
+		!strings.Contains(v, "<Key>two</Key>") {
+		t.Fatal(v)
 	}
 }

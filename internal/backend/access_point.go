@@ -30,6 +30,15 @@ func (b *Backend) CreateAccessPoint(
 	if target.OwnerAccessKey != owner {
 		return AccessPoint{}, ErrAccessDenied
 	}
+	if len(name) < 3 || len(name) > 63 || strings.Contains(name, ".") ||
+		!bucketNameRegex.MatchString(name) ||
+		strings.HasPrefix(name, "xn--") ||
+		strings.HasSuffix(name, "-s3alias") {
+		return AccessPoint{}, ErrInvalidRequest
+	}
+	if target.DirectoryZone == "" && (len(name) > 50 || strings.HasSuffix(name, "--xa-s3")) {
+		return AccessPoint{}, ErrInvalidRequest
+	}
 	service, suffix := "s3", "-s3alias"
 	if target.DirectoryZone != "" {
 		service, suffix = "s3express", "--xa-s3"
@@ -65,7 +74,7 @@ func (b *Backend) AccessPoint(name string) (AccessPoint, bool) {
 		return snapshot(p), true
 	}
 	for _, p := range b.accessPoints {
-		if p.Alias == name || p.Name+"-"+p.BucketAccountId == name {
+		if p.Alias == name {
 			return snapshot(p), true
 		}
 	}

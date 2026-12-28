@@ -280,6 +280,17 @@ func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action
 		h.handleIAMDeleteUserPolicy(w, r)
 	case "ListAttachedUserPolicies":
 		h.handleIAMListAttachedUserPolicies(w, r)
+	case "ListGroupsForUser":
+		if _, err := h.backend.ListIAMUserPolicies(iamFormValue(r, "UserName")); err != nil {
+			writeIAMError(w, 404, "NoSuchEntity", "The user cannot be found.")
+			return
+		}
+		h.writeIAMResponse(w, struct {
+			XMLName                 xml.Name `xml:"ListGroupsForUserResponse"`
+			Xmlns                   string   `xml:"xmlns,attr"`
+			ListGroupsForUserResult iamListGroupsResult
+			ResponseMetadata        iamResponseMetadata
+		}{Xmlns: iamXmlns, ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()}})
 	case "ListGroups":
 		h.handleIAMListGroups(w, r)
 
@@ -345,7 +356,7 @@ func (h *Handler) handleIAMGetUser(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 		ResponseMetadata: iamResponseMetadata{
-			RequestID: generateRequestId(),
+			RequestID: backend.NewUUID(),
 		},
 	}
 	h.writeIAMResponse(w, resp)
@@ -390,7 +401,7 @@ func writeIAMError(w http.ResponseWriter, status int, code, message string) {
 		errorType,
 		code,
 		message,
-		generateRequestId(),
+		backend.NewUUID(),
 	)
 }
 
@@ -441,9 +452,8 @@ func (h *Handler) handleIAMCreateUser(w http.ResponseWriter, r *http.Request) {
 				CreateDate: user.CreateDate.Format(time.RFC3339),
 			},
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
-	w.WriteHeader(http.StatusCreated)
 	h.writeIAMResponse(w, resp)
 }
 
@@ -489,9 +499,8 @@ func (h *Handler) handleIAMCreateAccessKey(w http.ResponseWriter, r *http.Reques
 				CreateDate:      key.CreateDate.Format(time.RFC3339),
 			},
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
-	w.WriteHeader(http.StatusCreated)
 	h.writeIAMResponse(w, resp)
 }
 
@@ -521,7 +530,7 @@ func (h *Handler) handleIAMUpdateAccessKey(w http.ResponseWriter, r *http.Reques
 		ResponseMetadata iamResponseMetadata
 	}
 	resp.Xmlns = iamXmlns
-	resp.ResponseMetadata.RequestID = generateRequestId()
+	resp.ResponseMetadata.RequestID = backend.NewUUID()
 	h.writeIAMResponse(w, resp)
 }
 
@@ -541,7 +550,7 @@ func (h *Handler) handleIAMDeleteAccessKey(w http.ResponseWriter, r *http.Reques
 
 	resp := iamDeleteAccessKeyResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -561,7 +570,7 @@ func (h *Handler) handleIAMDeleteUser(w http.ResponseWriter, r *http.Request) {
 
 	resp := iamDeleteUserResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -597,7 +606,7 @@ func (h *Handler) handleIAMPutUserPolicy(w http.ResponseWriter, r *http.Request)
 
 	resp := iamPutUserPolicyResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -635,7 +644,7 @@ func (h *Handler) handleIAMGetUserPolicy(w http.ResponseWriter, r *http.Request)
 			PolicyName:     policyName,
 			PolicyDocument: document,
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -660,7 +669,7 @@ func (h *Handler) handleIAMDeleteUserPolicy(w http.ResponseWriter, r *http.Reque
 
 	resp := iamDeleteUserPolicyResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -705,7 +714,7 @@ func (h *Handler) handleIAMListUsers(w http.ResponseWriter, r *http.Request) {
 	resp := iamListUsersResponse{
 		Xmlns:            iamXmlns,
 		ListUsersResult:  result,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -748,7 +757,7 @@ func (h *Handler) handleIAMListAccessKeys(w http.ResponseWriter, r *http.Request
 	resp := iamListAccessKeysResponse{
 		Xmlns:                iamXmlns,
 		ListAccessKeysResult: result,
-		ResponseMetadata:     iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata:     iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -782,7 +791,7 @@ func (h *Handler) handleIAMListUserPolicies(w http.ResponseWriter, r *http.Reque
 			PolicyNames: members,
 			IsTruncated: false,
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -803,7 +812,7 @@ func (h *Handler) handleIAMListAttachedUserPolicies(w http.ResponseWriter, r *ht
 	resp := iamListAttachedUserPoliciesResponse{
 		Xmlns:                          iamXmlns,
 		ListAttachedUserPoliciesResult: iamListAttachedUserPoliciesResult{IsTruncated: false},
-		ResponseMetadata:               iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata:               iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -824,7 +833,7 @@ func (h *Handler) handleIAMListGroups(w http.ResponseWriter, r *http.Request) {
 	resp := iamListGroupsResponse{
 		Xmlns:            iamXmlns,
 		ListGroupsResult: iamListGroupsResult{IsTruncated: false},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -850,7 +859,7 @@ func (h *Handler) handleIAMListRoles(w http.ResponseWriter, r *http.Request) {
 				iamFormValue(r, "PathPrefix"),
 			),
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -870,7 +879,7 @@ func (h *Handler) handleIAMListOpenIDConnectProviders(w http.ResponseWriter, r *
 	resp := iamListOpenIDConnectProvidersResponse{
 		Xmlns:                            iamXmlns,
 		ListOpenIDConnectProvidersResult: iamListOpenIDConnectProvidersResult{},
-		ResponseMetadata:                 iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata:                 iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }

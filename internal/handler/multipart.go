@@ -530,7 +530,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 		Request: func(etag string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
 			return h.validateCompletion(r, etag, u, parts)
 		},
-		Payload: func(u *backend.MultipartUpload, parts []backend.CompletePart, data []byte) error {
+		Payload: func(u *backend.MultipartUpload, parts []backend.CompletePart, data backend.Body) error {
 			return h.validateCompletedPayload(r, u, parts, data)
 		},
 	}
@@ -1038,6 +1038,8 @@ func (h *Handler) handleUploadPartCopy(
 				"NoSuchVersion",
 				"The specified version does not exist.",
 			)
+		} else if errors.Is(err, backend.ErrCopyTooLarge) {
+			writeOversizedCopy(w)
 		} else if errors.Is(err, backend.ErrCopySourceDeleteMarker) {
 			backend.WriteError(
 				w,
@@ -1266,7 +1268,7 @@ func (h *Handler) applyCompleteChecksums(
 	r *http.Request,
 	upload *backend.MultipartUpload,
 	parts []backend.CompletePart,
-	data []byte,
+	data backend.Body,
 ) error {
 	algorithm := strings.ToUpper(strings.TrimSpace(upload.ChecksumAlgorithm))
 	for _, c := range checksumHeaders {
@@ -1339,7 +1341,7 @@ func (h *Handler) applyCompleteChecksums(
 			finalChecksum, computed = computeCompositeChecksum(algorithm, partChecksums)
 		}
 		if !computed {
-			finalChecksum, computed = computeFullObjectChecksum(algorithm, data)
+			finalChecksum, computed = data.Checksum(algorithm)
 		}
 		if computed {
 			if provided := checksumFromCompleteHeaders(algorithm, r); provided != "" {

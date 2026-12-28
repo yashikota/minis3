@@ -306,6 +306,11 @@ func (b *Backend) ForceDeleteBucket(name string) error {
 		return ErrBucketNotFound
 	}
 
+	for arn, p := range b.accessPoints {
+		if p.Bucket == name {
+			delete(b.accessPoints, arn)
+		}
+	}
 	delete(b.buckets, name)
 	delete(b.renames, name)
 	b.purgeBucketUploadsLocked(name)

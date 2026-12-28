@@ -24,7 +24,7 @@ func TestIAMCreateUserAndAccessKey(t *testing.T) {
 			"Authorization": authHeader("root-access-key"),
 		},
 	))
-	requireStatus(t, wCreate, http.StatusCreated)
+	requireStatus(t, wCreate, http.StatusOK)
 	if !strings.Contains(wCreate.Body.String(), "<UserName>testiam</UserName>") {
 		t.Fatalf("CreateUser response missing UserName: %s", wCreate.Body.String())
 	}
@@ -38,7 +38,7 @@ func TestIAMCreateUserAndAccessKey(t *testing.T) {
 			"Authorization": authHeader("root-access-key"),
 		},
 	))
-	requireStatus(t, wKey, http.StatusCreated)
+	requireStatus(t, wKey, http.StatusOK)
 	body := wKey.Body.String()
 	if !strings.Contains(body, "<AccessKeyId>") {
 		t.Fatalf("CreateAccessKey response missing AccessKeyId: %s", body)
