@@ -121,8 +121,8 @@ func validateTags(tags map[string]string) (string, string) {
 		if len(k) > maxTagKeyLength {
 			return "InvalidTag", "The TagKey you have provided is too long"
 		}
-		if len(v) > maxTagValLength {
-			return "InvalidTag", "The TagValue you have provided is too long"
+		if len([]rune(v)) > maxTagValLength {
+			return "InvalidTag", "The TagValue you have provided is invalid"
 		}
 	}
 	return "", ""
@@ -358,20 +358,20 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 	sse := r.Header.Get("x-amz-server-side-encryption")
 	sseKmsKeyId := r.Header.Get("x-amz-server-side-encryption-aws-kms-key-id")
 	sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm")
-	// Validate SSE algorithm value
-	if sse != "" && sse != "AES256" && sse != "aws:kms" && sse != "aws:kms:dsse" {
-		return "InvalidArgument", "The encryption method specified is not supported"
-	}
-
 	// SSE-C and SSE-S3/SSE-KMS are mutually exclusive
 	if sseCA != "" && sse != "" {
 		return "InvalidArgument", "Server Side Encryption with Customer provided key is incompatible with the encryption method specified"
 	}
 
 	// KMS key ID without aws:kms declaration
-	if sseKmsKeyId != "" && sse != "aws:kms" && sse != "aws:kms:dsse" {
+	if (sseKmsKeyId != "" || r.Header.Get(encryptionHeader+"-context") != "") && sse != "aws:kms" && sse != "aws:kms:dsse" {
 		return "InvalidArgument", "Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"
 	}
+	// Validate SSE algorithm value
+	if sse != "" && sse != "AES256" && sse != "aws:kms" && sse != "aws:kms:dsse" {
+		return "InvalidArgument", "The encryption method specified is not supported"
+	}
+
 	// AWS allows omitting the KMS key ID when aws:kms/aws:kms:dsse is specified
 	// (the default KMS key is used), so an empty key ID is valid here.
 
@@ -379,9 +379,20 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 }
 
 // validateSSECAccess checks if the request provides correct SSE-C headers to access an SSE-C encrypted object.
-// Returns true if access should be denied (caller should return 400).
+// Returns true after writing an error response.
 func validateSSECAccess(w http.ResponseWriter, r *http.Request, obj *backend.Object) bool {
-	return denyCustomerKey(w, r.Header, obj, encryptionHeader+"-customer")
+	const prefix = encryptionHeader + "-customer"
+	if r.Method == http.MethodHead && obj.SSECustomerAlgorithm == "" && r.Header.Get(prefix+"-algorithm") != "" {
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	}
+	if obj.SSECustomerAlgorithm != "" && r.Header.Get(prefix+"-algorithm") != "" && r.Header.Get(prefix+"-key-md5") != obj.SSECustomerKeyMD5 {
+		if code, _ := validateCustomerKey(r.Header, prefix); code == "" {
+			backend.WriteError(w, 403, "AccessDenied", "Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key.")
+			return true
+		}
+	}
+	return denyCustomerKey(w, r.Header, obj, prefix)
 }
 
 // setChecksumResponseHeaders sets checksum-related response headers based on object's checksum data.
@@ -563,17 +574,24 @@ func evaluateConditionalHeaders(r *http.Request, obj *backend.Object) Conditiona
 // evaluateCopySourceConditionals evaluates copy source conditional headers.
 // Unlike GET/HEAD, CopyObject returns 412 Precondition Failed for all failures (never 304).
 func evaluateCopySourceConditionals(r *http.Request, srcObj *backend.Object) ConditionalResult {
-	failed, _ := evaluatePreconditions(
-		srcObj,
-		r.Header.Get("x-amz-copy-source-if-match"),
-		r.Header.Get("x-amz-copy-source-if-unmodified-since"),
-		r.Header.Get("x-amz-copy-source-if-none-match"),
-		r.Header.Get("x-amz-copy-source-if-modified-since"),
-	)
-	if !failed {
-		return ConditionalResult{false, 0}
+	if copySourceCondition(r, srcObj) != "" {
+		return ConditionalResult{true, http.StatusPreconditionFailed}
 	}
-	return ConditionalResult{true, http.StatusPreconditionFailed}
+	return ConditionalResult{}
+}
+
+func copySourceCondition(r *http.Request, srcObj *backend.Object) string {
+	const prefix = "x-amz-copy-source-"
+	conditions := requestPreconditions(r.Header, prefix)
+	conditions[0] = strings.TrimPrefix(conditions[0], "W/")
+	// Future If-Modified-Since dates do not constrain S3 copy requests.
+	if when, err := http.ParseTime(conditions[3]); err == nil && when.After(time.Now()) {
+		conditions[3] = ""
+	}
+	if failed := failedPrecondition(srcObj, conditions); failed != "" {
+		return prefix + failed
+	}
+	return ""
 }
 
 // evaluatePreconditions applies RFC 9110 section 13.2.2 precedence, which
@@ -706,33 +724,7 @@ func computePartChecksums(data []byte, algorithm string) backend.GetObjectAttrib
 
 // matchesETag checks if the given header value matches the object's ETag.
 // Supports wildcard "*" and comma-separated ETags.
-func matchesETag(header, etag string) bool {
-	// Handle wildcard
-	if header == "*" {
-		return true
-	}
-
-	// Normalize the object's ETag (ensure it has quotes)
-	normalizedETag := etag
-	if !strings.HasPrefix(etag, "\"") {
-		normalizedETag = "\"" + etag + "\""
-	}
-
-	// Handle comma-separated ETags
-	for _, candidate := range strings.Split(header, ",") {
-		candidate = strings.TrimSpace(candidate)
-		// Remove quotes for comparison if present, then compare
-		candidateNormalized := candidate
-		if !strings.HasPrefix(candidate, "\"") {
-			candidateNormalized = "\"" + candidate + "\""
-		}
-		if candidateNormalized == normalizedETag || candidate == etag {
-			return true
-		}
-	}
-
-	return false
-}
+func matchesETag(header, etag string) bool { return backend.MatchesETag(header, etag) }
 
 // applyResponseOverrides applies response header overrides from query parameters.
 // Supported: response-content-type, response-content-disposition, response-content-language,
@@ -877,6 +869,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 	if query.Has("part") && r.Method == http.MethodGet {
 		h.getUploadPart(w, r, bucketName, key)
+		return
+	}
+	if query.Has("encryption") && r.Method == http.MethodPut {
+		h.updateObjectEncryption(w, r, bucketName, key)
 		return
 	}
 	if isUnsupportedObjectSubresource(r.URL.Query()) {
@@ -1301,11 +1297,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 		}
 
-		// Validate SSE-C access
-		if validateSSECAccess(w, r, obj) {
-			return
-		}
-
 		if obj.SSEKMSKeyId != "" && r.URL.Query().Has("Signature") {
 			backend.WriteInvalidArgument(w, "Authorization", nil, "Requests specifying Server Side Encryption with AWS KMS managed keys require AWS Signature Version 4.")
 			return
@@ -1365,6 +1356,11 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				start, size, partial = first, last-first+1, true
 				data = obj.Data[first : last+1]
 			}
+		}
+
+		// Validate SSE-C access
+		if validateSSECAccess(w, r, obj) {
+			return
 		}
 
 		// Set common headers
@@ -1777,7 +1773,12 @@ func (h *Handler) handleCopyObject(
 		}
 	}
 
-	decodedCopySource, err := url.PathUnescape(pathPart)
+	const copyHeader = "x-amz-copy-source"
+	if scheme, _, ok := strings.Cut(pathPart, "://"); ok && !strings.Contains(scheme, "/") {
+		backend.WriteInvalidArgument(w, copyHeader, new(copyHeader), "Invalid copy source URI.")
+		return
+	}
+	decodedCopySource, err := url.QueryUnescape(pathPart)
 	if err != nil {
 		backend.WriteError(
 			w,
@@ -1790,25 +1791,39 @@ func (h *Handler) handleCopyObject(
 
 	srcBucket, srcKey := extractBucketAndKey(decodedCopySource)
 	if srcBucket == "" || srcKey == "" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidArgument",
-			"Invalid x-amz-copy-source header",
-		)
+		backend.WriteInvalidArgument(w, copyHeader, new(copyHeader), "Invalid copy source object key")
 		return
 	}
 
+	if srcVersionId != "" && srcVersionId != backend.NullVersionId && len(srcVersionId) != 32 {
+		backend.WriteError(w, 400, "InvalidRequest", "Invalid Request")
+		return
+	}
 	if !h.authorizeCopySource(r, srcBucket, srcKey, srcVersionId) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		action := "s3:GetObject"
+		if srcVersionId != "" {
+			action = "s3:GetObjectVersion"
+		}
+		h.writeDeniedOperation(w, r, srcBucket, action, srcKey)
 		return
 	}
 	// Check bucket policy on destination bucket (PutObject)
 	if !h.checkAccess(r, dstBucket, "s3:PutObject", dstKey) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		h.writeDeniedOperation(w, r, dstBucket, "s3:PutObject", dstKey)
 		return
 	}
 
+	for _, field := range []string{"algorithm", "key", "key-md5"} {
+		name := "x-amz-copy-source-x-amz-server-side-encryption-customer-" + field
+		if v := r.Header.Get(name); v != "" {
+			backend.WriteInvalidArgument(w, name, &v, "Illegal copy header")
+			return
+		}
+	}
+	if value := r.Header.Get("If-None-Match"); value != "" && value != "*" {
+		backend.WriteDetailedError(w, 501, backend.ErrorResponse{Code: "NotImplemented", Header: "If-None-Match", Message: "A header you provided implies functionality that is not implemented"})
+		return
+	}
 	if !validateRedirect(w, r.Header) {
 		return
 	}
@@ -1832,7 +1847,7 @@ func (h *Handler) handleCopyObject(
 		!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
 		websiteRedirect == "" &&
 		r.Header.Get("x-amz-storage-class") == "" &&
-		r.Header.Get("x-amz-server-side-encryption") == "" {
+		r.Header.Get("x-amz-server-side-encryption") == "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" {
 		backend.WriteError(
 			w,
 			http.StatusBadRequest,
@@ -1860,17 +1875,15 @@ func (h *Handler) handleCopyObject(
 	if !valid || !h.allowCustomerEncryption(w, r, dstBucket, dstKey) {
 		return
 	}
+	if !h.resolveObjectKMS(w, r, dstBucket, dstKey, &common.ServerSideEncryption, &common.SSEKMSKeyId, common.SSECustomerAlgorithm, &common.KMSSettings) {
+		return
+	}
 	// Validate source encryption before copying data to a new destination.
 	{
 		srcObj, err := h.backend.GetObjectVersion(srcBucket, srcKey, srcVersionId)
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotFound) {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchBucket",
-					"The specified bucket does not exist.",
-				)
+				backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchBucket", BucketName: srcBucket, Message: "The specified bucket does not exist."})
 			} else if errors.Is(err, backend.ErrVersionNotFound) {
 				backend.WriteError(
 					w,
@@ -1879,12 +1892,7 @@ func (h *Handler) handleCopyObject(
 					"The specified version does not exist.",
 				)
 			} else {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
+				backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchKey", Key: srcKey, Message: "The specified key does not exist."})
 			}
 			return
 		}
@@ -1898,15 +1906,24 @@ func (h *Handler) handleCopyObject(
 				)
 				return
 			}
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
+			backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchKey", Key: srcKey, Message: "The specified key does not exist."})
 			return
 		}
 
+		if isArchivedStorageClass(srcObj.StorageClass) && !isObjectRestored(srcObj) {
+			backend.WriteError(w, 403, "InvalidObjectState", "Operation is not valid for the source object's storage class")
+			return
+		}
+		if dst, ok := h.backend.GetBucket(dstBucket); ok && dst.DirectoryZone != "" {
+			if len(srcObj.Tags) > 0 && taggingDirective == "COPY" {
+				backend.WriteError(w, 501, "NotImplemented", "This bucket does not support copying source objects with Object Tags.")
+				return
+			}
+			if r.Header.Get("x-amz-object-annotation-directive") == "COPY" {
+				backend.WriteError(w, 501, "NotImplemented", "Annotations are not supported for S3 directory buckets.")
+				return
+			}
+		}
 		if denyCustomerKey(w, r.Header, srcObj, "x-amz-copy-source-server-side-encryption-customer") {
 			return
 		}
@@ -1915,14 +1932,8 @@ func (h *Handler) handleCopyObject(
 				return
 			}
 		}
-		condResult := evaluateCopySourceConditionals(r, srcObj)
-		if condResult.ShouldReturn {
-			backend.WriteError(
-				w,
-				condResult.StatusCode,
-				"PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold",
-			)
+		if condition := copySourceCondition(r, srcObj); condition != "" {
+			backend.WriteDetailedError(w, 412, backend.ErrorResponse{Code: "PreconditionFailed", Condition: condition, Message: "At least one of the pre-conditions you specified did not hold"})
 			return
 		}
 	}
@@ -1978,9 +1989,9 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 	opts.Owner, opts.ACL = acl.Owner, acl
-	if !h.resolveObjectKMS(w, r, dstBucket, dstKey, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
-		return
-	}
+	opts.KMSSettings = common.KMSSettings
+	opts.IfMatch = r.Header.Get("If-Match")
+	opts.IfNoneMatch = r.Header.Get("If-None-Match")
 
 	obj, srcVersionIdUsed, err := h.hooks.copyObject(
 		h,
@@ -1992,7 +2003,11 @@ func (h *Handler) handleCopyObject(
 		opts,
 	)
 	if err != nil {
-		if errors.Is(err, backend.ErrSourceBucketNotFound) ||
+		if errors.Is(err, backend.ErrPreconditionFailed) {
+			backend.WriteError(w, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+		} else if errors.Is(err, backend.ErrObjectNotFound) {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+		} else if errors.Is(err, backend.ErrSourceBucketNotFound) ||
 			errors.Is(err, backend.ErrDestinationBucketNotFound) {
 			backend.WriteError(
 				w,
@@ -2001,12 +2016,7 @@ func (h *Handler) handleCopyObject(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrSourceObjectNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
+			backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchKey", Key: srcKey, Message: "The specified key does not exist."})
 		} else if errors.Is(err, backend.ErrVersionNotFound) {
 			backend.WriteError(
 				w,
@@ -2035,7 +2045,7 @@ func (h *Handler) handleCopyObject(
 	}
 
 	// Add source version ID header if specified
-	if srcVersionIdUsed != "" && srcVersionIdUsed != backend.NullVersionId {
+	if srcVersionIdUsed != "" && (srcVersionIdUsed != backend.NullVersionId || srcVersionId != "") {
 		w.Header().Set("x-amz-copy-source-version-id", srcVersionIdUsed)
 	}
 

@@ -102,12 +102,12 @@ func validateCustomerKey(h http.Header, prefix string) (string, string) {
 		return "", ""
 	case algo == "":
 		return "InvalidArgument", requirement + "a valid encryption algorithm."
+	case key == "" && algo == "AES256":
+		return "InvalidArgument", requirement + "an appropriate secret key."
+	case key != "" && sum == "":
+		return "InvalidArgument", requirement + "the client calculated MD5 of the secret key."
 	case algo != "AES256":
 		return "InvalidEncryptionAlgorithmError", "The Encryption request you specified is not valid. Supported value: AES256."
-	case key == "":
-		return "InvalidArgument", requirement + "an appropriate secret key."
-	case sum == "":
-		return "InvalidArgument", requirement + "the client calculated MD5 of the secret key."
 	}
 	data, err := base64.StdEncoding.DecodeString(key)
 	if err != nil || len(data) != 32 {
@@ -122,6 +122,15 @@ func validateCustomerKey(h http.Header, prefix string) (string, string) {
 
 func denyCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, prefix string) bool {
 	algo := h.Get(prefix + "-algorithm")
+	// Copy-source requests may omit the digest. Derive it from the provided
+	// key before comparing with the stored value.
+	if strings.HasPrefix(prefix, "x-amz-copy-source-") && h.Get(prefix+"-key-md5") == "" && h.Get(prefix+"-key") != "" {
+		if raw, err := base64.StdEncoding.DecodeString(h.Get(prefix + "-key")); err == nil {
+			digest := md5.Sum(raw)
+			h = h.Clone()
+			h.Set(prefix+"-key-md5", base64.StdEncoding.EncodeToString(digest[:]))
+		}
+	}
 	if code, msg := validateCustomerKey(h, prefix); code != "" {
 		var value *string
 		if code == "InvalidEncryptionAlgorithmError" {

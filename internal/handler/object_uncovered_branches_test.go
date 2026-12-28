@@ -297,7 +297,7 @@ func TestHandleCopyObjectAdditionalBranchesUncovered(t *testing.T) {
 			"http://example.test/copy-dst/out2",
 			"",
 			map[string]string{
-				"x-amz-copy-source":                     "/copy-src/k?versionId=nope",
+				"x-amz-copy-source":                     "/copy-src/k?versionId=" + backend.GenerateVersionId(),
 				"x-amz-copy-source-if-unmodified-since": time.Now().UTC().Format(http.TimeFormat),
 			},
 		)

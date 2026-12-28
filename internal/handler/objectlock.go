@@ -167,6 +167,9 @@ func (h *Handler) handleGetObjectRetention(
 		return
 	}
 
+	if until, parseErr := backend.ParseRetainUntilDate(retention.RetainUntilDate); parseErr == nil {
+		retention.RetainUntilDate = until.UTC().Format("2006-01-02T15:04:05.000Z")
+	}
 	retention.Xmlns = backend.S3Xmlns
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
