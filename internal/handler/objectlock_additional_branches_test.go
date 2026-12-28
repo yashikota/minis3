@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 func TestObjectLockReadErrorAndMissingBranches(t *testing.T) {
@@ -71,7 +73,7 @@ func TestObjectLockReadErrorAndMissingBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/lock-extra/obj?retention&versionId=missing",
+				"http://example.test/lock-extra/obj?retention&versionId="+backend.GenerateVersionId(),
 				retentionPayload,
 				nil,
 			),
@@ -123,7 +125,7 @@ func TestObjectLockReadErrorAndMissingBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/lock-extra/obj?legal-hold&versionId=missing",
+				"http://example.test/lock-extra/obj?legal-hold&versionId="+backend.GenerateVersionId(),
 				legalHoldPayload,
 				nil,
 			),

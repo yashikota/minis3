@@ -93,3 +93,49 @@ func TestLambdaLoggingLifecycle(t *testing.T) {
 		requireStatus(t, w, tc.status)
 	}
 }
+
+func TestResourceTagsMergeAndDelete(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	if err := b.CreateGeneralBucket(
+		"tagged",
+		backend.CreateBucketOptions{Owner: "test", Tags: map[string]string{"one": "1"}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, body string, status int) string {
+		t.Helper()
+		r := newRequest(
+			method,
+			"/?tagKeys=one",
+			body,
+			map[string]string{"x-amz-account-id": backend.DefaultAccountID},
+		)
+		w := httptest.NewRecorder()
+		h.handleResourceTags(w, withCallerAccessKey(r, "test"), "tagged")
+		requireStatus(t, w, status)
+		return w.Body.String()
+	}
+	call(
+		"POST",
+		"<TagResourceRequest><Tags><Tag><Key>two</Key><Value>2</Value></Tag></Tags></TagResourceRequest>",
+		204,
+	)
+	if v := call(
+		"GET",
+		"",
+		200,
+	); !strings.Contains(v, "<Key>one</Key>") ||
+		!strings.Contains(v, "<Key>two</Key>") {
+		t.Fatal(v)
+	}
+	call("DELETE", "", 204)
+	if v := call(
+		"GET",
+		"",
+		200,
+	); strings.Contains(v, "<Key>one</Key>") ||
+		!strings.Contains(v, "<Key>two</Key>") {
+		t.Fatal(v)
+	}
+}

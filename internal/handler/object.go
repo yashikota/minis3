@@ -1014,6 +1014,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 
 	// Handle Object Lock Retention operations
+	if !h.options.Ceph && (query.Has("retention") || query.Has("legal-hold")) &&
+		!validRequestedVersion(w, r, query.Get("versionId")) {
+		return
+	}
 	if r.URL.Query().Has("retention") {
 		switch r.Method {
 		case http.MethodGet:

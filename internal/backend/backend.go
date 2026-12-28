@@ -355,7 +355,7 @@ func (b *Backend) CreateIAMUserInAccount(account, userName, path string) (*IAMUs
 		return nil, ErrIAMUserAlreadyExists
 	}
 
-	userID := "AID" + strings.ToUpper(generateRandomID(10))
+	userID := "AIDA" + rand.Text()[:17]
 	arn := fmt.Sprintf("arn:aws:iam::%s:user%s%s", account, path, userName)
 
 	user := &IAMUser{
