@@ -273,7 +273,7 @@ func TestGetObjectAttributesHandler(t *testing.T) {
 			newRequest(http.MethodGet, "http://example.test/attrs/obj?attributes", "", nil),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidArgument")
+		requireS3ErrorCode(t, w, "InvalidRequest")
 	})
 
 	t.Run("bucket not found", func(t *testing.T) {

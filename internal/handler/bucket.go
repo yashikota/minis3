@@ -649,7 +649,15 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		namespace := r.Header.Get("x-amz-bucket-namespace")
 		if namespace != "" && namespace != "global" && namespace != "account-regional" {
-			backend.WriteError(w, 400, "InvalidNamespaceHeader", fmt.Sprintf("The x-amz-bucket-namespace header value %s is not valid. Only account-regional or global is supported.", namespace))
+			backend.WriteError(
+				w,
+				400,
+				"InvalidNamespaceHeader",
+				fmt.Sprintf(
+					"The x-amz-bucket-namespace header value %s is not valid. Only account-regional or global is supported.",
+					namespace,
+				),
+			)
 			return
 		}
 		if strings.HasSuffix(bucketName, "--x-s3") && r.ContentLength == 0 {
@@ -687,7 +695,9 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 					)
 					return
 				}
-				if len(config.Unknown) > 0 || len(config.LocationConstraint) > 1 || len(config.Tags) > 1 || len(config.Tags) == 1 && len(config.Tags[0].Unknown) > 0 {
+				if len(config.Unknown) > 0 || len(config.LocationConstraint) > 1 ||
+					len(config.Tags) > 1 ||
+					len(config.Tags) == 1 && len(config.Tags[0].Unknown) > 0 {
 					backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 					return
 				}
@@ -701,8 +711,16 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 				if len(config.LocationConstraint) == 1 {
 					locationConstraint = strings.TrimSpace(config.LocationConstraint[0])
 				}
-				if config.Location != nil || config.Bucket != nil || strings.HasSuffix(bucketName, "--x-s3") {
-					h.createDirectoryBucket(w, r, bucketName, config.directoryConfiguration, locationConstraint, tags)
+				if config.Location != nil || config.Bucket != nil ||
+					strings.HasSuffix(bucketName, "--x-s3") {
+					h.createDirectoryBucket(
+						w,
+						r,
+						bucketName,
+						config.directoryConfiguration,
+						locationConstraint,
+						tags,
+					)
 					return
 				}
 				if requestedOwnership == "" {
@@ -719,7 +737,12 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 				backend.ObjectOwnershipBucketOwnerPreferred,
 				backend.ObjectOwnershipObjectWriter:
 			default:
-				backend.WriteInvalidArgument(w, "x-amz-object-ownership", nil, "Invalid x-amz-object-ownership header: "+requestedOwnership)
+				backend.WriteInvalidArgument(
+					w,
+					"x-amz-object-ownership",
+					nil,
+					"Invalid x-amz-object-ownership header: "+requestedOwnership,
+				)
 				return
 			}
 		}
@@ -729,7 +752,12 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			// Only the legacy us-east-1 endpoint permits a repeated create.
 			if existing.OwnerAccessKey == requestAccessKey {
 				if bucketRegion(existing.Location) != "us-east-1" {
-					backend.WriteError(w, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.")
+					backend.WriteError(
+						w,
+						http.StatusConflict,
+						"BucketAlreadyOwnedByYou",
+						"Your previous request to create the named bucket succeeded and you already own it.",
+					)
 					return
 				}
 				// Re-create with ACL intent should fail to avoid ACL overwrite semantics.
@@ -791,17 +819,33 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 				requestedOwnership = backend.ObjectOwnershipObjectWriter
 			}
 		}
-		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced && !backend.OwnerOnlyBucketACL(requestedACL, owner.ID) {
-			backend.WriteError(w, 400, "InvalidBucketAclWithObjectOwnership", "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting")
+		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced &&
+			!backend.OwnerOnlyBucketACL(requestedACL, owner.ID) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidBucketAclWithObjectOwnership",
+				"Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting",
+			)
 			return
 		}
 		if !h.options.LegacyBucketDefaults && isPublicACL(requestedACL) {
-			backend.WriteError(w, 400, "InvalidBucketAclWithBlockPublicAccessError", "Bucket cannot have public ACLs set with BlockPublicAccess enabled")
+			backend.WriteError(
+				w,
+				400,
+				"InvalidBucketAclWithBlockPublicAccessError",
+				"Bucket cannot have public ACLs set with BlockPublicAccess enabled",
+			)
 			return
 		}
 		err := h.hooks.createBucket(h, bucketName, backend.CreateBucketOptions{
-			LegacyPublicAccess: h.options.LegacyBucketDefaults, Owner: requestAccessKey, Location: locationConstraint, Tags: tags, ACL: requestedACL, Ownership: requestedOwnership,
-			ObjectLock: r.Header.Get("x-amz-bucket-object-lock-enabled") == "true",
+			LegacyPublicAccess: h.options.LegacyBucketDefaults,
+			Owner:              requestAccessKey,
+			Location:           locationConstraint,
+			Tags:               tags,
+			ACL:                requestedACL,
+			Ownership:          requestedOwnership,
+			ObjectLock:         r.Header.Get("x-amz-bucket-object-lock-enabled") == "true",
 		})
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketAlreadyOwnedByYou) {
@@ -870,10 +914,21 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotEmpty) {
 				msg := "The bucket you tried to delete is not empty"
-				if status, _, err := h.backend.GetBucketVersioning(bucketName); err == nil && status != backend.VersioningUnset {
+				if status, _, err := h.backend.GetBucketVersioning(
+					bucketName,
+				); err == nil &&
+					status != backend.VersioningUnset {
 					msg += ". You must delete all versions in the bucket."
 				}
-				backend.WriteDetailedError(w, 409, backend.ErrorResponse{Code: "BucketNotEmpty", BucketName: bucketName, Message: msg})
+				backend.WriteDetailedError(
+					w,
+					409,
+					backend.ErrorResponse{
+						Code:       "BucketNotEmpty",
+						BucketName: bucketName,
+						Message:    msg,
+					},
+				)
 			} else if errors.Is(err, backend.ErrBucketNotFound) {
 				backend.WriteError(
 					w,
@@ -1661,7 +1716,12 @@ func (h *Handler) handlePutBucketVersioning(
 
 	err = h.hooks.setBucketVersioning(h, bucketName, status, mfaDelete)
 	if errors.Is(err, backend.ErrReplicationConfigured) {
-		backend.WriteError(w, http.StatusConflict, "InvalidBucketState", replicationConfiguredMessage)
+		backend.WriteError(
+			w,
+			http.StatusConflict,
+			"InvalidBucketState",
+			replicationConfiguredMessage,
+		)
 		return
 	}
 	if err != nil {
@@ -1963,7 +2023,14 @@ func (h *Handler) handlePutBucketPolicy(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	if config != nil && config.BlockPublicPolicy && backend.IsPolicyPublic(string(body)) {
-		h.denyAccess(w, r, "s3:PutBucketPolicy", bucketName, "", "because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.")
+		h.denyAccess(
+			w,
+			r,
+			"s3:PutBucketPolicy",
+			bucketName,
+			"",
+			"because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.",
+		)
 		return
 	}
 
@@ -2377,7 +2444,8 @@ func (h *Handler) handlePutBucketLogging(
 		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 		return
 	}
-	if status.LoggingEnabled != nil && !h.validateLoggingDestination(w, sourceBucket, status.LoggingEnabled) {
+	if status.LoggingEnabled != nil &&
+		!h.validateLoggingDestination(w, sourceBucket, status.LoggingEnabled) {
 		return
 	}
 	if err := h.hooks.putBucketLogging(h, bucketName, &status); err != nil {
@@ -2564,7 +2632,8 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 		},
 	}
 	effect := backend.EvaluateBucketPolicyAccess(targetBucket.Policy, ctx)
-	if effect == backend.PolicyEffectDeny || effect != backend.PolicyEffectAllow && !permitsLogDelivery(targetBucket) {
+	if effect == backend.PolicyEffectDeny ||
+		effect != backend.PolicyEffectAllow && !permitsLogDelivery(targetBucket) {
 		return false, "AccessDenied"
 	}
 	return true, ""
@@ -2731,10 +2800,17 @@ func (h *Handler) handleGetBucketEncryption(
 	config, err := h.hooks.getBucketEncryption(h, bucketName)
 	if errors.Is(err, backend.ErrServerSideEncryptionConfigurationNotFound) {
 		if h.options.Ceph {
-			backend.WriteError(w, 404, "ServerSideEncryptionConfigurationNotFoundError", "The server side encryption configuration was not found")
+			backend.WriteError(
+				w,
+				404,
+				"ServerSideEncryptionConfigurationNotFoundError",
+				"The server side encryption configuration was not found",
+			)
 			return
 		}
-		config = &backend.ServerSideEncryptionConfiguration{Rules: []backend.ServerSideEncryptionRule{defaultEncryptionRule()}}
+		config = &backend.ServerSideEncryptionConfiguration{
+			Rules: []backend.ServerSideEncryptionRule{defaultEncryptionRule()},
+		}
 	} else if errors.Is(err, backend.ErrBucketNotFound) {
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 		return

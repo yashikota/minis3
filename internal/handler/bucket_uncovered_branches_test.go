@@ -352,7 +352,15 @@ func TestBucketCreateHeadAndPostUncoveredBranches(t *testing.T) {
 		requireStatus(t, wACLParse, http.StatusBadRequest)
 		requireS3ErrorCode(t, wACLParse, "InvalidArgument")
 
-		wCannedACL := doRequest(h, newRequest(http.MethodPut, "http://example.test/create-canned-acl", "", map[string]string{"x-amz-acl": "public-read"}))
+		wCannedACL := doRequest(
+			h,
+			newRequest(
+				http.MethodPut,
+				"http://example.test/create-canned-acl",
+				"",
+				map[string]string{"x-amz-acl": "public-read"},
+			),
+		)
 		requireStatus(t, wCannedACL, 400)
 		requireS3ErrorCode(t, wCannedACL, "InvalidBucketAclWithObjectOwnership")
 		for _, name := range []string{"create-acl-parse", "create-canned-acl"} {

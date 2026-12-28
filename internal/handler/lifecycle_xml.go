@@ -40,7 +40,9 @@ func (e *lifecycleElement) add(name string) bool {
 	}
 	e.count++
 	e.children[name]++
-	return e.children[name] == 1 || e.name == "LifecycleConfiguration" || e.name == "Rule" && (name == "Transition" || name == "NoncurrentVersionTransition") || e.name == "And" && name == "Tag"
+	return e.children[name] == 1 || e.name == "LifecycleConfiguration" ||
+		e.name == "Rule" && (name == "Transition" || name == "NoncurrentVersionTransition") ||
+		e.name == "And" && name == "Tag"
 }
 
 func (e lifecycleElement) valid(rule *backend.LifecycleRule, parent lifecycleElement) bool {
@@ -120,7 +122,8 @@ func validateLifecycleXML(body []byte, cfg *backend.LifecycleConfiguration) *con
 			}
 			stack = append(stack, lifecycleElement{name: t.Name.Local})
 		case xml.CharData:
-			if (len(stack) == 0 || lifecycleChildren[stack[len(stack)-1].name] != "") && len(bytes.TrimSpace(t)) > 0 {
+			if (len(stack) == 0 || lifecycleChildren[stack[len(stack)-1].name] != "") &&
+				len(bytes.TrimSpace(t)) > 0 {
 				return malformedConfig
 			}
 		case xml.EndElement:

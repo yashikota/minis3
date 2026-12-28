@@ -101,7 +101,11 @@ func TestReadAllErrorHookBranches(t *testing.T) {
 	})
 
 	t.Run("multipart body read errors", func(t *testing.T) {
-		upload, err := b.CreateMultipartUpload("hook-bucket", "mp", backend.CreateMultipartUploadOptions{})
+		upload, err := b.CreateMultipartUpload(
+			"hook-bucket",
+			"mp",
+			backend.CreateMultipartUploadOptions{},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}

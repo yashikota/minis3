@@ -30,7 +30,8 @@ type roleResult struct {
 
 func (h *Handler) handleRoleAction(w http.ResponseWriter, r *http.Request, action string) {
 	caller := h.backend.PrincipalForAccessKey(extractAccessKey(r))
-	if r.Header.Get("Authorization") == "" || caller.Anonymous || caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
+	if r.Header.Get("Authorization") == "" || caller.Anonymous ||
+		caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
 		writeIAMError(w, 403, "AccessDenied", "Access denied")
 		return
 	}
@@ -44,7 +45,8 @@ func (h *Handler) handleRoleAction(w http.ResponseWriter, r *http.Request, actio
 	}
 	account := caller.AccountID
 	name, policy := iamFormValue(r, "RoleName"), iamFormValue(r, "PolicyName")
-	if !iamRoleName.MatchString(name) || strings.HasSuffix(action, "RolePolicy") && !backend.IsValidIAMPolicyName(policy) {
+	if !iamRoleName.MatchString(name) ||
+		strings.HasSuffix(action, "RolePolicy") && !backend.IsValidIAMPolicyName(policy) {
 		writeIAMError(w, 400, "ValidationError", "Invalid role or policy name")
 		return
 	}
@@ -60,12 +62,20 @@ func (h *Handler) handleRoleAction(w http.ResponseWriter, r *http.Request, actio
 		if raw := iamFormValue(r, "MaxSessionDuration"); raw != "" {
 			seconds, _ = strconv.Atoi(raw)
 		}
-		if !strings.HasPrefix(path, "/") || !strings.HasSuffix(path, "/") || len(path) > 512 || seconds < 3600 || seconds > 43200 {
+		if !strings.HasPrefix(path, "/") || !strings.HasSuffix(path, "/") || len(path) > 512 ||
+			seconds < 3600 ||
+			seconds > 43200 {
 			writeIAMError(w, 400, "ValidationError", "Invalid role path or session duration")
 			return
 		}
 		var role backend.IAMRole
-		role, err = h.backend.CreateRole(account, name, path, iamFormValue(r, "AssumeRolePolicyDocument"), seconds)
+		role, err = h.backend.CreateRole(
+			account,
+			name,
+			path,
+			iamFormValue(r, "AssumeRolePolicyDocument"),
+			seconds,
+		)
 		result.Role = &role
 	case "DeleteRole":
 		err = h.backend.DeleteRole(account, name)
@@ -91,7 +101,9 @@ func (h *Handler) handleRoleAction(w http.ResponseWriter, r *http.Request, actio
 			if !found {
 				err = backend.ErrIAMPolicyNotFound
 			}
-			result.RoleName, result.PolicyName, result.PolicyDocument = name, policy, url.PathEscape(doc)
+			result.RoleName, result.PolicyName, result.PolicyDocument = name, policy, url.PathEscape(
+				doc,
+			)
 		case "ListRolePolicies":
 			result.Names = &struct {
 				Member []string `xml:"member"`
@@ -122,7 +134,11 @@ func (h *Handler) handleRoleAction(w http.ResponseWriter, r *http.Request, actio
 	}{xml.Name{Local: action + "Response"}, iamXmlns, result, iamResponseMetadata{RequestID: generateRequestId()}})
 }
 
-func (h *Handler) assumeRole(w http.ResponseWriter, r *http.Request, caller *backend.PolicyPrincipal) {
+func (h *Handler) assumeRole(
+	w http.ResponseWriter,
+	r *http.Request,
+	caller *backend.PolicyPrincipal,
+) {
 	name := iamFormValue(r, "RoleSessionName")
 	seconds := 3600
 	if raw := iamFormValue(r, "DurationSeconds"); raw != "" {
@@ -149,7 +165,12 @@ func (h *Handler) assumeRole(w http.ResponseWriter, r *http.Request, caller *bac
 		ARN              string      `xml:"AssumeRoleResult>AssumedRoleUser>Arn"`
 		ResponseMetadata iamResponseMetadata
 	}
-	resp.Credentials = credentials{s.AccessKeyId, s.SecretAccessKey, s.SessionToken, s.Expiration.Format(time.RFC3339)}
+	resp.Credentials = credentials{
+		s.AccessKeyId,
+		s.SecretAccessKey,
+		s.SessionToken,
+		s.Expiration.Format(time.RFC3339),
+	}
 	resp.ID, resp.ARN = s.RoleID+":"+name, s.AssumedARN()
 	resp.ResponseMetadata.RequestID = generateRequestId()
 	h.writeIAMResponse(w, resp)

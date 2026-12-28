@@ -132,14 +132,25 @@ func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) err
 		opts.ACL = NewDefaultACLForOwner(owner)
 	}
 	bucket := &Bucket{
-		Name: name, Location: opts.Location, OwnerAccessKey: opts.Owner, ObjectOwnership: opts.Ownership,
-		ACL: normalizeACL(opts.ACL), Tags: snapshot(opts.Tags), ObjectLockEnabled: opts.ObjectLock,
-		PublicAccessBlock: &PublicAccessBlockConfiguration{BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true},
+		Name:              name,
+		Location:          opts.Location,
+		OwnerAccessKey:    opts.Owner,
+		ObjectOwnership:   opts.Ownership,
+		ACL:               normalizeACL(opts.ACL),
+		Tags:              snapshot(opts.Tags),
+		ObjectLockEnabled: opts.ObjectLock,
+		PublicAccessBlock: &PublicAccessBlockConfiguration{
+			BlockPublicAcls:       true,
+			BlockPublicPolicy:     true,
+			IgnorePublicAcls:      true,
+			RestrictPublicBuckets: true,
+		},
 	}
 	if opts.LegacyPublicAccess {
 		bucket.PublicAccessBlock = nil
 	}
-	if opts.Ownership == ObjectOwnershipBucketOwnerEnforced && !bucketACLCompatibleWithOwnerEnforced(bucket) {
+	if opts.Ownership == ObjectOwnershipBucketOwnerEnforced &&
+		!bucketACLCompatibleWithOwnerEnforced(bucket) {
 		return ErrInvalidBucketAclWithObjectOwnership
 	}
 	return b.insertBucket(bucket)
@@ -147,16 +158,37 @@ func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) err
 
 // CreateDirectoryBucket publishes the zonal identity, ownership and encryption
 // defaults together, before a client can create a session against this bucket.
-func (b *Backend) CreateDirectoryBucket(name, zone, region, owner string, tags map[string]string) error {
+func (b *Backend) CreateDirectoryBucket(
+	name, zone, region, owner string,
+	tags map[string]string,
+) error {
 	base, ok := strings.CutSuffix(name, "--"+zone+"--x-s3")
-	if !ok || len(name) > 63 || zone == "" || region == "" || strings.Contains(base, ".") || !bucketNameRegex.MatchString(base) || strings.HasPrefix(base, "xn--") {
+	if !ok || len(name) > 63 || zone == "" || region == "" || strings.Contains(base, ".") ||
+		!bucketNameRegex.MatchString(base) ||
+		strings.HasPrefix(base, "xn--") {
 		return ErrInvalidBucketName
 	}
 	return b.insertBucket(&Bucket{
-		Name: name, DirectoryZone: zone, Location: region, OwnerAccessKey: owner, Tags: snapshot(tags),
-		ACL: NewDefaultACLForOwner(OwnerForAccessKey(owner)), ObjectOwnership: ObjectOwnershipBucketOwnerEnforced,
-		DefaultStorageClass:     "EXPRESS_ONEZONE",
-		EncryptionConfiguration: &ServerSideEncryptionConfiguration{Xmlns: S3Xmlns, Rules: []ServerSideEncryptionRule{{ApplyServerSideEncryptionByDefault: &ServerSideEncryptionByDefault{SSEAlgorithm: SSEAlgorithmAES256}}}},
+		Name:           name,
+		DirectoryZone:  zone,
+		Location:       region,
+		OwnerAccessKey: owner,
+		Tags:           snapshot(tags),
+		ACL: NewDefaultACLForOwner(
+			OwnerForAccessKey(owner),
+		),
+		ObjectOwnership:     ObjectOwnershipBucketOwnerEnforced,
+		DefaultStorageClass: "EXPRESS_ONEZONE",
+		EncryptionConfiguration: &ServerSideEncryptionConfiguration{
+			Xmlns: S3Xmlns,
+			Rules: []ServerSideEncryptionRule{
+				{
+					ApplyServerSideEncryptionByDefault: &ServerSideEncryptionByDefault{
+						SSEAlgorithm: SSEAlgorithmAES256,
+					},
+				},
+			},
+		},
 	})
 }
 
@@ -700,7 +732,11 @@ func CannedACLToPolicyForOwner(cannedACL string, owner, bucketOwner *Owner) *Acc
 		grants = append(grants, newGroupGrant(AuthenticatedUsersURI, PermissionRead))
 	case ACLLogDeliveryWrite:
 		const uri = "http://acs.amazonaws.com/groups/s3/LogDelivery"
-		grants = append(grants, newGroupGrant(uri, PermissionWrite), newGroupGrant(uri, PermissionReadACP))
+		grants = append(
+			grants,
+			newGroupGrant(uri, PermissionWrite),
+			newGroupGrant(uri, PermissionReadACP),
+		)
 	case ACLBucketOwnerRead:
 		if bucketOwner.ID != owner.ID {
 			grants = append(grants, newCanonicalGrant(bucketOwner, PermissionRead))
@@ -843,7 +879,13 @@ func (b *Backend) PutObjectACL(bucketName, key, versionId string, acl *AccessCon
 	}
 
 	obj.ACL = normalizeACL(acl)
-	b.syncReplicaMetadataLocked(bucketName, obj, "GetObjectVersionAcl", "ReplicateObject", func(replica *Object) { replica.ACL = snapshot(obj.ACL) })
+	b.syncReplicaMetadataLocked(
+		bucketName,
+		obj,
+		"GetObjectVersionAcl",
+		"ReplicateObject",
+		func(replica *Object) { replica.ACL = snapshot(obj.ACL) },
+	)
 	return nil
 }
 
@@ -923,7 +965,8 @@ func OwnerOnlyBucketACL(acl *AccessControlPolicy, id string) bool {
 		if g.Grantee == nil {
 			continue
 		}
-		if g.Grantee.URI != "" || g.Grantee.ID != id || g.Permission != "" && g.Permission != PermissionFullControl {
+		if g.Grantee.URI != "" || g.Grantee.ID != id ||
+			g.Permission != "" && g.Permission != PermissionFullControl {
 			return false
 		}
 	}
@@ -1038,7 +1081,8 @@ func bucketLoggingConfigEqual(a, b *BucketLoggingStatus) bool {
 	if aRoll != bRoll || ae.RecordsBatchSize != be.RecordsBatchSize {
 		return false
 	}
-	if !reflect.DeepEqual(ae.TargetGrants, be.TargetGrants) || !bucketLoggingFilterEqual(ae.Filter, be.Filter) {
+	if !reflect.DeepEqual(ae.TargetGrants, be.TargetGrants) ||
+		!bucketLoggingFilterEqual(ae.Filter, be.Filter) {
 		return false
 	}
 	return bucketLogKeyFormatEqual(ae.TargetObjectKeyFormat, be.TargetObjectKeyFormat)

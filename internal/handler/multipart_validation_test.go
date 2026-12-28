@@ -17,14 +17,23 @@ func TestMultipartCompletionValidatesBeforeCommit(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustPublicWriteBucket(t, b, "mp-integrity", "minis3-access-key")
-	id := createMultipartUpload(t, h, "mp-integrity", "key", map[string]string{"x-amz-checksum-algorithm": "CRC32"})
+	id := createMultipartUpload(
+		t,
+		h,
+		"mp-integrity",
+		"key",
+		map[string]string{"x-amz-checksum-algorithm": "CRC32"},
+	)
 	target := "http://example.test/mp-integrity/key?uploadId=" + id
 	part := doRequest(h, newRequest(http.MethodPut, target+"&partNumber=1", "hello", nil))
 	requireStatus(t, part, 200)
 	if got := part.Header().Get("x-amz-checksum-crc32"); got != "NhCmhg==" {
 		t.Fatalf("part checksum %q", got)
 	}
-	body := fmt.Sprintf(`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag><ChecksumCRC32>NhCmhg==</ChecksumCRC32></Part></CompleteMultipartUpload>`, part.Header().Get("ETag"))
+	body := fmt.Sprintf(
+		`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag><ChecksumCRC32>NhCmhg==</ChecksumCRC32></Part></CompleteMultipartUpload>`,
+		part.Header().Get("ETag"),
+	)
 	for _, tc := range []struct{ body, header, value, code string }{
 		{"", "", "", "InvalidRequest"},
 		{strings.Replace(body, "PartNumber", "Missing", 2), "", "", "MalformedXML"},
@@ -48,7 +57,10 @@ func TestMultipartCompletionValidatesBeforeCommit(t *testing.T) {
 			t.Fatalf("failed request changed upload: %+v", u)
 		}
 	}
-	w := doRequest(h, newRequest(http.MethodPost, target, body, map[string]string{"x-amz-mp-object-size": "5"}))
+	w := doRequest(
+		h,
+		newRequest(http.MethodPost, target, body, map[string]string{"x-amz-mp-object-size": "5"}),
+	)
 	requireStatus(t, w, 200)
 	obj, err := b.GetObject("mp-integrity", "key")
 	if err != nil || obj.ChecksumType != "COMPOSITE" || obj.ChecksumCRC32 != "FKTmaw==-1" {
@@ -72,7 +84,15 @@ func TestConcurrentMultipartConditionalCompletion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := newRequest(http.MethodPost, "http://example.test/mp-race/key?uploadId="+u.UploadId, fmt.Sprintf(`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>`, part.ETag), map[string]string{"If-None-Match": "*"})
+		req := newRequest(
+			http.MethodPost,
+			"http://example.test/mp-race/key?uploadId="+u.UploadId,
+			fmt.Sprintf(
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>`,
+				part.ETag,
+			),
+			map[string]string{"If-None-Match": "*"},
+		)
 		group.Go(func() { <-gate; results <- doRequest(h, req).Code })
 	}
 	close(gate)
@@ -101,17 +121,37 @@ func TestMultipartArgumentErrors(t *testing.T) {
 		{http.MethodGet, "http://example.test/mp-errors?uploads&encoding-type=xml", "encoding-type", "xml"},
 		{http.MethodGet, "http://example.test/mp-errors?uploads&key-marker=a&upload-id-marker=fake", "upload-id-marker", "fake"},
 	} {
-		w := doRequest(h, newRequest(tc.method, tc.path, "", map[string]string{"Authorization": authHeader("minis3-access-key")}))
+		w := doRequest(
+			h,
+			newRequest(
+				tc.method,
+				tc.path,
+				"",
+				map[string]string{"Authorization": authHeader("minis3-access-key")},
+			),
+		)
 		requireStatus(t, w, 400)
 		requireS3ErrorCode(t, w, "InvalidArgument")
-		if !strings.Contains(w.Body.String(), "<ArgumentName>"+tc.argument+"</ArgumentName>") || !strings.Contains(w.Body.String(), "<ArgumentValue>"+tc.value+"</ArgumentValue>") {
+		if !strings.Contains(w.Body.String(), "<ArgumentName>"+tc.argument+"</ArgumentName>") ||
+			!strings.Contains(w.Body.String(), "<ArgumentValue>"+tc.value+"</ArgumentValue>") {
 			t.Fatalf("argument detail missing: %s", w.Body.String())
 		}
 	}
-	w := doRequest(h, newRequest(http.MethodPut, target+"&partNumber=1", "abc", map[string]string{"Content-MD5": "AAAAAAAAAAAAAAAAAAAAAA=="}))
+	w := doRequest(
+		h,
+		newRequest(
+			http.MethodPut,
+			target+"&partNumber=1",
+			"abc",
+			map[string]string{"Content-MD5": "AAAAAAAAAAAAAAAAAAAAAA=="},
+		),
+	)
 	requireStatus(t, w, 400)
 	requireS3ErrorCode(t, w, "BadDigest")
-	if !strings.Contains(w.Body.String(), "<CalculatedDigest>kAFQmDzST7DWlj99KOF/cg==</CalculatedDigest>") {
+	if !strings.Contains(
+		w.Body.String(),
+		"<CalculatedDigest>kAFQmDzST7DWlj99KOF/cg==</CalculatedDigest>",
+	) {
 		t.Fatalf("missing digest: %s", w.Body.String())
 	}
 }
@@ -122,16 +162,36 @@ func TestMultipartAdditionalCompositeDigests(t *testing.T) {
 	mustPublicWriteBucket(t, b, "mp-digests", "minis3-access-key")
 	for _, algorithm := range []string{"CRC32C", "MD5", "SHA512", "XXHASH3", "XXHASH64", "XXHASH128"} {
 		t.Run(algorithm, func(t *testing.T) {
-			id := createMultipartUpload(t, h, "mp-digests", algorithm, map[string]string{"x-amz-checksum-algorithm": algorithm})
+			id := createMultipartUpload(
+				t,
+				h,
+				"mp-digests",
+				algorithm,
+				map[string]string{"x-amz-checksum-algorithm": algorithm},
+			)
 			target := "http://example.test/mp-digests/" + algorithm + "?uploadId=" + id
 			digest, _ := backend.ComputeChecksumBase64(algorithm, []byte("hello"))
 			header := "x-amz-checksum-" + algorithm
-			part := doRequest(h, newRequest(http.MethodPut, target+"&partNumber=1", "hello", map[string]string{header: digest}))
+			part := doRequest(
+				h,
+				newRequest(
+					http.MethodPut,
+					target+"&partNumber=1",
+					"hello",
+					map[string]string{header: digest},
+				),
+			)
 			requireStatus(t, part, 200)
 			if got := part.Header().Get(header); got != digest {
 				t.Fatalf("part checksum %q, want %q", got, digest)
 			}
-			body := fmt.Sprintf(`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag><Checksum%s>%s</Checksum%s></Part></CompleteMultipartUpload>`, part.Header().Get("ETag"), algorithm, digest, algorithm)
+			body := fmt.Sprintf(
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag><Checksum%s>%s</Checksum%s></Part></CompleteMultipartUpload>`,
+				part.Header().Get("ETag"),
+				algorithm,
+				digest,
+				algorithm,
+			)
 			done := doRequest(h, newRequest(http.MethodPost, target, body, nil))
 			requireStatus(t, done, 200)
 			raw, err := base64.StdEncoding.DecodeString(digest)
@@ -139,7 +199,10 @@ func TestMultipartAdditionalCompositeDigests(t *testing.T) {
 				t.Fatal(err)
 			}
 			composite, _ := backend.ComputeChecksumBase64(algorithm, raw)
-			if !strings.Contains(done.Body.String(), "<Checksum"+algorithm+">"+composite+"-1</Checksum"+algorithm+">") {
+			if !strings.Contains(
+				done.Body.String(),
+				"<Checksum"+algorithm+">"+composite+"-1</Checksum"+algorithm+">",
+			) {
 				t.Fatalf("composite checksum: %s", done.Body.String())
 			}
 		})
@@ -151,12 +214,37 @@ func TestMultipartSparsePartsAndInitiationHeaders(t *testing.T) {
 	h, b := newTestHandler(t)
 	mustPublicWriteBucket(t, b, "mp-sparse", "minis3-access-key")
 	target := "http://example.test/mp-sparse/key"
-	w := doRequest(h, newRequest("POST", target+"?uploads", "", map[string]string{"x-amz-meta-note": strings.Repeat("x", 2045)}))
+	w := doRequest(
+		h,
+		newRequest(
+			"POST",
+			target+"?uploads",
+			"",
+			map[string]string{"x-amz-meta-note": strings.Repeat("x", 2045)},
+		),
+	)
 	requireStatus(t, w, 400)
 	requireS3ErrorCode(t, w, "MetadataTooLarge")
-	id := createMultipartUpload(t, h, "mp-sparse", "key", map[string]string{"x-amz-meta-note": strings.Repeat("x", 2044), "x-amz-website-redirect-location": "/index.html"})
+	id := createMultipartUpload(
+		t,
+		h,
+		"mp-sparse",
+		"key",
+		map[string]string{
+			"x-amz-meta-note":                 strings.Repeat("x", 2044),
+			"x-amz-website-redirect-location": "/index.html",
+		},
+	)
 	target += "?uploadId=" + id
-	wrong := doRequest(h, newRequest("PUT", target+"&partNumber=99", "hello", map[string]string{"x-amz-content-sha256": strings.Repeat("0", 64)}))
+	wrong := doRequest(
+		h,
+		newRequest(
+			"PUT",
+			target+"&partNumber=99",
+			"hello",
+			map[string]string{"x-amz-content-sha256": strings.Repeat("0", 64)},
+		),
+	)
 	requireStatus(t, wrong, 400)
 	requireS3ErrorCode(t, wrong, "XAmzContentSHA256Mismatch")
 	part, err := b.UploadPart("mp-sparse", "key", id, 99, []byte("hello"))
@@ -171,7 +259,11 @@ func TestMultipartSparsePartsAndInitiationHeaders(t *testing.T) {
 		{"<PartNumber>99</PartNumber><ChecksumCRC32>NhCmhg==</ChecksumCRC32><ChecksumSHA1>qvTGHdzF6KLavt4PO0gs2a6pQ00=</ChecksumSHA1>", "InvalidArgument"},
 		{"<PartNumber>99</PartNumber>", ""},
 	} {
-		body := fmt.Sprintf(`<CompleteMultipartUpload><Part>%s<ETag>%s</ETag></Part></CompleteMultipartUpload>`, tc.fields, part.ETag)
+		body := fmt.Sprintf(
+			`<CompleteMultipartUpload><Part>%s<ETag>%s</ETag></Part></CompleteMultipartUpload>`,
+			tc.fields,
+			part.ETag,
+		)
 		done := doRequest(h, newRequest("POST", target, body, nil))
 		if tc.code != "" {
 			requireStatus(t, done, 400)
@@ -181,7 +273,8 @@ func TestMultipartSparsePartsAndInitiationHeaders(t *testing.T) {
 		requireStatus(t, done, 200)
 	}
 	obj, err := b.GetObject("mp-sparse", "key")
-	if err != nil || len(obj.Parts) != 1 || obj.Parts[0].PartNumber != 1 || obj.WebsiteRedirectLocation != "/index.html" {
+	if err != nil || len(obj.Parts) != 1 || obj.Parts[0].PartNumber != 1 ||
+		obj.WebsiteRedirectLocation != "/index.html" {
 		t.Fatalf("completed sparse upload: %+v, %v", obj, err)
 	}
 }
@@ -193,9 +286,28 @@ func TestMultipartLifecycleAndInitiator(t *testing.T) {
 	mustCreateBucket(t, b, bucket)
 	b.SetBucketOwner(bucket, "test")
 	cfg := &backend.LifecycleConfiguration{Rules: []backend.LifecycleRule{
-		{ID: "disabled", Status: "Disabled", AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{DaysAfterInitiation: 1}},
-		{ID: "all", Status: "Enabled", AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{DaysAfterInitiation: 7}},
-		{ID: "staging", Status: "Enabled", Filter: &backend.LifecycleFilter{Prefix: "temp/"}, AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{DaysAfterInitiation: 2}},
+		{
+			ID:     "disabled",
+			Status: "Disabled",
+			AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{
+				DaysAfterInitiation: 1,
+			},
+		},
+		{
+			ID:     "all",
+			Status: "Enabled",
+			AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{
+				DaysAfterInitiation: 7,
+			},
+		},
+		{
+			ID:     "staging",
+			Status: "Enabled",
+			Filter: &backend.LifecycleFilter{Prefix: "temp/"},
+			AbortIncompleteMultipartUpload: &backend.AbortIncompleteMultipartUpload{
+				DaysAfterInitiation: 2,
+			},
+		},
 	}}
 	if err := b.PutBucketLifecycleConfiguration(bucket, cfg); err != nil {
 		t.Fatal(err)
@@ -212,7 +324,8 @@ func TestMultipartLifecycleAndInitiator(t *testing.T) {
 	if !ok {
 		t.Fatal("missing upload")
 	}
-	if u.Initiator.ID != "arn:aws:iam::"+backend.DefaultAccountID+":user/test" || u.Owner.ID != backend.OwnerForAccessKey("test").ID {
+	if u.Initiator.ID != "arn:aws:iam::"+backend.DefaultAccountID+":user/test" ||
+		u.Owner.ID != backend.OwnerForAccessKey("test").ID {
 		t.Fatalf("initiator %+v owner %+v", u.Initiator, u.Owner)
 	}
 	init, err := time.Parse(time.RFC3339, u.Initiated)
@@ -232,16 +345,27 @@ func TestMultipartLifecycleAndInitiator(t *testing.T) {
 func TestMultipartUploadDirectoryPrefix(t *testing.T) {
 	t.Parallel()
 	_, b := newTestHandler(t)
-	if err := b.CreateDirectoryBucket(directoryName, "usw2-az1", "us-west-2", "test", nil); err != nil {
+	if err := b.CreateDirectoryBucket(
+		directoryName,
+		"usw2-az1",
+		"us-west-2",
+		"test",
+		nil,
+	); err != nil {
 		t.Fatal(err)
 	}
-	u, err := b.CreateMultipartUpload(directoryName, "temp/item", backend.CreateMultipartUploadOptions{})
+	u, err := b.CreateMultipartUpload(
+		directoryName,
+		"temp/item",
+		backend.CreateMultipartUploadOptions{},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ prefix, delimiter, want string }{{"", "/", "temp/"}, {"temp/", "/", ""}, {"", "", ""}} {
 		result, err := b.ListObjectsV2(directoryName, tc.prefix, tc.delimiter, "", "", 1000)
-		if err != nil || len(result.Objects) != 0 || strings.Join(result.CommonPrefixes, ",") != tc.want {
+		if err != nil || len(result.Objects) != 0 ||
+			strings.Join(result.CommonPrefixes, ",") != tc.want {
 			t.Fatalf("pending upload listing %+v: %+v %v", tc, result, err)
 		}
 	}
@@ -264,7 +388,11 @@ func TestUploadPartCopyUsesCheckedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := b.CreateMultipartUpload(bucket, "destination", backend.CreateMultipartUploadOptions{ChecksumAlgorithm: "SHA256"})
+	u, err := b.CreateMultipartUpload(
+		bucket,
+		"destination",
+		backend.CreateMultipartUploadOptions{ChecksumAlgorithm: "SHA256"},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,15 +401,63 @@ func TestUploadPartCopyUsesCheckedSource(t *testing.T) {
 		mustPutObject(t, b, bucket, "source", "replaced")
 		return copyPart(h, source, bucket, key, id, number, start, end)
 	}
-	headers := map[string]string{"Authorization": authHeader("minis3-access-key"), "x-amz-copy-source": "/mp-snapshot/source", "x-amz-copy-source-if-match": src.ETag, "x-amz-copy-source-range": "bytes=1-4"}
-	w := doRequest(h, newRequest("PUT", "http://example.test/mp-snapshot/destination?partNumber=1&uploadId="+u.UploadId, "", headers))
+	headers := map[string]string{
+		"Authorization":              authHeader("minis3-access-key"),
+		"x-amz-copy-source":          "/mp-snapshot/source",
+		"x-amz-copy-source-if-match": src.ETag,
+		"x-amz-copy-source-range":    "bytes=1-4",
+	}
+	w := doRequest(
+		h,
+		newRequest(
+			"PUT",
+			"http://example.test/mp-snapshot/destination?partNumber=1&uploadId="+u.UploadId,
+			"",
+			headers,
+		),
+	)
 	requireStatus(t, w, 200)
 	uploaded, _ := b.GetUpload(u.UploadId)
 	digest, _ := backend.ComputeChecksumBase64("SHA256", []byte("rigi"))
-	if part := uploaded.Parts[1]; part == nil || string(part.Data) != "rigi" || part.ChecksumSHA256 != digest {
+	if part := uploaded.Parts[1]; part == nil || string(part.Data) != "rigi" ||
+		part.ChecksumSHA256 != digest {
 		t.Fatalf("copied wrong source: %+v", part)
 	}
 	if b.UploadSettings(bucket, "source", u.UploadId) != nil {
 		t.Fatal("settings leaked across object keys")
+	}
+}
+
+func TestMultipartWholeChecksumHeaderType(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustPublicWriteBucket(t, b, "mp-crc", "minis3-access-key")
+	id := createMultipartUpload(
+		t,
+		h,
+		"mp-crc",
+		"item",
+		map[string]string{
+			"x-amz-checksum-algorithm": "CRC32C",
+			"x-amz-checksum-type":      "FULL_OBJECT",
+		},
+	)
+	part, err := b.UploadPart("mp-crc", "item", id, 1, []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(
+		"<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>",
+		part.ETag,
+	)
+	target := "http://example.test/mp-crc/item?uploadId=" + id
+	headers := map[string]string{"x-amz-checksum-crc32c": part.ChecksumCRC32C}
+	wrong := doRequest(h, newRequest("POST", target, body, headers))
+	requireS3ErrorCode(t, wrong, "BadDigest")
+	headers["x-amz-checksum-type"] = "FULL_OBJECT"
+	ok := doRequest(h, newRequest("POST", target, body, headers))
+	requireStatus(t, ok, 200)
+	if got := ok.Header().Get("x-amz-checksum-crc32c"); got != part.ChecksumCRC32C {
+		t.Fatalf("object checksum %q, want %q", got, part.ChecksumCRC32C)
 	}
 }

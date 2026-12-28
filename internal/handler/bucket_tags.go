@@ -14,11 +14,19 @@ type bucketTag struct {
 	Value *string
 }
 
-func bucketTags(w http.ResponseWriter, entries []bucketTag, creating bool) (map[string]string, bool) {
+func bucketTags(
+	w http.ResponseWriter,
+	entries []bucketTag,
+	creating bool,
+) (map[string]string, bool) {
 	return validateXMLTags(w, entries, creating, false)
 }
 
-func validateXMLTags(w http.ResponseWriter, entries []bucketTag, creating, object bool) (map[string]string, bool) {
+func validateXMLTags(
+	w http.ResponseWriter,
+	entries []bucketTag,
+	creating, object bool,
+) (map[string]string, bool) {
 	if object && len(entries) > 10 {
 		backend.WriteError(w, 400, "BadRequest", "Object tags cannot be greater than 10")
 		return nil, false

@@ -19,7 +19,20 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 		writeIAMError(w, 403, "AccessDenied", "Access denied")
 		return
 	}
+	if op, ok := strings.CutPrefix(
+		r.Header.Get("X-Amz-Target"),
+		"AmazonSQS.",
+	); ok &&
+		r.Method == http.MethodPost {
+		h.handleQueue(w, r, op)
+		return
+	}
 	if action != "" {
+		switch action {
+		case "CreateTopic", "SetTopicAttributes", "DeleteTopic":
+			h.handleTopic(w, r, action)
+			return
+		}
 		if action == "DescribeAvailabilityZones" {
 			describeAvailabilityZones(w, r)
 			return
@@ -41,7 +54,8 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 
 	_, service := signingScope(r)
-	if service == "s3express" || query.Get("x-id") == "ListDirectoryBuckets" || query.Has("max-directory-buckets") {
+	if service == "s3express" || query.Get("x-id") == "ListDirectoryBuckets" ||
+		query.Has("max-directory-buckets") {
 		h.listDirectoryBuckets(w, r)
 		return
 	}
@@ -55,22 +69,42 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	if raw := query.Get("max-buckets"); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 32)
 		if err != nil {
-			backend.WriteInvalidArgument(w, "max-buckets", &raw, "Provided max-buckets not an integer or within integer range")
+			backend.WriteInvalidArgument(
+				w,
+				"max-buckets",
+				&raw,
+				"Provided max-buckets not an integer or within integer range",
+			)
 			return
 		}
 		if n < 1 || n > 10000 {
-			backend.WriteInvalidArgument(w, "max-buckets", &raw, "Argument max-buckets must be an integer between 1 and 10000")
+			backend.WriteInvalidArgument(
+				w,
+				"max-buckets",
+				&raw,
+				"Argument max-buckets must be an integer between 1 and 10000",
+			)
 			return
 		}
 		opts.MaxBuckets = int(n)
 	}
 	region := query.Get("bucket-region")
 	if query.Has("bucket-region") && !validRegion(region) {
-		backend.WriteInvalidArgument(w, "bucket-region", nil, fmt.Sprintf("Argument value %s is not a valid AWS Region", region))
+		backend.WriteInvalidArgument(
+			w,
+			"bucket-region",
+			nil,
+			fmt.Sprintf("Argument value %s is not a valid AWS Region", region),
+		)
 		return
 	}
 	if signed, _ := signingScope(r); region != "" && signed != "" && signed != region {
-		backend.WriteInvalidArgument(w, "bucket-region", nil, "Requests with bucket-region specified must be made to the corresponding regional endpoint")
+		backend.WriteInvalidArgument(
+			w,
+			"bucket-region",
+			nil,
+			"Requests with bucket-region specified must be made to the corresponding regional endpoint",
+		)
 		return
 	}
 	marker, ok := pageMarker(w, "", opts.ContinuationToken)
@@ -146,8 +180,12 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp.Buckets = append(resp.Buckets, backend.BucketInfo{
-			Name:         view.name,
-			CreationDate: created.UTC().Truncate(time.Second).Format(s3Timestamp), BucketRegion: listedRegion, BucketArn: bucketARN(view.name),
+			Name: view.name,
+			CreationDate: created.UTC().
+				Truncate(time.Second).
+				Format(s3Timestamp),
+			BucketRegion: listedRegion,
+			BucketArn:    bucketARN(view.name),
 		})
 	}
 
@@ -180,7 +218,15 @@ func iamAction(r *http.Request) string {
 
 func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action string) {
 	switch action {
-	case "ListRoles", "CreateRole", "DeleteRole", "GetRole", "PutRolePolicy", "GetRolePolicy", "DeleteRolePolicy", "ListRolePolicies", "AssumeRole":
+	case "ListRoles",
+		"CreateRole",
+		"DeleteRole",
+		"GetRole",
+		"PutRolePolicy",
+		"GetRolePolicy",
+		"DeleteRolePolicy",
+		"ListRolePolicies",
+		"AssumeRole":
 		h.handleRoleAction(w, r, action)
 	case "GetCallerIdentity":
 		h.handleGetCallerIdentity(w, r)
@@ -732,8 +778,13 @@ type iamListRolesResult struct {
 
 func (h *Handler) handleIAMListRoles(w http.ResponseWriter, r *http.Request) {
 	resp := iamListRolesResponse{
-		Xmlns:            iamXmlns,
-		ListRolesResult:  iamListRolesResult{Roles: h.backend.ListRoles(h.backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID, iamFormValue(r, "PathPrefix"))},
+		Xmlns: iamXmlns,
+		ListRolesResult: iamListRolesResult{
+			Roles: h.backend.ListRoles(
+				h.backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID,
+				iamFormValue(r, "PathPrefix"),
+			),
+		},
 		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
 	}
 	h.writeIAMResponse(w, resp)

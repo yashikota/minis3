@@ -191,7 +191,8 @@ func isArchivedStorageClass(sc string) bool {
 
 // isObjectRestored returns true if the object has been restored and the restore has not expired.
 func isObjectRestored(obj *backend.Object) bool {
-	return obj.RestoreExpiryDate != nil && obj.RestoreExpiryDate.After(time.Now().UTC())
+	return !obj.RestoreOngoing && obj.RestoreExpiryDate != nil &&
+		obj.RestoreExpiryDate.After(time.Now().UTC())
 }
 
 // setRestoreHeader sets the x-amz-restore header for objects with restore information.
@@ -297,8 +298,12 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 		return "InvalidArgument", "Server Side Encryption with Customer provided key is incompatible with the encryption method specified"
 	}
 
+	if sseCA != "" && sseKmsKeyId != "" {
+		return "InvalidArgument", "Multiple server side encryption methods are specified, only one method is allowed"
+	}
 	// KMS key ID without aws:kms declaration
-	if (sseKmsKeyId != "" || r.Header.Get(encryptionHeader+"-context") != "") && sse != "aws:kms" && sse != "aws:kms:dsse" {
+	if (sseKmsKeyId != "" || r.Header.Get(encryptionHeader+"-context") != "") && sse != "aws:kms" &&
+		sse != "aws:kms:dsse" {
 		return "InvalidArgument", "Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"
 	}
 	// Validate SSE algorithm value
@@ -315,18 +320,7 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 // validateSSECAccess checks if the request provides correct SSE-C headers to access an SSE-C encrypted object.
 // Returns true after writing an error response.
 func validateSSECAccess(w http.ResponseWriter, r *http.Request, obj *backend.Object) bool {
-	const prefix = encryptionHeader + "-customer"
-	if r.Method == http.MethodHead && obj.SSECustomerAlgorithm == "" && r.Header.Get(prefix+"-algorithm") != "" {
-		w.WriteHeader(http.StatusNotFound)
-		return true
-	}
-	if obj.SSECustomerAlgorithm != "" && r.Header.Get(prefix+"-algorithm") != "" && r.Header.Get(prefix+"-key-md5") != obj.SSECustomerKeyMD5 {
-		if code, _ := validateCustomerKey(r.Header, prefix); code == "" {
-			backend.WriteError(w, 403, "AccessDenied", "Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key.")
-			return true
-		}
-	}
-	return denyCustomerKey(w, r.Header, obj, prefix)
+	return checkCustomerKey(w, r.Header, obj, encryptionHeader+"-customer", r.Method)
 }
 
 // setChecksumResponseHeaders sets checksum-related response headers based on object's checksum data.
@@ -517,11 +511,7 @@ func evaluateCopySourceConditionals(r *http.Request, srcObj *backend.Object) Con
 func copySourceCondition(r *http.Request, srcObj *backend.Object) string {
 	const prefix = "x-amz-copy-source-"
 	conditions := requestPreconditions(r.Header, prefix)
-	conditions[0] = strings.TrimPrefix(conditions[0], "W/")
-	// Future If-Modified-Since dates do not constrain S3 copy requests.
-	if when, err := http.ParseTime(conditions[3]); err == nil && when.After(time.Now()) {
-		conditions[3] = ""
-	}
+
 	if failed := failedPrecondition(srcObj, conditions); failed != "" {
 		return prefix + failed
 	}
@@ -546,7 +536,7 @@ func evaluatePreconditions(
 	lastModified := obj.LastModified.Truncate(time.Second)
 
 	if ifMatch != "" {
-		if !matchesETag(ifMatch, obj.ETag) {
+		if !matchesETag(strings.TrimPrefix(ifMatch, "W/"), obj.ETag) {
 			return true, http.StatusPreconditionFailed
 		}
 	} else if ifUnmodifiedSince != "" {
@@ -562,7 +552,7 @@ func evaluatePreconditions(
 		}
 	} else if ifModifiedSince != "" {
 		t, err := time.Parse(http.TimeFormat, ifModifiedSince)
-		if err == nil && !lastModified.After(t) {
+		if err == nil && !t.After(time.Now()) && !lastModified.After(t) {
 			return true, http.StatusNotModified
 		}
 	}
@@ -754,6 +744,10 @@ func parseRangeDigits(s string) (int64, bool) {
 // handleObject handles object-level operations.
 func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketName, key string) {
 	query := r.URL.Query()
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		w.Header().Set("Server", "AmazonS3")
+	}
+
 	if query.Has("acl") && query.Has("tagging") {
 		backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
 			Code: "InvalidArgument", Message: "Conflicting query string parameters: acl, tagging",
@@ -775,7 +769,12 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	if q.Has("partNumber") {
 		for _, param := range []string{"torrent", "tagging"} {
 			if q.Has(param) {
-				backend.WriteInvalidArgument(w, "ResourceType", new("partNumber"), "Conflicting query string parameters: partNumber, "+param)
+				backend.WriteInvalidArgument(
+					w,
+					"ResourceType",
+					new("partNumber"),
+					"Conflicting query string parameters: partNumber, "+param,
+				)
 				return
 			}
 		}
@@ -786,10 +785,24 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		if q.Has("versionId") {
-			backend.WriteInvalidArgument(w, "versionId", new(q.Get("versionId")), "This operation does not accept a version-id.")
+			backend.WriteInvalidArgument(
+				w,
+				"versionId",
+				new(q.Get("versionId")),
+				"This operation does not accept a version-id.",
+			)
 			return
 		}
-		backend.WriteDetailedError(w, 405, backend.ErrorResponse{Code: "MethodNotAllowed", Method: r.Method, ResourceType: "TORRENT", Message: "The specified method is not allowed against this resource."})
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Method:       r.Method,
+				ResourceType: "TORRENT",
+				Message:      "The specified method is not allowed against this resource.",
+			},
+		)
 		return
 	}
 	if r.Method == http.MethodPost &&
@@ -1061,7 +1074,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		opts.Owner, opts.ACL = acl.Owner, acl
-		if !h.resolveObjectKMS(w, r, bucketName, key, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
+		if !h.resolveObjectKMS(
+			w,
+			r,
+			bucketName,
+			key,
+			&opts.ServerSideEncryption,
+			&opts.SSEKMSKeyId,
+			opts.SSECustomerAlgorithm,
+			&opts.KMSSettings,
+		) {
 			return
 		}
 		obj, err := h.hooks.putObject(h, bucketName, key, data, opts)
@@ -1106,15 +1128,27 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 	case http.MethodGet, http.MethodHead:
 		versionId := query.Get("versionId")
+		if !backend.ValidVersionID(versionId) {
+			backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
+			return
+		}
 
 		// Reject SSE write-headers on read operations
 		if r.Header.Get("x-amz-server-side-encryption") != "" {
-			invalidObjectArgument(w, encryptionHeader, "x-amz-server-side-encryption header is not supported for this operation.", new(r.Header.Get(encryptionHeader)))
+			invalidObjectArgument(
+				w,
+				encryptionHeader,
+				"x-amz-server-side-encryption header is not supported for this operation.",
+				new(r.Header.Get(encryptionHeader)),
+			)
 			return
 		}
 
 		obj, err := h.backend.GetObjectVersion(bucketName, key, versionId)
 		if err != nil {
+			if validateSSECAccess(w, r, nil) {
+				return
+			}
 			if errors.Is(err, backend.ErrBucketNotFound) {
 				backend.WriteError(
 					w,
@@ -1145,6 +1179,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			w.Header().Set("x-amz-delete-marker", "true")
 			w.Header().Set("x-amz-version-id", obj.VersionId)
 			if versionId != "" {
+				w.Header().Set("Allow", "DELETE")
 				// AWS: addressing a delete marker by version ID is 405
 				// MethodNotAllowed with its Last-Modified time.
 				w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
@@ -1168,7 +1203,8 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		// Archived objects require restore before GET.
 		// AWS returns 403 InvalidObjectState for GetObject on archived
 		// objects without a valid restore, regardless of read-through.
-		if r.Method == http.MethodGet && isArchivedStorageClass(obj.StorageClass) && !isObjectRestored(obj) {
+		if r.Method == http.MethodGet && isArchivedStorageClass(obj.StorageClass) &&
+			!isObjectRestored(obj) {
 			if backend.CloudAllowReadThrough() {
 				restoreDays := backend.CloudReadThroughRestoreDays()
 				if restoreDays < 2 {
@@ -1200,10 +1236,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		checksumMode := r.Header.Get("x-amz-checksum-mode")
 		if checksumMode != "" && !strings.EqualFold(checksumMode, "ENABLED") {
 			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Type", "application/xml")
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Value for x-amz-checksum-mode header is invalid.")
+			backend.WriteError(
+				w,
+				http.StatusBadRequest,
+				"InvalidRequest",
+				"Value for x-amz-checksum-mode header is invalid.",
+			)
 			return
 		}
 		var part *backend.ObjectPart
@@ -1224,15 +1266,22 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			partNumber, parseErr = strconv.Atoi(value)
 			if parseErr != nil || partNumber < 1 || partNumber > 10000 {
 				backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
-					Code: "InvalidArgument", Message: "Part number must be an integer between 1 and 10000, inclusive",
-					ArgumentName: "partNumber", ArgumentValue: &value,
+					Code:          "InvalidArgument",
+					Message:       "Part number must be an integer between 1 and 10000, inclusive",
+					ArgumentName:  "partNumber",
+					ArgumentValue: &value,
 				})
 				return
 			}
 		}
 
 		if obj.SSEKMSKeyId != "" && r.URL.Query().Has("Signature") {
-			backend.WriteInvalidArgument(w, "Authorization", nil, "Requests specifying Server Side Encryption with AWS KMS managed keys require AWS Signature Version 4.")
+			backend.WriteInvalidArgument(
+				w,
+				"Authorization",
+				nil,
+				"Requests specifying Server Side Encryption with AWS KMS managed keys require AWS Signature Version 4.",
+			)
 			return
 		}
 		if r.Method == http.MethodGet && obj.SSEKMSKeyId != "" {
@@ -1249,11 +1298,18 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				w.Header().Set("x-amz-version-id", obj.VersionId)
 			}
 			if condResult.StatusCode == http.StatusPreconditionFailed {
-				backend.WriteError(
+				condition := "If-Match"
+				if r.Header.Get("If-Match") == "" {
+					condition = "If-Unmodified-Since"
+				}
+				backend.WriteDetailedError(
 					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold",
+					412,
+					backend.ErrorResponse{
+						Code:      "PreconditionFailed",
+						Condition: condition,
+						Message:   "At least one of the pre-conditions you specified did not hold",
+					},
 				)
 				return
 			}
@@ -1262,13 +1318,26 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 
 		if partial {
+			// HEAD with partNumber does not disclose an encrypted object's
+			// part inventory to a caller without the customer key.
+			if r.Method == http.MethodHead && obj.SSECustomerAlgorithm != "" &&
+				!hasCustomerKeyHeaders(r.Header) {
+				backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+				return
+			}
 			var found bool
 			data, size, part, found = getPartData(obj, partNumber)
 			if !found {
-				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
-					Code: "InvalidPartNumber", Message: "The requested partnumber is not satisfiable",
-					PartNumberRequested: partNumber, ActualPartCount: max(1, len(obj.Parts)),
-				})
+				backend.WriteDetailedError(
+					w,
+					http.StatusRequestedRangeNotSatisfiable,
+					backend.ErrorResponse{
+						Code:                "InvalidPartNumber",
+						Message:             "The requested partnumber is not satisfiable",
+						PartNumberRequested: partNumber,
+						ActualPartCount:     max(1, len(obj.Parts)),
+					},
+				)
 				return
 			}
 			for _, p := range obj.Parts {
@@ -1280,10 +1349,14 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		} else if rangeHeader != "" && ifRangeMatches(r, obj) {
 			first, last, rangeErr := parseRangeHeader(rangeHeader, obj.Size)
 			if errors.Is(rangeErr, backend.ErrInvalidRange) {
-				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
-					Code: "InvalidRange", Message: "The requested range is not satisfiable",
-					RangeRequested: rangeHeader, ActualObjectSize: &obj.Size,
-				})
+				backend.WriteDetailedError(
+					w,
+					http.StatusRequestedRangeNotSatisfiable,
+					backend.ErrorResponse{
+						Code: "InvalidRange", Message: "The requested range is not satisfiable",
+						RangeRequested: rangeHeader, ActualObjectSize: &obj.Size,
+					},
+				)
 				return
 			}
 			if rangeErr == nil {
@@ -1309,7 +1382,8 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			switch {
 			case part != nil && obj.ChecksumType == "COMPOSITE":
 				setPartChecksumResponseHeaders(w, obj.ChecksumType, part)
-			case part != nil && part.Size == obj.Size, part == nil && (!partial || query.Has("partNumber")):
+			case part != nil && part.Size == obj.Size,
+				part == nil && (!partial || query.Has("partNumber")):
 				setChecksumResponseHeaders(w, obj)
 			}
 		}
@@ -1359,7 +1433,8 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		if partial {
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+size-1, obj.Size))
+			w.Header().
+				Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+size-1, obj.Size))
 			w.WriteHeader(http.StatusPartialContent)
 		} else {
 			w.WriteHeader(http.StatusOK)
@@ -1380,10 +1455,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		var check func(*backend.Object) error
-		if r.Header.Get("If-Match") != "" || r.Header.Get("x-amz-if-match-size") != "" || r.Header.Get("x-amz-if-match-last-modified-time") != "" {
+		if r.Header.Get("If-Match") != "" || r.Header.Get("x-amz-if-match-size") != "" ||
+			r.Header.Get("x-amz-if-match-last-modified-time") != "" {
 			check = func(obj *backend.Object) error {
 				if obj == nil && strings.HasSuffix(bucketName, "--x-s3") {
-					return &deleteConditionError{404, "NoSuchKey", "The specified key does not exist."}
+					return &deleteConditionError{
+						404,
+						"NoSuchKey",
+						"The specified key does not exist.",
+					}
 				}
 				if status, code, msg := evaluateDeletePreconditions(r, obj); status != 0 {
 					return &deleteConditionError{status, code, msg}
@@ -1391,7 +1471,13 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return nil
 			}
 		}
-		result, err := h.backend.DeleteObjectChecked(bucketName, key, versionId, h.bypassGovernanceAllowed(r, bucketName, key), check)
+		result, err := h.backend.DeleteObjectChecked(
+			bucketName,
+			key,
+			versionId,
+			h.bypassGovernanceAllowed(r, bucketName, key),
+			check,
+		)
 		if failure, ok := err.(*deleteConditionError); ok {
 			backend.WriteError(w, failure.status, failure.code, failure.message)
 			return
@@ -1430,7 +1516,8 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		// Set response headers based on result
 		if result != nil {
-			if result.VersionId != "" && (result.IsDeleteMarker || result.VersionId != backend.NullVersionId || versionId != "") {
+			if result.VersionId != "" &&
+				(result.IsDeleteMarker || result.VersionId != backend.NullVersionId || versionId != "") {
 				w.Header().Set("x-amz-version-id", result.VersionId)
 			}
 			if result.IsDeleteMarker {
@@ -1728,11 +1815,16 @@ func (h *Handler) handleCopyObject(
 
 	srcBucket, srcKey := extractBucketAndKey(decodedCopySource)
 	if srcBucket == "" || srcKey == "" {
-		backend.WriteInvalidArgument(w, copyHeader, new(copyHeader), "Invalid copy source object key")
+		backend.WriteInvalidArgument(
+			w,
+			copyHeader,
+			new(copyHeader),
+			"Invalid copy source object key",
+		)
 		return
 	}
 
-	if srcVersionId != "" && srcVersionId != backend.NullVersionId && len(srcVersionId) != 32 {
+	if !backend.ValidVersionID(srcVersionId) {
 		backend.WriteError(w, 400, "InvalidRequest", "Invalid Request")
 		return
 	}
@@ -1758,7 +1850,15 @@ func (h *Handler) handleCopyObject(
 		}
 	}
 	if value := r.Header.Get("If-None-Match"); value != "" && value != "*" {
-		backend.WriteDetailedError(w, 501, backend.ErrorResponse{Code: "NotImplemented", Header: "If-None-Match", Message: "A header you provided implies functionality that is not implemented"})
+		backend.WriteDetailedError(
+			w,
+			501,
+			backend.ErrorResponse{
+				Code:    "NotImplemented",
+				Header:  "If-None-Match",
+				Message: "A header you provided implies functionality that is not implemented",
+			},
+		)
 		return
 	}
 	if !validateRedirect(w, r.Header) {
@@ -1770,7 +1870,12 @@ func (h *Handler) handleCopyObject(
 		metadataDirective = "COPY"
 	}
 	if metadataDirective != "COPY" && metadataDirective != "REPLACE" {
-		invalidObjectArgument(w, "x-amz-metadata-directive", "Unknown metadata directive.", &metadataDirective)
+		invalidObjectArgument(
+			w,
+			"x-amz-metadata-directive",
+			"Unknown metadata directive.",
+			&metadataDirective,
+		)
 		return
 	}
 
@@ -1784,7 +1889,9 @@ func (h *Handler) handleCopyObject(
 		!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
 		websiteRedirect == "" &&
 		r.Header.Get("x-amz-storage-class") == "" &&
-		r.Header.Get("x-amz-server-side-encryption") == "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" {
+		r.Header.Get(
+			"x-amz-server-side-encryption",
+		) == "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" {
 		backend.WriteError(
 			w,
 			http.StatusBadRequest,
@@ -1800,19 +1907,41 @@ func (h *Handler) handleCopyObject(
 		taggingDirective = "COPY"
 	}
 	if taggingDirective != "COPY" && taggingDirective != "REPLACE" {
-		invalidObjectArgument(w, "x-amz-tagging-directive", "Unknown tagging directive.", &taggingDirective)
+		invalidObjectArgument(
+			w,
+			"x-amz-tagging-directive",
+			"Unknown tagging directive.",
+			&taggingDirective,
+		)
 		return
 	}
 
-	if value := r.Header.Get("x-amz-object-annotation-directive"); value != "" && value != "COPY" && value != "EXCLUDE" {
-		invalidObjectArgument(w, "x-amz-object-annotation-directive", "The annotation directive is not valid. Valid values are COPY and EXCLUDE.", &value)
+	if value := r.Header.Get(
+		"x-amz-object-annotation-directive",
+	); value != "" && value != "COPY" &&
+		value != "EXCLUDE" {
+		invalidObjectArgument(
+			w,
+			"x-amz-object-annotation-directive",
+			"The annotation directive is not valid. Valid values are COPY and EXCLUDE.",
+			&value,
+		)
 		return
 	}
 	common, valid := parseObjectWriteHeaders(w, r)
 	if !valid || !h.allowCustomerEncryption(w, r, dstBucket, dstKey) {
 		return
 	}
-	if !h.resolveObjectKMS(w, r, dstBucket, dstKey, &common.ServerSideEncryption, &common.SSEKMSKeyId, common.SSECustomerAlgorithm, &common.KMSSettings) {
+	if !h.resolveObjectKMS(
+		w,
+		r,
+		dstBucket,
+		dstKey,
+		&common.ServerSideEncryption,
+		&common.SSEKMSKeyId,
+		common.SSECustomerAlgorithm,
+		&common.KMSSettings,
+	) {
 		return
 	}
 	// Validate source encryption before copying data to a new destination.
@@ -1820,7 +1949,15 @@ func (h *Handler) handleCopyObject(
 		srcObj, err := h.backend.GetObjectVersion(srcBucket, srcKey, srcVersionId)
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotFound) {
-				backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchBucket", BucketName: srcBucket, Message: "The specified bucket does not exist."})
+				backend.WriteDetailedError(
+					w,
+					404,
+					backend.ErrorResponse{
+						Code:       "NoSuchBucket",
+						BucketName: srcBucket,
+						Message:    "The specified bucket does not exist.",
+					},
+				)
 			} else if errors.Is(err, backend.ErrVersionNotFound) {
 				backend.WriteError(
 					w,
@@ -1829,7 +1966,15 @@ func (h *Handler) handleCopyObject(
 					"The specified version does not exist.",
 				)
 			} else {
-				backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchKey", Key: srcKey, Message: "The specified key does not exist."})
+				backend.WriteDetailedError(
+					w,
+					404,
+					backend.ErrorResponse{
+						Code:    "NoSuchKey",
+						Key:     srcKey,
+						Message: "The specified key does not exist.",
+					},
+				)
 			}
 			return
 		}
@@ -1843,25 +1988,53 @@ func (h *Handler) handleCopyObject(
 				)
 				return
 			}
-			backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchKey", Key: srcKey, Message: "The specified key does not exist."})
+			backend.WriteDetailedError(
+				w,
+				404,
+				backend.ErrorResponse{
+					Code:    "NoSuchKey",
+					Key:     srcKey,
+					Message: "The specified key does not exist.",
+				},
+			)
 			return
 		}
 
 		if isArchivedStorageClass(srcObj.StorageClass) && !isObjectRestored(srcObj) {
-			backend.WriteError(w, 403, "InvalidObjectState", "Operation is not valid for the source object's storage class")
+			backend.WriteError(
+				w,
+				403,
+				"InvalidObjectState",
+				"Operation is not valid for the source object's storage class",
+			)
 			return
 		}
 		if dst, ok := h.backend.GetBucket(dstBucket); ok && dst.DirectoryZone != "" {
 			if len(srcObj.Tags) > 0 && taggingDirective == "COPY" {
-				backend.WriteError(w, 501, "NotImplemented", "This bucket does not support copying source objects with Object Tags.")
+				backend.WriteError(
+					w,
+					501,
+					"NotImplemented",
+					"This bucket does not support copying source objects with Object Tags.",
+				)
 				return
 			}
 			if r.Header.Get("x-amz-object-annotation-directive") == "COPY" {
-				backend.WriteError(w, 501, "NotImplemented", "Annotations are not supported for S3 directory buckets.")
+				backend.WriteError(
+					w,
+					501,
+					"NotImplemented",
+					"Annotations are not supported for S3 directory buckets.",
+				)
 				return
 			}
 		}
-		if denyCustomerKey(w, r.Header, srcObj, "x-amz-copy-source-server-side-encryption-customer") {
+		if denyCustomerKey(
+			w,
+			r.Header,
+			srcObj,
+			"x-amz-copy-source-server-side-encryption-customer",
+		) {
 			return
 		}
 		if srcObj.SSEKMSKeyId != "" {
@@ -1870,7 +2043,15 @@ func (h *Handler) handleCopyObject(
 			}
 		}
 		if condition := copySourceCondition(r, srcObj); condition != "" {
-			backend.WriteDetailedError(w, 412, backend.ErrorResponse{Code: "PreconditionFailed", Condition: condition, Message: "At least one of the pre-conditions you specified did not hold"})
+			backend.WriteDetailedError(
+				w,
+				412,
+				backend.ErrorResponse{
+					Code:      "PreconditionFailed",
+					Condition: condition,
+					Message:   "At least one of the pre-conditions you specified did not hold",
+				},
+			)
 			return
 		}
 	}
@@ -1941,7 +2122,12 @@ func (h *Handler) handleCopyObject(
 	)
 	if err != nil {
 		if errors.Is(err, backend.ErrPreconditionFailed) {
-			backend.WriteError(w, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+			backend.WriteError(
+				w,
+				412,
+				"PreconditionFailed",
+				"At least one of the pre-conditions you specified did not hold",
+			)
 		} else if errors.Is(err, backend.ErrObjectNotFound) {
 			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 		} else if errors.Is(err, backend.ErrSourceBucketNotFound) ||
@@ -1953,7 +2139,15 @@ func (h *Handler) handleCopyObject(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrSourceObjectNotFound) {
-			backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchKey", Key: srcKey, Message: "The specified key does not exist."})
+			backend.WriteDetailedError(
+				w,
+				404,
+				backend.ErrorResponse{
+					Code:    "NoSuchKey",
+					Key:     srcKey,
+					Message: "The specified key does not exist.",
+				},
+			)
 		} else if errors.Is(err, backend.ErrVersionNotFound) {
 			backend.WriteError(
 				w,
@@ -2241,7 +2435,15 @@ func (h *Handler) handleDeleteObjectTagging(
 // writeObjectTaggingError writes the appropriate error response for Object Tagging operations.
 func (h *Handler) writeObjectTaggingError(w http.ResponseWriter, err error) {
 	if errors.Is(err, backend.ErrMethodNotAllowed) {
-		backend.WriteDetailedError(w, 405, backend.ErrorResponse{Code: "MethodNotAllowed", Message: "The specified method is not allowed against this resource.", ResourceType: "DeleteMarker"})
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				ResourceType: "DeleteMarker",
+			},
+		)
 		return
 	}
 	if errors.Is(err, backend.ErrBucketNotFound) {
@@ -2277,19 +2479,28 @@ func (h *Handler) handleGetObjectAttributes(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
+	if !backend.ValidVersionID(versionId) {
+		backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
+		return
+	}
 
 	if r.Header.Get("Range") != "" || r.URL.Query().Has("partNumber") {
-		invalidObjectArgument(w, "partNumber", "This operation does not accept partNumber", new("partNumber"))
+		invalidObjectArgument(
+			w,
+			"partNumber",
+			"This operation does not accept partNumber",
+			new("partNumber"),
+		)
 		return
 	}
 	// Get the requested attributes from header
 	attributesHeader := r.Header.Get("x-amz-object-attributes")
-	if attributesHeader == "" {
+	if r.Header.Values("x-amz-object-attributes") == nil {
 		backend.WriteError(
 			w,
-			http.StatusBadRequest,
-			"InvalidArgument",
-			"x-amz-object-attributes header is required.",
+			400,
+			"InvalidRequest",
+			"The x-amz-object-attributes header specifying the attributes to be retrieved is either missing or empty",
 		)
 		return
 	}
@@ -2306,28 +2517,22 @@ func (h *Handler) handleGetObjectAttributes(
 	for _, attr := range strings.Split(attributesHeader, ",") {
 		trimmed := strings.TrimSpace(attr)
 		if trimmed == "" || !validAttr[trimmed] {
-			backend.WriteError(
+			backend.WriteInvalidArgument(
 				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid object attributes value.",
+				"x-amz-object-attributes",
+				&trimmed,
+				"Invalid attribute name specified.",
 			)
 			return
 		}
 		requestedAttrs[trimmed] = true
 	}
 
-	// Get object
-	var obj *backend.Object
-	var err error
-
-	if versionId != "" {
-		obj, err = h.backend.GetObjectVersion(bucketName, key, versionId)
-	} else {
-		obj, err = h.backend.GetObject(bucketName, key)
-	}
-
+	obj, err := h.backend.GetObjectVersion(bucketName, key, versionId)
 	if err != nil {
+		if validateSSECAccess(w, r, nil) {
+			return
+		}
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,
@@ -2357,6 +2562,21 @@ func (h *Handler) handleGetObjectAttributes(
 	if obj.IsDeleteMarker {
 		w.Header().Set("x-amz-delete-marker", "true")
 		w.Header().Set("x-amz-version-id", obj.VersionId)
+		if versionId != "" {
+			w.Header().Set("Allow", "DELETE")
+			w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
+			backend.WriteDetailedError(
+				w,
+				405,
+				backend.ErrorResponse{
+					Code:         "MethodNotAllowed",
+					Method:       r.Method,
+					ResourceType: "DeleteMarker",
+					Message:      "The specified method is not allowed against this resource.",
+				},
+			)
+			return
+		}
 		backend.WriteError(
 			w,
 			http.StatusNotFound,
@@ -2368,44 +2588,32 @@ func (h *Handler) handleGetObjectAttributes(
 	if validateSSECAccess(w, r, obj) {
 		return
 	}
-	maxParts := 1000
+	maxParts, partNumberMarker := 1000, 0
 	if requestedAttrs["ObjectParts"] {
-		maxPartsRaw := r.URL.Query().Get("max-parts")
-		if maxPartsRaw == "" {
-			maxPartsRaw = strings.TrimSpace(r.Header.Get("x-amz-max-parts"))
-		}
-		if maxPartsRaw != "" {
-			parsed, parseErr := strconv.Atoi(maxPartsRaw)
-			if parseErr != nil || parsed < 0 {
-				backend.WriteError(
+		for _, param := range []struct {
+			name   string
+			target *int
+		}{{"max-parts", &maxParts}, {"part-number-marker", &partNumberMarker}} {
+			value := r.URL.Query().Get(param.name)
+			fromQuery := value != ""
+			name := "x-amz-" + param.name
+			if !fromQuery {
+				value = strings.TrimSpace(r.Header.Get(name))
+			}
+			if value == "" {
+				continue
+			}
+			n, err := strconv.ParseInt(value, 10, 32)
+			if err != nil || n < 0 && (fromQuery || param.name == "part-number-marker") {
+				backend.WriteInvalidArgument(
 					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"max-parts must be a non-negative integer.",
+					name,
+					&value,
+					"Provided "+name+" not an integer or within integer range",
 				)
 				return
 			}
-			maxParts = parsed
-		}
-	}
-	partNumberMarker := 0
-	if requestedAttrs["ObjectParts"] {
-		markerRaw := r.URL.Query().Get("part-number-marker")
-		if markerRaw == "" {
-			markerRaw = strings.TrimSpace(r.Header.Get("x-amz-part-number-marker"))
-		}
-		if markerRaw != "" {
-			parsed, parseErr := strconv.Atoi(markerRaw)
-			if parseErr != nil || parsed < 0 {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"part-number-marker must be a non-negative integer.",
-				)
-				return
-			}
-			partNumberMarker = parsed
+			*param.target = int(n)
 		}
 	}
 
@@ -2416,6 +2624,9 @@ func (h *Handler) handleGetObjectAttributes(
 
 	if requestedAttrs["ETag"] {
 		resp.ETag = strings.Trim(obj.ETag, "\"")
+		if strings.HasSuffix(bucketName, "--x-s3") {
+			resp.ETag = obj.ETag
+		}
 	}
 
 	if requestedAttrs["Checksum"] {
@@ -2446,78 +2657,42 @@ func (h *Handler) handleGetObjectAttributes(
 		for start < total && obj.Parts[start].PartNumber <= partNumberMarker {
 			start++
 		}
-		end := start + maxParts
-		if maxParts == 0 {
-			end = start
-		}
-		if end > total {
-			end = total
-		}
+		end := min(start+max(0, maxParts), total)
 		objectParts.IsTruncated = end < total
 		if end > start {
 			objectParts.NextPartNumberMarker = obj.Parts[end-1].PartNumber
+		} else if maxParts < 0 {
+			objectParts.NextPartNumberMarker = maxParts
 		}
-
-		offset := int64(0)
-		for i, p := range obj.Parts {
-			if i < start {
-				offset += p.Size
+		// Whole-object fallback checksums do not imply that any part digests
+		// were recorded. Report only those stored when the upload completed.
+		for _, part := range obj.Parts[start:end] {
+			attrs := backend.GetObjectAttributesPartItem{
+				ChecksumCRC32:     part.ChecksumCRC32,
+				ChecksumCRC32C:    part.ChecksumCRC32C,
+				ChecksumCRC64NVME: part.ChecksumCRC64NVME,
+				ChecksumSHA1:      part.ChecksumSHA1,
+				ChecksumSHA256:    part.ChecksumSHA256,
+				ChecksumSHA512:    part.ChecksumSHA512,
+				ChecksumMD5:       part.ChecksumMD5,
+				ChecksumXXHASH3:   part.ChecksumXXHASH3,
+				ChecksumXXHASH64:  part.ChecksumXXHASH64,
+				ChecksumXXHASH128: part.ChecksumXXHASH128,
+			}
+			if attrs == (backend.GetObjectAttributesPartItem{}) {
 				continue
 			}
-			if i >= end {
-				break
-			}
-			partDataStart := offset
-			partDataEnd := offset + p.Size
-			if partDataStart < 0 || partDataEnd > int64(len(obj.Data)) {
-				partDataStart = 0
-				partDataEnd = 0
-			}
-			checksumItem := computePartChecksums(
-				obj.Data[partDataStart:partDataEnd],
-				obj.ChecksumAlgorithm,
-			)
-			checksumItem.PartNumber = p.PartNumber
-			checksumItem.Size = p.Size
-			if p.ChecksumCRC32 != "" {
-				checksumItem.ChecksumCRC32 = p.ChecksumCRC32
-			}
-			if p.ChecksumCRC32C != "" {
-				checksumItem.ChecksumCRC32C = p.ChecksumCRC32C
-			}
-			if p.ChecksumCRC64NVME != "" {
-				checksumItem.ChecksumCRC64NVME = p.ChecksumCRC64NVME
-			}
-			if p.ChecksumSHA1 != "" {
-				checksumItem.ChecksumSHA1 = p.ChecksumSHA1
-			}
-			if p.ChecksumMD5 != "" {
-				checksumItem.ChecksumMD5 = p.ChecksumMD5
-			}
-			if p.ChecksumXXHASH3 != "" {
-				checksumItem.ChecksumXXHASH3 = p.ChecksumXXHASH3
-			}
-			if p.ChecksumXXHASH64 != "" {
-				checksumItem.ChecksumXXHASH64 = p.ChecksumXXHASH64
-			}
-			if p.ChecksumXXHASH128 != "" {
-				checksumItem.ChecksumXXHASH128 = p.ChecksumXXHASH128
-			}
-			if p.ChecksumSHA512 != "" {
-				checksumItem.ChecksumSHA512 = p.ChecksumSHA512
-			}
-			if p.ChecksumSHA256 != "" {
-				checksumItem.ChecksumSHA256 = p.ChecksumSHA256
-			}
-			objectParts.Parts = append(objectParts.Parts, checksumItem)
-			offset += p.Size
+			attrs.PartNumber = part.PartNumber
+			attrs.Size = part.Size
+			objectParts.Parts = append(objectParts.Parts, attrs)
 		}
 		resp.ObjectParts = objectParts
 	}
 
 	// Suspended buckets expose their null version just like other versions.
 	status, _, _ := h.backend.GetBucketVersioning(bucketName)
-	if obj.VersionId != backend.NullVersionId || status != backend.VersioningUnset || versionId != "" {
+	if obj.VersionId != backend.NullVersionId || status != backend.VersioningUnset ||
+		versionId != "" {
 		w.Header().Set("x-amz-version-id", obj.VersionId)
 	}
 
@@ -2539,6 +2714,10 @@ func (h *Handler) handleRestoreObject(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
+	if !backend.ValidVersionID(versionId) {
+		backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
+		return
+	}
 
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
@@ -2550,19 +2729,11 @@ func (h *Handler) handleRestoreObject(
 		return
 	}
 	var restoreReq backend.RestoreRequest
-	if len(body) > 0 {
-		if xmlErr := xml.Unmarshal(body, &restoreReq); xmlErr != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"MalformedXML",
-				"The XML you provided was not well-formed or did not validate against our published schema.",
-			)
-			return
-		}
+	// S3 checks whether the target is archived before reporting XML errors.
+	if xml.Unmarshal(body, &restoreReq) != nil {
+		restoreReq = backend.RestoreRequest{}
 	}
-
-	result, err := h.hooks.restoreObject(h, bucketName, key, versionId, restoreReq.Days)
+	result, err := h.hooks.restoreObject(h, bucketName, key, versionId, restoreReq)
 	if err != nil {
 		switch {
 		case errors.Is(err, backend.ErrBucketNotFound):
@@ -2574,9 +2745,39 @@ func (h *Handler) handleRestoreObject(
 		case errors.Is(err, backend.ErrVersionNotFound):
 			backend.WriteError(w, http.StatusNotFound, "NoSuchVersion",
 				"The specified version does not exist.")
+		case errors.Is(err, backend.ErrRestoreRequest):
+			backend.WriteDetailedError(w, 400, *malformedConfig)
+		case errors.Is(err, backend.ErrRestoreTier):
+			backend.WriteError(
+				w,
+				403,
+				"InvalidTier",
+				"Retrieval option is not supported by this storage class.",
+			)
+		case errors.Is(err, backend.ErrRestoreAlreadyInProgress):
+			backend.WriteError(
+				w,
+				409,
+				"RestoreAlreadyInProgress",
+				"Object restore is already in progress",
+			)
+		case errors.Is(err, backend.ErrRestoreDeleteMarker):
+			w.Header().Set("Allow", "DELETE")
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", versionId)
+			backend.WriteDetailedError(
+				w,
+				405,
+				backend.ErrorResponse{
+					Code:         "MethodNotAllowed",
+					Method:       r.Method,
+					ResourceType: "DeleteMarker",
+					Message:      "The specified method is not allowed against this resource.",
+				},
+			)
 		case errors.Is(err, backend.ErrInvalidObjectState):
 			backend.WriteError(w, http.StatusForbidden, "InvalidObjectState",
-				"The operation is not valid for the object's storage class.")
+				"Restore is not allowed for the object's current storage class")
 		default:
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -2593,7 +2794,10 @@ func objectChecksum(obj *backend.Object) backend.GetObjectAttributesChecksum {
 }
 
 // Directory buckets keep the part count in GetObjectAttributes.
-func objectChecksumWithSuffix(obj *backend.Object, keepSuffix bool) backend.GetObjectAttributesChecksum {
+func objectChecksumWithSuffix(
+	obj *backend.Object,
+	keepSuffix bool,
+) backend.GetObjectAttributesChecksum {
 	digest := func(s string) string {
 		if keepSuffix {
 			return s

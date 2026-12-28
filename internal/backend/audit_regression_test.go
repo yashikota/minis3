@@ -301,11 +301,34 @@ func TestCopyPartFromDeleteMarkerAndMissingVersion(t *testing.T) {
 	) {
 		t.Fatalf("copy from missing version: got %v", err)
 	}
-	if _, err := b.CopyPart("copypart-dm", "src", "", "copypart-dm", "dst", u.UploadId, 1, -1, -1); !errors.Is(err, ErrSourceObjectNotFound) {
+	if _, err := b.CopyPart(
+		"copypart-dm",
+		"src",
+		"",
+		"copypart-dm",
+		"dst",
+		u.UploadId,
+		1,
+		-1,
+		-1,
+	); !errors.Is(
+		err,
+		ErrSourceObjectNotFound,
+	) {
 		t.Fatalf("current delete marker should hide older versions: %v", err)
 	}
 	// Copied parts carry the upload's checksum like uploaded parts.
-	part, err := b.CopyPart("copypart-dm", "src", original.VersionId, "copypart-dm", "dst", u.UploadId, 1, -1, -1)
+	part, err := b.CopyPart(
+		"copypart-dm",
+		"src",
+		original.VersionId,
+		"copypart-dm",
+		"dst",
+		u.UploadId,
+		1,
+		-1,
+		-1,
+	)
 	if err != nil {
 		t.Fatalf("CopyPart: %v", err)
 	}

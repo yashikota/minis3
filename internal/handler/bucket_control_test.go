@@ -34,7 +34,14 @@ func TestBucketPolicyStatusAndEncryptionDefaults(t *testing.T) {
 				}
 			}
 			if !tc.opts.LegacyBucketDefaults {
-				send("PUT", "", "", "public-read", 400, "InvalidBucketAclWithBlockPublicAccessError")
+				send(
+					"PUT",
+					"",
+					"",
+					"public-read",
+					400,
+					"InvalidBucketAclWithBlockPublicAccessError",
+				)
 			}
 			send("PUT", "", "", "", 200, "")
 			if tc.opts.Ceph {
@@ -47,13 +54,27 @@ func TestBucketPolicyStatusAndEncryptionDefaults(t *testing.T) {
 			check := func() {
 				t.Helper()
 				if tc.opts.Ceph {
-					send("GET", "?encryption", "", "", 404, "ServerSideEncryptionConfigurationNotFoundError")
+					send(
+						"GET",
+						"?encryption",
+						"",
+						"",
+						404,
+						"ServerSideEncryptionConfigurationNotFoundError",
+					)
 				} else {
 					send("GET", "?encryption", "", "", 200, "AES256")
 				}
 			}
 			check()
-			send("PUT", "?encryption", "<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>", "", 200, "")
+			send(
+				"PUT",
+				"?encryption",
+				"<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>",
+				"",
+				200,
+				"",
+			)
 			send("GET", "?encryption", "", "", 200, "AES256")
 			send("DELETE", "?encryption", "", "", 204, "")
 			check()

@@ -15,7 +15,15 @@ func TestKMSObjectKeyLifecycle(t *testing.T) {
 	mustCreateBucket(t, b, "kms-lifecycle")
 	call := func(op, body string, status int) backend.KMSKey {
 		t.Helper()
-		w := doRequest(h, newRequest(http.MethodPost, "http://example.test/", body, map[string]string{"X-Amz-Target": "TrentService." + op}))
+		w := doRequest(
+			h,
+			newRequest(
+				http.MethodPost,
+				"http://example.test/",
+				body,
+				map[string]string{"X-Amz-Target": "TrentService." + op},
+			),
+		)
 		requireStatus(t, w, status)
 		var result struct{ KeyMetadata backend.KMSKey }
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
@@ -33,10 +41,15 @@ func TestKMSObjectKeyLifecycle(t *testing.T) {
 		t.Fatal(got)
 	}
 	const url = "http://example.test/kms-lifecycle/file"
-	headers := map[string]string{encryptionHeader: "aws:kms", encryptionHeader + "-aws-kms-key-id": "alias/ledger", encryptionHeader + "-bucket-key-enabled": "true"}
+	headers := map[string]string{
+		encryptionHeader:                         "aws:kms",
+		encryptionHeader + "-aws-kms-key-id":     "alias/ledger",
+		encryptionHeader + "-bucket-key-enabled": "true",
+	}
 	w := doRequest(h, newRequest(http.MethodPut, url, "payload", headers))
 	requireStatus(t, w, 200)
-	if w.Header().Get(encryptionHeader+"-aws-kms-key-id") != key.Arn || w.Header().Get(encryptionHeader+"-bucket-key-enabled") != "true" {
+	if w.Header().Get(encryptionHeader+"-aws-kms-key-id") != key.Arn ||
+		w.Header().Get(encryptionHeader+"-bucket-key-enabled") != "true" {
 		t.Fatal(w.Header())
 	}
 	call("DeleteAlias", `{"AliasName":"alias/ledger"}`, 200)
@@ -50,7 +63,12 @@ func TestKMSObjectKeyLifecycle(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	call("ScheduleKeyDeletion", id, 200)
-	if got := call("DescribeKey", id, 200); got.KeyState != "PendingDeletion" || got.DeletionDate == 0 {
+	if got := call(
+		"DescribeKey",
+		id,
+		200,
+	); got.KeyState != "PendingDeletion" ||
+		got.DeletionDate == 0 {
 		t.Fatal(got)
 	}
 	call("EnableKey", id, 400)
@@ -61,6 +79,10 @@ func TestKMSObjectKeyLifecycle(t *testing.T) {
 	rsa := call("CreateKey", `{"KeySpec":"RSA_2048"}`, 200)
 	for id, code := range map[string]string{rsa.KeyId: "KMS.InvalidKeyUsageException", "absent": "KMS.NotFoundException"} {
 		headers[encryptionHeader+"-aws-kms-key-id"] = id
-		requireS3ErrorCode(t, doRequest(h, newRequest(http.MethodPut, url, "replacement", headers)), code)
+		requireS3ErrorCode(
+			t,
+			doRequest(h, newRequest(http.MethodPut, url, "replacement", headers)),
+			code,
+		)
 	}
 }

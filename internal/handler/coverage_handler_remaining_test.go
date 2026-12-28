@@ -1186,7 +1186,7 @@ func TestObjectRemainingBranches(t *testing.T) {
 		requireS3ErrorCode(t, wReadErr, "InternalError")
 
 		origRestore := h.hooks.restoreObject
-		h.hooks.restoreObject = func(*Handler, string, string, string, int) (*backend.RestoreObjectResult, error) {
+		h.hooks.restoreObject = func(*Handler, string, string, string, backend.RestoreRequest) (*backend.RestoreObjectResult, error) {
 			return nil, errors.New("restore boom")
 		}
 		t.Cleanup(func() {

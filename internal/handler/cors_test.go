@@ -180,7 +180,19 @@ func TestCORSFirstMatchingGrant(t *testing.T) {
 	mustCreateBucket(t, b, "grant-test")
 	const path = "http://example.test/grant-test/key"
 	req := func(origin, fields string) *httptest.ResponseRecorder {
-		return doRequest(h, newRequest("OPTIONS", path, "", map[string]string{"Origin": origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": fields}))
+		return doRequest(
+			h,
+			newRequest(
+				"OPTIONS",
+				path,
+				"",
+				map[string]string{
+					"Origin":                         origin,
+					"Access-Control-Request-Method":  "GET",
+					"Access-Control-Request-Headers": fields,
+				},
+			),
+		)
 	}
 	without := req("https://a.example", "")
 	requireS3ErrorCode(t, without, "AccessForbidden")
@@ -188,7 +200,13 @@ func TestCORSFirstMatchingGrant(t *testing.T) {
 		t.Fatal(without.Body.String())
 	}
 	err := b.PutBucketCORS("grant-test", &backend.CORSConfiguration{CORSRules: []backend.CORSRule{
-		{AllowedOrigins: []string{"https://*.example"}, AllowedMethods: []string{"GET", "HEAD"}, AllowedHeaders: []string{"x-amz-*"}, ExposeHeaders: []string{"ETag", "x-amz-version-id"}, MaxAgeSeconds: 300},
+		{
+			AllowedOrigins: []string{"https://*.example"},
+			AllowedMethods: []string{"GET", "HEAD"},
+			AllowedHeaders: []string{"x-amz-*"},
+			ExposeHeaders:  []string{"ETag", "x-amz-version-id"},
+			MaxAgeSeconds:  300,
+		},
 		{AllowedOrigins: []string{"*"}, AllowedMethods: []string{"GET"}},
 	}})
 	if err != nil {
@@ -203,11 +221,13 @@ func TestCORSFirstMatchingGrant(t *testing.T) {
 	}
 	denied := req("https://a.example", "x-amz-test, other")
 	requireStatus(t, denied, 403)
-	if denied.Header().Get("Access-Control-Allow-Origin") != "" || !strings.Contains(denied.Body.String(), "<ResourceType>OBJECT</ResourceType>") {
+	if denied.Header().Get("Access-Control-Allow-Origin") != "" ||
+		!strings.Contains(denied.Body.String(), "<ResourceType>OBJECT</ResourceType>") {
 		t.Fatal(denied)
 	}
 	wildcard := req("https://other.test", "")
-	if wildcard.Header().Get("Access-Control-Allow-Origin") != "*" || wildcard.Header().Get("Access-Control-Allow-Credentials") != "" {
+	if wildcard.Header().Get("Access-Control-Allow-Origin") != "*" ||
+		wildcard.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Fatal(wildcard)
 	}
 }

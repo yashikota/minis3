@@ -143,19 +143,41 @@ func validateMultipartSSECustomerHeaders(
 	return "", ""
 }
 
-func validatePartEncryption(w http.ResponseWriter, r *http.Request, u *backend.MultipartUpload) bool {
+func validatePartEncryption(
+	w http.ResponseWriter,
+	r *http.Request,
+	u *backend.MultipartUpload,
+) bool {
 	if v := r.Header.Get(encryptionHeader); v != "" {
-		backend.WriteInvalidArgument(w, encryptionHeader, &v, encryptionHeader+" header is not supported for this operation.")
+		backend.WriteInvalidArgument(
+			w,
+			encryptionHeader,
+			&v,
+			encryptionHeader+" header is not supported for this operation.",
+		)
 		return false
 	}
 	if u == nil {
 		return true
 	}
-	if u.SSECustomerAlgorithm != "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" && r.Header.Get(encryptionHeader+"-customer-key") == "" && r.Header.Get(encryptionHeader+"-customer-key-md5") == "" {
-		backend.WriteError(w, 400, "InvalidRequest", "The multipart upload initiate requested encryption. Subsequent part requests must include the appropriate encryption parameters.")
+	if u.SSECustomerAlgorithm != "" && !hasCustomerKeyHeaders(r.Header) {
+		backend.WriteError(
+			w,
+			400,
+			"InvalidRequest",
+			"The multipart upload initiate requested encryption. Subsequent part requests must include the appropriate encryption parameters.",
+		)
 		return false
 	}
-	return !denyCustomerKey(w, r.Header, &backend.Object{SSECustomerAlgorithm: u.SSECustomerAlgorithm, SSECustomerKeyMD5: u.SSECustomerKeyMD5}, encryptionHeader+"-customer")
+	return !denyCustomerKey(
+		w,
+		r.Header,
+		&backend.Object{
+			SSECustomerAlgorithm: u.SSECustomerAlgorithm,
+			SSECustomerKeyMD5:    u.SSECustomerKeyMD5,
+		},
+		encryptionHeader+"-customer",
+	)
 }
 
 func computeCompositeChecksum(algorithm string, partChecksums []string) (string, bool) {
@@ -194,7 +216,7 @@ func (h *Handler) handleCreateMultipartUpload(
 	if !validateRedirect(w, r.Header) {
 		return
 	}
-	write, ok := parseObjectWriteHeaders(w, r)
+	write, ok := parseStorageHeaders(w, r)
 	if !ok {
 		return
 	}
@@ -212,9 +234,6 @@ func (h *Handler) handleCreateMultipartUpload(
 	}
 	opts := backend.CreateMultipartUploadOptions{
 		Initiator:               initiator,
-		RetentionMode:           write.RetentionMode,
-		RetainUntilDate:         write.RetainUntilDate,
-		LegalHoldStatus:         write.LegalHoldStatus,
 		StorageClass:            write.StorageClass,
 		WebsiteRedirectLocation: write.WebsiteRedirectLocation,
 		ServerSideEncryption:    write.ServerSideEncryption,
@@ -236,7 +255,16 @@ func (h *Handler) handleCreateMultipartUpload(
 		metadataBytes += len(k) + len(v)
 	}
 	if metadataBytes > 2048 {
-		backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: "MetadataTooLarge", Message: "Your metadata headers exceed the maximum allowed metadata size", Size: metadataBytes, MaxSizeAllowed: 2048})
+		backend.WriteDetailedError(
+			w,
+			400,
+			backend.ErrorResponse{
+				Code:           "MetadataTooLarge",
+				Message:        "Your metadata headers exceed the maximum allowed metadata size",
+				Size:           metadataBytes,
+				MaxSizeAllowed: 2048,
+			},
+		)
 		return
 	}
 	acl := h.newObjectACL(w, r, bucketName, key)
@@ -287,15 +315,37 @@ func (h *Handler) handleCreateMultipartUpload(
 			if len(opts.Tags) > maxTagsPerObject {
 				code = "BadRequest"
 			}
-			msg = strings.Replace(msg, "is too long", "is invalid", 1)
+			for key := range opts.Tags {
+				if len(key) > maxTagKeyLength {
+					msg = "The TagKey you have provided is invalid"
+					break
+				}
+			}
 			backend.WriteError(w, 400, code, msg)
 			return
 		}
 	}
+	// Multipart validates checksum mode and tagging before retention headers.
+	write, ok = parseObjectLockHeaders(w, r.Header, write)
+	if !ok {
+		return
+	}
+	opts.RetentionMode = write.RetentionMode
+	opts.RetainUntilDate = write.RetainUntilDate
+	opts.LegalHoldStatus = write.LegalHoldStatus
 	if !h.allowCustomerEncryption(w, r, bucketName, key) {
 		return
 	}
-	if !h.resolveObjectKMS(w, r, bucketName, key, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
+	if !h.resolveObjectKMS(
+		w,
+		r,
+		bucketName,
+		key,
+		&opts.ServerSideEncryption,
+		&opts.SSEKMSKeyId,
+		opts.SSECustomerAlgorithm,
+		&opts.KMSSettings,
+	) {
 		return
 	}
 	upload, err := h.hooks.createMultipartUpload(h, bucketName, key, opts)
@@ -360,7 +410,12 @@ func (h *Handler) handleUploadPart(
 
 	partNumber, err := strconv.Atoi(partNumberStr)
 	if err != nil || partNumber < 1 || partNumber > 10000 {
-		backend.WriteInvalidArgument(w, "partNumber", &partNumberStr, "Part number must be an integer between 1 and 10000, inclusive")
+		backend.WriteInvalidArgument(
+			w,
+			"partNumber",
+			&partNumberStr,
+			"Part number must be an integer between 1 and 10000, inclusive",
+		)
 		return
 	}
 
@@ -390,7 +445,15 @@ func (h *Handler) handleUploadPart(
 	if hash := r.Header.Get("x-amz-content-sha256"); len(hash) == sha256.Size*2 {
 		sum := sha256.Sum256(data)
 		if !strings.EqualFold(hash, hex.EncodeToString(sum[:])) {
-			backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: "XAmzContentSHA256Mismatch", Message: "The provided 'x-amz-content-sha256' header does not match what was computed.", ComputedSHA256: hex.EncodeToString(sum[:])})
+			backend.WriteDetailedError(
+				w,
+				400,
+				backend.ErrorResponse{
+					Code:           "XAmzContentSHA256Mismatch",
+					Message:        "The provided 'x-amz-content-sha256' header does not match what was computed.",
+					ComputedSHA256: hex.EncodeToString(sum[:]),
+				},
+			)
 			return
 		}
 	}
@@ -466,7 +529,12 @@ func (h *Handler) handleCompleteMultipartUpload(
 			backend.WriteError(w, 400, "InvalidRequest", "You must specify at least one part")
 			return
 		}
-		backend.WriteError(w, 400, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
+		backend.WriteError(
+			w,
+			400,
+			"MalformedXML",
+			"The XML you provided was not well-formed or did not validate against our published schema",
+		)
 		return
 	}
 	if msg := validateCompleteChecksumHeaders(r.Header); msg != "" {
@@ -480,12 +548,26 @@ func (h *Handler) handleCompleteMultipartUpload(
 			return
 		}
 		if invalid := invalidPartChecksums(p); invalid != "" {
-			backend.WriteInvalidArgument(w, "Checksum", &invalid, "Invalid Base64 or multiple checksums present in request")
+			backend.WriteInvalidArgument(
+				w,
+				"Checksum",
+				&invalid,
+				"Invalid Base64 or multiple checksums present in request",
+			)
 			return
 		}
 	}
 	if v := r.Header.Get("If-None-Match"); v != "" && v != "*" {
-		backend.WriteDetailedError(w, http.StatusNotImplemented, backend.ErrorResponse{Code: "NotImplemented", Message: "A header you provided implies functionality that is not implemented", Header: "If-None-Match", AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API"})
+		backend.WriteDetailedError(
+			w,
+			http.StatusNotImplemented,
+			backend.ErrorResponse{
+				Code:              "NotImplemented",
+				Message:           "A header you provided implies functionality that is not implemented",
+				Header:            "If-None-Match",
+				AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API",
+			},
+		)
 		return
 	}
 	check := backend.CompletionCheck{
@@ -496,7 +578,14 @@ func (h *Handler) handleCompleteMultipartUpload(
 			return validateCompletedPayload(r, u, parts, data)
 		},
 	}
-	obj, err := h.hooks.completeMultipartUpload(h, bucketName, key, uploadId, completeReq.Parts, check)
+	obj, err := h.hooks.completeMultipartUpload(
+		h,
+		bucketName,
+		key,
+		uploadId,
+		completeReq.Parts,
+		check,
+	)
 	if err != nil {
 		var failure *completionError
 		if errors.As(err, &failure) {
@@ -519,7 +608,11 @@ func (h *Handler) handleCompleteMultipartUpload(
 				return
 			}
 		} else if errors.Is(err, backend.ErrInvalidPart) || errors.Is(err, backend.ErrEntityTooSmall) || errors.Is(err, backend.ErrInvalidPartOrder) {
-			detail := backend.ErrorResponse{Code: "InvalidPart", Message: "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.", UploadId: uploadId}
+			detail := backend.ErrorResponse{
+				Code:     "InvalidPart",
+				Message:  "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.",
+				UploadId: uploadId,
+			}
 			if errors.Is(err, backend.ErrInvalidPartOrder) {
 				detail.Code = "InvalidPartOrder"
 				detail.Message = "The list of parts was not in ascending order. Parts must be ordered by part number."
@@ -649,7 +742,12 @@ func (h *Handler) handleListMultipartUploads(
 	encoding := query.Get("encoding-type")
 	// Syntax errors precede encoding checks, which precede range errors.
 	if (msg == "" || maxUploads < 0) && encoding != "" && !strings.EqualFold(encoding, "url") {
-		backend.WriteInvalidArgument(w, "encoding-type", &encoding, "Invalid Encoding Method specified in Request")
+		backend.WriteInvalidArgument(
+			w,
+			"encoding-type",
+			&encoding,
+			"Invalid Encoding Method specified in Request",
+		)
 		return
 	}
 	if msg != "" {
@@ -816,7 +914,8 @@ func (h *Handler) handleListParts(
 		encoding = "url"
 		key = s3URLEncode(key)
 	}
-	resp := backend.ListPartsResult{EncodingType: encoding,
+	resp := backend.ListPartsResult{
+		EncodingType:         encoding,
 		Xmlns:                backend.S3Xmlns,
 		Bucket:               bucketName,
 		Key:                  key,
@@ -873,7 +972,12 @@ func (h *Handler) handleUploadPartCopy(
 
 	partNumber, err := strconv.Atoi(partNumberStr)
 	if err != nil || partNumber < 1 || partNumber > 10000 {
-		backend.WriteInvalidArgument(w, "partNumber", &partNumberStr, "Part number must be an integer between 1 and 10000, inclusive")
+		backend.WriteInvalidArgument(
+			w,
+			"partNumber",
+			&partNumberStr,
+			"Part number must be an integer between 1 and 10000, inclusive",
+		)
 		return
 	}
 
@@ -894,10 +998,6 @@ func (h *Handler) handleUploadPartCopy(
 		backend.WriteError(w, statusCode, errCode, errMsg)
 		return
 	}
-	if srcObj.SSECustomerAlgorithm == "" && r.Header.Get("x-amz-copy-source-server-side-encryption-customer-algorithm") != "" && r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key") != "" {
-		backend.WriteError(w, 400, "InvalidRequest", "The encryption parameters are not applicable to this object.")
-		return
-	}
 	if denyCustomerKey(w, r.Header, srcObj, "x-amz-copy-source-server-side-encryption-customer") {
 		return
 	}
@@ -912,11 +1012,24 @@ func (h *Handler) handleUploadPartCopy(
 	}
 
 	if isArchivedStorageClass(srcObj.StorageClass) && !isObjectRestored(srcObj) {
-		backend.WriteError(w, http.StatusForbidden, "InvalidObjectState", "Operation is not valid for the source object's storage class")
+		backend.WriteError(
+			w,
+			http.StatusForbidden,
+			"InvalidObjectState",
+			"Operation is not valid for the source object's storage class",
+		)
 		return
 	}
-	if cond := evaluateCopySourceConditionals(r, srcObj); cond.ShouldReturn {
-		backend.WriteError(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+	if condition := copySourceCondition(r, srcObj); condition != "" {
+		backend.WriteDetailedError(
+			w,
+			412,
+			backend.ErrorResponse{
+				Code:      "PreconditionFailed",
+				Message:   "At least one of the pre-conditions you specified did not hold",
+				Condition: condition,
+			},
+		)
 		return
 	}
 
@@ -926,7 +1039,12 @@ func (h *Handler) handleUploadPartCopy(
 		var parseErr error
 		rangeStart, rangeEnd, parseErr = parseByteRange(rangeHeader)
 		if parseErr != nil {
-			backend.WriteInvalidArgument(w, "x-amz-copy-source-range", &rangeHeader, "The x-amz-copy-source-range value must be of the form bytes=first-last where first and last are the zero-based offsets of the first and last bytes to copy")
+			backend.WriteInvalidArgument(
+				w,
+				"x-amz-copy-source-range",
+				&rangeHeader,
+				"The x-amz-copy-source-range value must be of the form bytes=first-last where first and last are the zero-based offsets of the first and last bytes to copy",
+			)
 			return
 		}
 	}
@@ -973,8 +1091,14 @@ func (h *Handler) handleUploadPartCopy(
 			)
 		} else if errors.Is(err, backend.ErrInvalidRange) {
 			v := r.Header.Get("x-amz-copy-source-range")
-			backend.WriteInvalidArgument(w, "x-amz-copy-source-range", &v,
-				fmt.Sprintf("Range specified is not valid for source object of size: %d", srcObj.Size),
+			backend.WriteInvalidArgument(
+				w,
+				"x-amz-copy-source-range",
+				&v,
+				fmt.Sprintf(
+					"Range specified is not valid for source object of size: %d",
+					srcObj.Size,
+				),
 			)
 		} else if errors.Is(err, backend.ErrInvalidRequest) {
 			backend.WriteError(
@@ -1189,9 +1313,19 @@ func applyCompleteChecksums(
 			continue
 		}
 		if algorithm == "" {
-			return invalidCompletion("The algorithm type you specified in x-amz-checksum- header is invalid.")
+			return invalidCompletion(
+				"Checksum Type mismatch occurred, expected checksum Type: null, actual checksum Type: " + strings.ToLower(
+					c.algorithm,
+				),
+			)
 		}
-		return &completionError{400, "BadDigest", "The " + strings.ToLower(algorithm) + " you specified did not match the calculated checksum."}
+		return &completionError{
+			400,
+			"BadDigest",
+			"The " + strings.ToLower(
+				algorithm,
+			) + " you specified did not match the calculated checksum.",
+		}
 	}
 	if algorithm == "" {
 		return nil
@@ -1213,13 +1347,26 @@ func applyCompleteChecksums(
 			break
 		}
 		for _, candidate := range checksumHeaders {
-			if candidate.algorithm != algorithm && checksumFromCompletePart(candidate.algorithm, p) != "" {
-				return &completionError{400, "BadDigest", fmt.Sprintf("The %s you specified for part %d did not match what we received.", strings.ToLower(candidate.algorithm), p.PartNumber)}
+			if candidate.algorithm != algorithm &&
+				checksumFromCompletePart(candidate.algorithm, p) != "" {
+				return &completionError{
+					400,
+					"BadDigest",
+					fmt.Sprintf(
+						"The %s you specified for part %d did not match what we received.",
+						strings.ToLower(candidate.algorithm),
+						p.PartNumber,
+					),
+				}
 			}
 		}
 		provided := checksumFromCompletePart(algorithm, p)
 		if provided != "" && provided != expected {
-			return &backend.MultipartPartError{Cause: backend.ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
+			return &backend.MultipartPartError{
+				Cause:  backend.ErrInvalidPart,
+				Number: p.PartNumber,
+				ETag:   strings.Trim(p.ETag, `"`),
+			}
 		}
 		partChecksums = append(partChecksums, expected)
 	}
@@ -1234,9 +1381,25 @@ func applyCompleteChecksums(
 			finalChecksum, computed = computeFullObjectChecksum(algorithm, data)
 		}
 		if computed {
-			if provided := checksumFromCompleteHeaders(algorithm, r); provided != "" &&
-				provided != finalChecksum {
-				return &completionError{400, "BadDigest", "The " + strings.ToLower(algorithm) + " you specified did not match the calculated checksum."}
+			if provided := checksumFromCompleteHeaders(algorithm, r); provided != "" {
+				// The completion header has its own default type. CRC32 and
+				// CRC32C default to COMPOSITE unless FULL_OBJECT is repeated.
+				expected := finalChecksum
+				if normalizeChecksumType(
+					algorithm,
+					r.Header.Get("x-amz-checksum-type"),
+				) != checksumType {
+					expected, _ = computeCompositeChecksum(algorithm, partChecksums)
+				}
+				if provided != expected {
+					return &completionError{
+						400,
+						"BadDigest",
+						"The " + strings.ToLower(
+							algorithm,
+						) + " you specified did not match the calculated checksum.",
+					}
+				}
 			}
 			setUploadFinalChecksum(upload, algorithm, finalChecksum)
 		}
@@ -1244,7 +1407,11 @@ func applyCompleteChecksums(
 	return nil
 }
 
-func (h *Handler) setUploadAbortHeaders(w http.ResponseWriter, bucketName string, upload *backend.MultipartUpload) {
+func (h *Handler) setUploadAbortHeaders(
+	w http.ResponseWriter,
+	bucketName string,
+	upload *backend.MultipartUpload,
+) {
 	cfg, err := h.backend.GetBucketLifecycleConfiguration(bucketName)
 	if err != nil {
 		return
@@ -1254,6 +1421,7 @@ func (h *Handler) setUploadAbortHeaders(w http.ResponseWriter, bucketName string
 		w.Header().Set("x-amz-abort-rule-id", id)
 	}
 }
+
 func setUploadEncryptionHeaders(w http.ResponseWriter, upload *backend.MultipartUpload) {
 	if upload == nil {
 		return

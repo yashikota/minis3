@@ -86,7 +86,12 @@ func (c configuration) operation(method, id string) s3Operation {
 	return unauthorizedOp
 }
 
-func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, name string, c configuration) {
+func (h *Handler) handleConfiguration(
+	w http.ResponseWriter,
+	r *http.Request,
+	name string,
+	c configuration,
+) {
 	q := r.URL.Query()
 	id := q.Get("id")
 	if c.listRoot == "" {
@@ -109,8 +114,25 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		h.handleBucketSetting(w, r, bucket, c)
 		return
 	}
+	if c.query == "notification" && r.Method == http.MethodPut {
+		if err := h.putNotifications(r, name); err != nil {
+			status := 400
+			if err.Code == "NoSuchBucket" {
+				status = 404
+			}
+			backend.WriteDetailedError(w, status, *err)
+			return
+		}
+		w.WriteHeader(200)
+		return
+	}
 	if (c.query == "inventory" || c.query == "intelligent-tiering") && len(q["id"]) > 1 {
-		backend.WriteError(w, 400, "InvalidConfigurationId", "The specified configuration id is invalid.")
+		backend.WriteError(
+			w,
+			400,
+			"InvalidConfigurationId",
+			"The specified configuration id is invalid.",
+		)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -120,12 +142,20 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 			return
 		}
 		document, ok := configs[id]
+		if c.query == "notification" && bucket.NotificationDocument != "" {
+			document, ok = bucket.NotificationDocument, true
+		}
 		if c.query == "replication" && bucket.Replication != nil {
 			document, ok = bucket.Replication.Document, true
 		}
 		if !ok {
 			if c.query == "replication" {
-				backend.WriteError(w, 404, "ReplicationConfigurationNotFoundError", "The replication configuration was not found")
+				backend.WriteError(
+					w,
+					404,
+					"ReplicationConfigurationNotFoundError",
+					"The replication configuration was not found",
+				)
 				return
 			}
 			if c.listRoot != "" {
@@ -142,14 +172,24 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 			writeInventoryLookupError(w)
 			return
 		}
-		backend.WriteError(w, 400, "InvalidConfigurationId", "The specified configuration id is invalid.")
+		backend.WriteError(
+			w,
+			400,
+			"InvalidConfigurationId",
+			"The specified configuration id is invalid.",
+		)
 		return
 	}
 	var document string
 	var plan *backend.ReplicationPlan
 	if r.Method == http.MethodPut {
 		if c.query == "accelerate" && strings.Contains(name, ".") {
-			backend.WriteError(w, 400, "InvalidRequest", "S3 Transfer Acceleration is not supported for buckets with periods (.) in their names")
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"S3 Transfer Acceleration is not supported for buckets with periods (.) in their names",
+			)
 			return
 		}
 		var err *configurationError
@@ -171,7 +211,12 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 	}
 	switch storeErr {
 	case backend.ErrInvalidRequest:
-		backend.WriteError(w, 400, "InvalidRequest", "Versioning must be 'Enabled' on the bucket to apply a replication configuration")
+		backend.WriteError(
+			w,
+			400,
+			"InvalidRequest",
+			"Versioning must be 'Enabled' on the bucket to apply a replication configuration",
+		)
 	case backend.ErrNoSuchConfiguration:
 		if c.query == "replication" {
 			w.WriteHeader(http.StatusNoContent)
@@ -179,7 +224,12 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		}
 		writeMissingConfiguration(w)
 	case backend.ErrTooManyConfigurations:
-		backend.WriteError(w, 400, "TooManyConfigurations", "You have attempted to create more configurations than the 1000 allowed.")
+		backend.WriteError(
+			w,
+			400,
+			"TooManyConfigurations",
+			"You have attempted to create more configurations than the 1000 allowed.",
+		)
 	case backend.ErrBucketNotFound:
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 	case nil:
@@ -204,12 +254,22 @@ func writeConfiguration(w http.ResponseWriter, document string) {
 // S3 Inventory reports an unresolved configuration identifier or a
 // continuation token for a different bucket as an internal lookup error.
 func writeInventoryLookupError(w http.ResponseWriter) {
-	backend.WriteError(w, 500, "InternalError", "We encountered an internal error. Please try again.")
+	backend.WriteError(
+		w,
+		500,
+		"InternalError",
+		"We encountered an internal error. Please try again.",
+	)
 }
 
 type configurationCursor struct{ Bucket, Kind, After string }
 
-func (c configuration) list(w http.ResponseWriter, name string, configs map[string]string, q url.Values) {
+func (c configuration) list(
+	w http.ResponseWriter,
+	name string,
+	configs map[string]string,
+	q url.Values,
+) {
 	token := q.Get("continuation-token")
 	ids := slices.Sorted(maps.Keys(configs))
 	var body strings.Builder
@@ -217,15 +277,27 @@ func (c configuration) list(w http.ResponseWriter, name string, configs map[stri
 	if token != "" {
 		data, err := base64.RawURLEncoding.DecodeString(token)
 		var cursor configurationCursor
-		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Kind != c.query || !validConfigurationID(cursor.After) || cursor.Bucket == "" {
-			backend.WriteError(w, 400, "MalformedContinuationToken", "The continuation-token you provided invalid.")
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Kind != c.query ||
+			!validConfigurationID(cursor.After) ||
+			cursor.Bucket == "" {
+			backend.WriteError(
+				w,
+				400,
+				"MalformedContinuationToken",
+				"The continuation-token you provided invalid.",
+			)
 			return
 		}
 		if cursor.Bucket != name {
 			if c.query == "inventory" {
 				writeInventoryLookupError(w)
 			} else {
-				backend.WriteError(w, 400, "MalformedContinuationToken", "The continuation-token you provided invalid.")
+				backend.WriteError(
+					w,
+					400,
+					"MalformedContinuationToken",
+					"The continuation-token you provided invalid.",
+				)
 			}
 			return
 		}

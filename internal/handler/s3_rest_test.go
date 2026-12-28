@@ -13,7 +13,15 @@ func TestRegionalBucketREST(t *testing.T) {
 	h, _ := newTestHandler(t)
 	request := func(method, path, body string, status int, want ...string) http.Header {
 		t.Helper()
-		w := doRequest(h, newRequest(method, "http://example.test/"+path, body, map[string]string{"Authorization": authHeader("test")}))
+		w := doRequest(
+			h,
+			newRequest(
+				method,
+				"http://example.test/"+path,
+				body,
+				map[string]string{"Authorization": authHeader("test")},
+			),
+		)
 		requireStatus(t, w, status)
 		for _, part := range want {
 			if !strings.Contains(w.Body.String(), part) {
@@ -22,28 +30,70 @@ func TestRegionalBucketREST(t *testing.T) {
 		}
 		return w.Header()
 	}
-	request("GET", "?Action=GetCallerIdentity", "", 200, "<Account>"+backend.DefaultAccountID+"</Account>", "arn:aws:iam::"+backend.DefaultAccountID+":root")
+	request(
+		"GET",
+		"?Action=GetCallerIdentity",
+		"",
+		200,
+		"<Account>"+backend.DefaultAccountID+"</Account>",
+		"arn:aws:iam::"+backend.DefaultAccountID+":root",
+	)
 	const name = "regional-test"
 	const config = "<CreateBucketConfiguration><LocationConstraint>us-west-2</LocationConstraint><Tags><Tag><Key>team</Key><Value>red</Value></Tag></Tags></CreateBucketConfiguration>"
 	request("PUT", name, strings.Replace(config, "team", "aws:team", 1), 400, "InvalidTag")
 	request("HEAD", name, "", 404)
 	request("PUT", name, config, 200)
 	head := request("HEAD", name, "", 200)
-	if head.Get("x-amz-bucket-region") != "us-west-2" || head.Get("x-amz-bucket-arn") != "arn:aws:s3:::"+name {
+	if head.Get("x-amz-bucket-region") != "us-west-2" ||
+		head.Get("x-amz-bucket-arn") != "arn:aws:s3:::"+name {
 		t.Fatal(head)
 	}
-	request("PUT", name, config, 409, "BucketAlreadyOwnedByYou", "<BucketName>"+name+"</BucketName>")
+	request(
+		"PUT",
+		name,
+		config,
+		409,
+		"BucketAlreadyOwnedByYou",
+		"<BucketName>"+name+"</BucketName>",
+	)
 	request("GET", name+"?tagging", "", 200, "<Key>team</Key><Value>red</Value>")
-	request("GET", "?prefix=regional", "", 200, "<BucketRegion>us-west-2</BucketRegion>", "<BucketArn>arn:aws:s3:::"+name+"</BucketArn>")
-	request("GET", "?max-buckets=0", "", 400, "<ArgumentName>max-buckets</ArgumentName>", "<ArgumentValue>0</ArgumentValue>")
+	request(
+		"GET",
+		"?prefix=regional",
+		"",
+		200,
+		"<BucketRegion>us-west-2</BucketRegion>",
+		"<BucketArn>arn:aws:s3:::"+name+"</BucketArn>",
+	)
+	request(
+		"GET",
+		"?max-buckets=0",
+		"",
+		400,
+		"<ArgumentName>max-buckets</ArgumentName>",
+		"<ArgumentValue>0</ArgumentValue>",
+	)
 	request("GET", name+"?list-type=2&continuation-token=garbage", "", 400, "InvalidArgument")
 	request("GET", name+"?versions&version-id-marker=x", "", 400, "without a key marker")
-	request("GET", name+"?encoding-type=other", "", 400, "<ArgumentName>encoding-type</ArgumentName>")
+	request(
+		"GET",
+		name+"?encoding-type=other",
+		"",
+		400,
+		"<ArgumentName>encoding-type</ArgumentName>",
+	)
 	header := request("GET", name+"/nonexistent", "", 404, "<Key>nonexistent</Key>")
 	if header.Get("Content-Type") != "application/xml" {
 		t.Fatal(header)
 	}
-	request("PUT", name+"/"+strings.Repeat("a", 1025), "", 400, "KeyTooLongError", "<Size>1025</Size>")
+	request(
+		"PUT",
+		name+"/"+strings.Repeat("a", 1025),
+		"",
+		400,
+		"KeyTooLongError",
+		"<Size>1025</Size>",
+	)
 }
 
 func TestBucketConfigurationValidation(t *testing.T) {
@@ -63,9 +113,15 @@ func TestBucketConfigurationValidation(t *testing.T) {
 	const path = "http://example.test/settings?lifecycle"
 	const body = "<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
 	for _, mode := range []string{"all_storage_classes_128K", "varies_by_storage_class"} {
-		w := doRequest(h, newRequest("PUT", path, body, map[string]string{transitionSizeHeader: mode}))
+		w := doRequest(
+			h,
+			newRequest("PUT", path, body, map[string]string{transitionSizeHeader: mode}),
+		)
 		requireStatus(t, w, 200)
-		bad := doRequest(h, newRequest("PUT", path, body, map[string]string{transitionSizeHeader: "bogus"}))
+		bad := doRequest(
+			h,
+			newRequest("PUT", path, body, map[string]string{transitionSizeHeader: "bogus"}),
+		)
 		requireStatus(t, bad, 400)
 		get := doRequest(h, newRequest("GET", path, "", nil))
 		if get.Header().Get(transitionSizeHeader) != mode {
@@ -78,7 +134,10 @@ func allowSSECForTest(t *testing.T, b *backend.Backend, bucket string) {
 	t.Helper()
 	rule := defaultEncryptionRule()
 	rule.BlockedEncryptionTypes.Types = []string{"NONE"}
-	if err := b.PutBucketEncryption(bucket, &backend.ServerSideEncryptionConfiguration{Rules: []backend.ServerSideEncryptionRule{rule}}); err != nil {
+	if err := b.PutBucketEncryption(
+		bucket,
+		&backend.ServerSideEncryptionConfiguration{Rules: []backend.ServerSideEncryptionRule{rule}},
+	); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -104,11 +163,14 @@ func TestBucketEncryptionPolicy(t *testing.T) {
 		}
 	}
 	requireStatus(t, doRequest(h, newRequest("DELETE", url, "", nil)), 204)
-	w := doRequest(h, newRequest("PUT", "http://example.test/customer-key/key", "data", map[string]string{
-		"x-amz-server-side-encryption-customer-algorithm": "AES256",
-		"x-amz-server-side-encryption-customer-key":       "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-		"x-amz-server-side-encryption-customer-key-MD5":   "cLyPS3KoaSFGi/joRB3OUQ==",
-	}))
+	w := doRequest(
+		h,
+		newRequest("PUT", "http://example.test/customer-key/key", "data", map[string]string{
+			"x-amz-server-side-encryption-customer-algorithm": "AES256",
+			"x-amz-server-side-encryption-customer-key":       "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			"x-amz-server-side-encryption-customer-key-MD5":   "cLyPS3KoaSFGi/joRB3OUQ==",
+		}),
+	)
 	requireStatus(t, w, 403)
 	requireS3ErrorCode(t, w, "AccessDenied")
 }
@@ -148,7 +210,15 @@ func TestEnforcedObjectACLAccess(t *testing.T) {
 	h, _ := newTestHandler(t)
 	req := func(method, path, user, acl string, status int, code string) {
 		t.Helper()
-		w := doRequest(h, newRequest(method, "http://example.test/acl-default"+path, "", map[string]string{"Authorization": authHeader(user), "x-amz-acl": acl}))
+		w := doRequest(
+			h,
+			newRequest(
+				method,
+				"http://example.test/acl-default"+path,
+				"",
+				map[string]string{"Authorization": authHeader(user), "x-amz-acl": acl},
+			),
+		)
 		requireStatus(t, w, status)
 		if code != "" {
 			requireS3ErrorCode(t, w, code)
@@ -173,19 +243,32 @@ func TestGetUploadPartLifecycle(t *testing.T) {
 	if err := b.CreateBucket(name); err != nil {
 		t.Fatal(err)
 	}
-	u, err := b.CreateMultipartUpload(name, "key", backend.CreateMultipartUploadOptions{ChecksumAlgorithm: "CRC32"})
+	u, err := b.CreateMultipartUpload(
+		name,
+		"key",
+		backend.CreateMultipartUploadOptions{ChecksumAlgorithm: "CRC32"},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	read := func(key, span string, status int, state, body string) {
 		t.Helper()
-		w := doRequest(h, newRequest("GET", "http://example.test/"+name+"/"+key+"?part&partNumber=1&uploadId="+u.UploadId, "", map[string]string{"Range": span, "x-amz-checksum-mode": "ENABLED"}))
+		w := doRequest(
+			h,
+			newRequest(
+				"GET",
+				"http://example.test/"+name+"/"+key+"?part&partNumber=1&uploadId="+u.UploadId,
+				"",
+				map[string]string{"Range": span, "x-amz-checksum-mode": "ENABLED"},
+			),
+		)
 		requireStatus(t, w, status)
 		if status >= 400 {
 			requireS3ErrorCode(t, w, body)
 			return
 		}
-		if w.Header().Get("x-amz-multipart-upload-status") != state || w.Body.String() != body || (w.Header().Get("x-amz-checksum-crc32") != "") != (body == "hello") {
+		if w.Header().Get("x-amz-multipart-upload-status") != state || w.Body.String() != body ||
+			(w.Header().Get("x-amz-checksum-crc32") != "") != (body == "hello") {
 			t.Fatalf("headers=%v body=%s", w.Header(), w.Body.String())
 		}
 	}
@@ -199,7 +282,12 @@ func TestGetUploadPartLifecycle(t *testing.T) {
 	read("key", "bytes=0-2,4-", 400, "", "InvalidArgument")
 	read("key", "bytes=2-", 206, "IN_PROGRESS", "llo")
 	read("key", "", 200, "IN_PROGRESS", "hello")
-	if _, err := b.CompleteMultipartUpload(name, "key", u.UploadId, []backend.CompletePart{{PartNumber: 1, ETag: p.ETag}}); err != nil {
+	if _, err := b.CompleteMultipartUpload(
+		name,
+		"key",
+		u.UploadId,
+		[]backend.CompletePart{{PartNumber: 1, ETag: p.ETag}},
+	); err != nil {
 		t.Fatal(err)
 	}
 	read("key", "bytes=-9", 206, "COMPLETED", "hello")
@@ -212,13 +300,28 @@ func TestPublicACLRejectedBeforeObjectWrite(t *testing.T) {
 	mustCreateBucket(t, b, "acl-source")
 	b.SetBucketOwner("acl-source", "test")
 	mustPutObject(t, b, "acl-source", "source", "data")
-	if err := b.CreateGeneralBucket(bucket, backend.CreateBucketOptions{Owner: "test", Ownership: backend.ObjectOwnershipObjectWriter}); err != nil {
+	if err := b.CreateGeneralBucket(
+		bucket,
+		backend.CreateBucketOptions{Owner: "test", Ownership: backend.ObjectOwnershipObjectWriter},
+	); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ method, path, source string }{
 		{"PUT", "put", ""}, {"PUT", "copy", "/acl-source/source"}, {"POST", "multi?uploads", ""},
 	} {
-		w := doRequest(h, newRequest(tc.method, "http://example.test/"+bucket+"/"+tc.path, "", map[string]string{"x-amz-acl": "public-read", "Authorization": authHeader("test"), "x-amz-copy-source": tc.source}))
+		w := doRequest(
+			h,
+			newRequest(
+				tc.method,
+				"http://example.test/"+bucket+"/"+tc.path,
+				"",
+				map[string]string{
+					"x-amz-acl":         "public-read",
+					"Authorization":     authHeader("test"),
+					"x-amz-copy-source": tc.source,
+				},
+			),
+		)
 		requireStatus(t, w, 403)
 		requireS3ErrorCode(t, w, "AccessDenied")
 		if !strings.Contains(w.Body.String(), blockedPublicACL) {
@@ -226,7 +329,15 @@ func TestPublicACLRejectedBeforeObjectWrite(t *testing.T) {
 		}
 	}
 	for _, suffix := range []string{"?uploads", "?list-type=2"} {
-		w := doRequest(h, newRequest("GET", "http://example.test/"+bucket+suffix, "", map[string]string{"Authorization": authHeader("test")}))
+		w := doRequest(
+			h,
+			newRequest(
+				"GET",
+				"http://example.test/"+bucket+suffix,
+				"",
+				map[string]string{"Authorization": authHeader("test")},
+			),
+		)
 		requireStatus(t, w, 200)
 		if strings.Contains(w.Body.String(), "<Key>") {
 			t.Fatalf("failed request published data: %s", w.Body.String())

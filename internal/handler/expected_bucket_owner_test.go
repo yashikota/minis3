@@ -125,7 +125,15 @@ func TestMalformedExpectedOwner(t *testing.T) {
 	h, b := newTestHandler(t)
 	mustCreateBucket(t, b, "expected-owner")
 	for _, owner := range []string{"not-an-account", "12345678901", "12345678901x"} {
-		w := doRequest(h, newRequest("GET", "http://example.test/expected-owner?lifecycle", "", map[string]string{"x-amz-expected-bucket-owner": owner}))
+		w := doRequest(
+			h,
+			newRequest(
+				"GET",
+				"http://example.test/expected-owner?lifecycle",
+				"",
+				map[string]string{"x-amz-expected-bucket-owner": owner},
+			),
+		)
 		requireStatus(t, w, 400)
 		requireS3ErrorCode(t, w, "InvalidBucketOwnerAWSAccountID")
 	}

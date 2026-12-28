@@ -27,7 +27,7 @@ type KMSSettings struct {
 	SSEKMSEncryptionContext string
 }
 
-func (k *KMSRegistry) create(scope, description, spec, usage, manager string) KMSKey {
+func (k *KMSRegistry) create(scope, description, spec, usage, manager, id string) KMSKey {
 	if k.keys == nil {
 		k.keys = make(map[string]KMSKey)
 		k.aliases = make(map[string]string)
@@ -38,11 +38,24 @@ func (k *KMSRegistry) create(scope, description, spec, usage, manager string) KM
 	if usage == "" {
 		usage = "ENCRYPT_DECRYPT"
 	}
-	raw := generateRandomID(16)
-	id := fmt.Sprintf("%s-%s-4%s-8%s-%s", raw[:8], raw[8:12], raw[13:16], raw[17:20], raw[20:])
+	if id == "" {
+		id = NewUUID()
+	}
 	arn := scope + "key/" + id
 	parts := strings.Split(strings.TrimSuffix(scope, ":"), ":")
-	key := KMSKey{AWSAccountId: parts[len(parts)-1], KeyId: id, Arn: arn, Description: description, KeyState: "Enabled", Enabled: true, KeySpec: spec, KeyUsage: usage, KeyManager: manager, Origin: "AWS_KMS", CreationDate: time.Now().Unix()}
+	key := KMSKey{
+		AWSAccountId: parts[len(parts)-1],
+		KeyId:        id,
+		Arn:          arn,
+		Description:  description,
+		KeyState:     "Enabled",
+		Enabled:      true,
+		KeySpec:      spec,
+		KeyUsage:     usage,
+		KeyManager:   manager,
+		Origin:       "AWS_KMS",
+		CreationDate: time.Now().Unix(),
+	}
 	k.keys[arn] = key
 	return key
 }
@@ -54,7 +67,7 @@ func (k *KMSRegistry) Create(scope, description, spec, usage string) KMSKey {
 func (k *KMSRegistry) CreateWithPolicy(scope, description, spec, usage, policy string) KMSKey {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	key := k.create(scope, description, spec, usage, "CUSTOMER")
+	key := k.create(scope, description, spec, usage, "CUSTOMER", "")
 	key.Policy = policy
 	k.keys[key.Arn] = key
 	return key
@@ -73,8 +86,16 @@ func (k *KMSRegistry) SetPolicy(scope, id, policy string) bool {
 }
 
 func (key KMSKey) ExplicitDeny(principal *PolicyPrincipal, action string) string {
-	if EvaluateBucketPolicy(key.Policy, PolicyEvalContext{Principal: principal, Action: action, Resource: key.Arn}) {
-		return fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %s with an explicit deny in a resource-based policy", principal.ARN, action, key.Arn)
+	if EvaluateBucketPolicy(
+		key.Policy,
+		PolicyEvalContext{Principal: principal, Action: action, Resource: key.Arn},
+	) {
+		return fmt.Sprintf(
+			"User: %s is not authorized to perform: %s on resource: %s with an explicit deny in a resource-based policy",
+			principal.ARN,
+			action,
+			key.Arn,
+		)
 	}
 	return ""
 }
@@ -97,7 +118,7 @@ func (k *KMSRegistry) lookup(scope, id string) (KMSKey, bool) {
 	if target, ok := k.aliases[arn]; ok {
 		arn = target
 	} else if arn == scope+"alias/aws/s3" {
-		key := k.create(scope, "Default key for Amazon S3", "", "", "AWS")
+		key := k.create(scope, "Default key for Amazon S3", "", "", "AWS", "")
 		k.aliases[arn] = key.Arn
 		return key, true
 	}
@@ -148,7 +169,8 @@ func (k *KMSRegistry) Transition(scope, id, op string, days int) (KMSKey, string
 	if !ok {
 		return key, "NotFoundException"
 	}
-	if key.KeyManager == "AWS" || (key.KeyState == "PendingDeletion") != (op == "CancelKeyDeletion") {
+	if key.KeyManager == "AWS" ||
+		(key.KeyState == "PendingDeletion") != (op == "CancelKeyDeletion") {
 		return key, "KMSInvalidStateException"
 	}
 	switch op {
@@ -169,4 +191,14 @@ func (k *KMSRegistry) Transition(scope, id, op string, days int) (KMSKey, string
 	key.Enabled = key.KeyState == "Enabled"
 	k.keys[key.Arn] = key
 	return key, ""
+}
+
+// RegisterKey provisions a stable customer key identity for local clients.
+// Re-registering a key preserves its policy and state.
+func (k *KMSRegistry) RegisterKey(scope, id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.keys[scope+"key/"+id]; !ok {
+		k.create(scope, "", "", "", "CUSTOMER", id)
+	}
 }
