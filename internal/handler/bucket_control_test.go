@@ -94,12 +94,48 @@ func TestBucketSettingSchemaAndMFA(t *testing.T) {
 			t.Fatalf("missing %s in %s", want, w.Body.String())
 		}
 	}
-	call("PUT", "versioning", "<VersioningConfiguration><Status>Enabled</Status><MfaDelete>Disabled</MfaDelete></VersioningConfiguration>", 200, "")
+	call(
+		"PUT",
+		"versioning",
+		"<VersioningConfiguration><Status>Enabled</Status><MfaDelete>Disabled</MfaDelete></VersioningConfiguration>",
+		200,
+		"",
+	)
 	call("GET", "versioning", "", 200, "<MfaDelete>Disabled</MfaDelete>")
-	call("PUT", "versioning", "<VersioningConfiguration><Status>Enabled</Status><Status>Suspended</Status></VersioningConfiguration>", 400, "MalformedXML")
-	call("PUT", "ownershipControls", "<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership><Other/></Rule></OwnershipControls>", 400, "MalformedXML")
-	call("PUT", "tagging", "<Tagging><TagSet><Tag><Key>AWS:Key</Key><Value>x</Value></Tag></TagSet></Tagging>", 400, "InvalidTag")
-	call("PUT", "publicAccessBlock", "<PublicAccessBlockConfiguration><BlockPublicAcls>yes</BlockPublicAcls></PublicAccessBlockConfiguration>", 200, "")
+	call(
+		"PUT",
+		"versioning",
+		"<VersioningConfiguration><Status>Enabled</Status><Status>Suspended</Status></VersioningConfiguration>",
+		400,
+		"MalformedXML",
+	)
+	call(
+		"PUT",
+		"ownershipControls",
+		"<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership><Other/></Rule></OwnershipControls>",
+		400,
+		"MalformedXML",
+	)
+	call(
+		"PUT",
+		"tagging",
+		"<Tagging><TagSet><Tag><Key>AWS:Key</Key><Value>x</Value></Tag></TagSet></Tagging>",
+		400,
+		"InvalidTag",
+	)
+	call(
+		"PUT",
+		"publicAccessBlock",
+		"<PublicAccessBlockConfiguration><BlockPublicAcls>yes</BlockPublicAcls></PublicAccessBlockConfiguration>",
+		200,
+		"",
+	)
 	call("GET", "publicAccessBlock", "", 200, "<BlockPublicAcls>false</BlockPublicAcls>")
-	call("PUT", "publicAccessBlock", "<PublicAccessBlockConfiguration><Foo/></PublicAccessBlockConfiguration>", 400, "MalformedXML")
+	call(
+		"PUT",
+		"publicAccessBlock",
+		"<PublicAccessBlockConfiguration><Foo/></PublicAccessBlockConfiguration>",
+		400,
+		"MalformedXML",
+	)
 }

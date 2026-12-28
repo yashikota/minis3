@@ -925,13 +925,14 @@ func TestBucketOperations(t *testing.T) {
 	// 7. Test: CreateBucket with LocationConstraint
 	t.Run("CreateBucketWithLocationConstraint", func(t *testing.T) {
 		bucketName := "test-location-constraint"
+		regional := func(o *s3.Options) { o.Region = string(types.BucketLocationConstraintApNortheast1) }
 		t.Cleanup(func() {
 			client.DeleteBucket(context.TODO(), &s3.DeleteBucketInput{
 				Bucket: aws.String(bucketName),
-			})
+			}, regional)
 		})
 
-		// Create bucket with LocationConstraint (should be accepted but ignored in mock)
+		// Create bucket with LocationConstraint
 		_, err := client.CreateBucket(context.TODO(), &s3.CreateBucketInput{
 			Bucket: aws.String(bucketName),
 			CreateBucketConfiguration: &types.CreateBucketConfiguration{
@@ -942,12 +943,15 @@ func TestBucketOperations(t *testing.T) {
 			t.Fatalf("CreateBucket with LocationConstraint failed: %v", err)
 		}
 
-		// Verify bucket was created
-		_, err = client.HeadBucket(context.TODO(), &s3.HeadBucketInput{
+		// Sign the read in the region selected at creation.
+		head, err := client.HeadBucket(context.TODO(), &s3.HeadBucketInput{
 			Bucket: aws.String(bucketName),
-		})
+		}, regional)
 		if err != nil {
 			t.Fatalf("HeadBucket failed: %v", err)
+		}
+		if aws.ToString(head.BucketRegion) != "ap-northeast-1" {
+			t.Fatalf("unexpected bucket region %q", aws.ToString(head.BucketRegion))
 		}
 	})
 

@@ -36,3 +36,23 @@ func TestListEncodingConventions(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadMissingObjectMarkerHeader(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ceph bool
+		want string
+	}{{false, ""}, {true, "false"}} {
+		b := backend.New()
+		h := NewWithOptions(b, Options{Ceph: tc.ceph})
+		mustCreateBucket(t, b, "missing-key")
+		w := doRequest(
+			h,
+			newRequest("HEAD", "http://localhost/missing-key/no-such-object", "", nil),
+		)
+		requireStatus(t, w, 404)
+		if got := w.Header().Get("x-amz-delete-marker"); got != tc.want {
+			t.Fatalf("Ceph=%t header=%q want %q", tc.ceph, got, tc.want)
+		}
+	}
+}

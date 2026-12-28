@@ -773,6 +773,9 @@ func (h *Handler) objectForRead(
 		case v != "":
 			backend.WriteError(w, 404, "NoSuchVersion", "The specified version does not exist.")
 		default:
+			if h.options.Ceph && r.Method == http.MethodHead {
+				w.Header().Set("x-amz-delete-marker", "false")
+			}
 			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 		}
 		return nil
