@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var ErrReplicationConfigured = errors.New("A replication configuration is present on this bucket, so you cannot change the versioning state. To change the versioning state, first delete the replication configuration.")
+var ErrReplicationConfigured = errors.New("replication requires versioning")
 
 // ReplicationPlan pairs the round-trip XML with its validated write-time rules.
 type ReplicationPlan struct {

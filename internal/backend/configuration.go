@@ -39,7 +39,7 @@ func (b *Backend) SetConfiguration(name, kind, id, document string) error {
 	return nil
 }
 
-var ErrABACTagging = errors.New("This S3 general purpose bucket has attribute-based access control (ABAC) enabled. To add tags to this bucket, initiate a TagResource request. To delete tags from this bucket, initiate an UntagResource request.")
+var ErrABACTagging = errors.New("bucket tagging is unavailable with ABAC")
 
 func (b *Bucket) storageClass(requested string) string {
 	if requested != "" {
