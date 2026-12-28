@@ -20,6 +20,9 @@ func TestExtractMetadata(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPut, "http://example.test/bucket/key", nil)
 	r.Header.Set("X-Amz-Meta-User", "Alice")
 	r.Header.Set("x-amz-meta-note", "caf%C3%A9")
+	const encoded = "=?UTF-8?B?Y2Fmw6k=?="
+	r.Header.Set("x-amz-meta-encoded", encoded)
+	r.Header.Set("x-amz-meta-quoted", "=?UTF-8?Q?caf=C3=A9?=")
 	r.Header.Set("x-amz-meta-plus", "a+b")
 	r.Header.Set("Content-Type", "text/plain")
 
@@ -27,8 +30,12 @@ func TestExtractMetadata(t *testing.T) {
 	if metadata["user"] != "Alice" {
 		t.Fatalf("unexpected user metadata: %+v", metadata)
 	}
-	if metadata["note"] != "café" {
-		t.Fatalf("expected decoded metadata value, got %+v", metadata)
+	if metadata["note"] != "caf%C3%A9" || metadata["encoded"] != encoded ||
+		metadata["quoted"] != encoded {
+		t.Fatalf(
+			"expected normalized RFC 2047 words and unchanged percent escapes, got %+v",
+			metadata,
+		)
 	}
 	if metadata["plus"] != "a+b" {
 		t.Fatalf("plus should not be converted to space, got %+v", metadata)

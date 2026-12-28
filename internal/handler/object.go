@@ -20,15 +20,13 @@ import (
 
 // extractMetadata extracts x-amz-meta-* headers from the request.
 // AWS S3 lowercases all metadata keys, so we do the same for compatibility.
-// Non-ASCII values may be URL-encoded by AWS SDK, so we decode them.
+// Normalize RFC 2047 words to a mail-safe representation. Ordinary ASCII
+// values (including percent escapes) are not URL query parameters.
 func extractMetadata(r *http.Request) map[string]string {
 	metadata := make(map[string]string)
 	for key, values := range r.Header {
-		lowerKey := strings.ToLower(key)
-		if strings.HasPrefix(lowerKey, "x-amz-meta-") && len(values) > 0 {
-			// Extract the key portion after "x-amz-meta-" and lowercase it
-			// This matches AWS S3 behavior which lowercases all metadata keys
-			metaKey := strings.ToLower(key[len("X-Amz-Meta-"):])
+		metaKey, ok := strings.CutPrefix(strings.ToLower(key), "x-amz-meta-")
+		if ok && len(values) > 0 {
 			value := strings.Join(values, ",")
 			// RFC 2047 encoding preserves raw Latin-1 metadata in the stored
 			// representation and on subsequent HEAD and GET responses.
@@ -37,23 +35,9 @@ func extractMetadata(r *http.Request) map[string]string {
 				for i, c := range []byte(value) {
 					runes[i] = rune(c)
 				}
-				value = strings.ReplaceAll(
-					mime.QEncoding.Encode("UTF-8", string(runes)),
-					"=?UTF-8?q?",
-					"=?UTF-8?Q?",
-				)
-				metadata[metaKey] = value
-				continue
-			}
-			if decoded, err := new(mime.WordDecoder).DecodeHeader(value); err == nil {
-				value = decoded
-			}
-			// Decode only percent-encoded values to avoid converting literal '+' into spaces.
-			// AWS SDKs may encode non-ASCII metadata values like "Hello+World%C3%A9".
-			if strings.Contains(value, "%") {
-				if decoded, err := url.QueryUnescape(value); err == nil {
-					value = decoded
-				}
+				value = encodeMetadataWord(string(runes), mime.QEncoding)
+			} else if decoded, err := new(mime.WordDecoder).DecodeHeader(value); err == nil && decoded != value {
+				value = encodeMetadataWord(decoded, mime.BEncoding)
 			}
 			metadata[metaKey] = value
 		}
@@ -62,6 +46,15 @@ func extractMetadata(r *http.Request) map[string]string {
 		return nil
 	}
 	return metadata
+}
+
+func encodeMetadataWord(text string, encoding mime.WordEncoder) string {
+	encoded := encoding.Encode("UTF-8", text)
+	return strings.ReplaceAll(
+		encoded,
+		"=?UTF-8?"+string(encoding)+"?",
+		"=?UTF-8?"+strings.ToUpper(string(encoding))+"?",
+	)
 }
 
 // setMetadataHeaders sets x-amz-meta-* response headers without Go's canonicalization.
