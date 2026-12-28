@@ -14,6 +14,9 @@ tasks:
 
   test:
     desc: "All Tests"
+    preconditions: &aws-cli
+      - sh: command -v aws >/dev/null
+        msg: "Install AWS CLI v2 and put aws on PATH for the Behavioral checks. AWS credentials are not required."
     cmds:
       - task: unit-test
       - task: sdk-test
@@ -22,6 +25,7 @@ tasks:
 
   aws-eval:
     desc: "Run both AWS S3 evaluations"
+    preconditions: *aws-cli
     cmds:
       - task: aws-eval-wire
       - task: aws-eval-behavioral
@@ -34,6 +38,7 @@ tasks:
 
   aws-eval-behavioral:
     desc: "Run AWS S3 behavioral checks"
+    preconditions: *aws-cli
     cmds:
       - task: aws-eval-run
         vars: {KIND: behavioral}

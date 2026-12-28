@@ -252,7 +252,7 @@ The following integrations run in memory and never provision AWS resources.
 
 ### AWS S3 evaluation
 
-The AWS tasks use the same pinned [AWS Emulator Evaluation Suite](https://github.com/aws/aws-emulator-evaluation-suite) as CI. Run them on Linux with Git, Go, Python 3, OpenSSL and uv installed. The first run downloads the suite and its locked dependencies into `.aws-eval/`. Tests run against fresh local minis3 servers and require no AWS credentials. Allow extra time for large copies and session expiration checks.
+The AWS tasks use the same pinned [AWS Emulator Evaluation Suite](https://github.com/aws/aws-emulator-evaluation-suite) as CI. Run them on Linux with Git, Go, Python 3, OpenSSL and uv installed. Behavioral checks also require [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) on your PATH. The first run downloads the suite and its locked dependencies into `.aws-eval/`. Tests run against fresh local minis3 servers and require no AWS credentials. Allow extra time for large copies and session expiration checks.
 
 Open `.aws-eval/results/{wire,behavioral}/summary.json` for counts or see the adjacent `verdicts.json` and `reports/` for individual results. The badges show passing cases divided by all cases on main. Each Wire fixture counts once, regardless of its number of steps. As in CI, individual AWS mismatches are reported without failing the task. Setup failures and runs with no passing cases fail the task.
 
