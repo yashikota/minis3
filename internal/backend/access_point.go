@@ -53,11 +53,17 @@ func (b *Backend) CreateAccessPoint(
 	if _, ok := b.accessPoints[arn]; ok {
 		return AccessPoint{}, ErrBucketAlreadyOwnedByYou
 	}
+	alias := generateRandomID(16) + suffix
+	if service == "s3" {
+		// The alias lives in the bucket DNS namespace. Keep the full
+		// metadata token even when a long name needs shortening.
+		alias = name[:min(len(name), 63-len(alias)-1)] + "-" + alias
+	}
 	p := AccessPoint{
 		Tags:            snapshot(tags),
 		Name:            name,
 		Bucket:          bucket,
-		Alias:           strings.ToLower(generateRandomID(16)) + suffix,
+		Alias:           alias,
 		AccessPointArn:  arn,
 		BucketAccountId: account,
 		NetworkOrigin:   "Internet",

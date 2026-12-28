@@ -164,7 +164,14 @@ New uploads default to SSE-S3 (`AES256`). Use the continuation token returned by
 
 Use `http://localhost:9191/.website/<bucket>/` on the server port for anonymous S3 website reads. Only GET and HEAD are supported. The normal REST endpoint continues to serve stored objects without applying website routing rules.
 
-Directory buckets support zonal names, sessions, listings and atomic `RenameObject` requests. Local IAM roles and STS sessions model a subset of authorization. Replication runs synchronously between local versioned buckets, using rule filters, priority and local IAM permissions. No AWS resources are provisioned and notifications are not delivered to external messaging services.
+Directory buckets support zonal names, sessions, listings and atomic `RenameObject` requests. S3 Control supports local access points and bucket resource tags. For SDKs that prefix the endpoint host with an account ID or access point name, use a resolvable loopback domain such as `localhost` and include `*.localhost` in the TLS certificate.
+
+The following integrations run in memory and never provision AWS resources.
+
+- IAM and STS model a subset of users, roles, permissions and sessions. Replication runs synchronously between local versioned buckets, using rule filters, priority and local IAM permissions.
+- Event notifications can reach local SQS queues. Lambda destinations store records locally without executing function code. No external messages are sent.
+- CloudFormation supports a subset of templates for S3 buckets, bucket policies and IAM roles. Updates can change supported properties in place. Bucket renames require retaining the old bucket.
+- S3 Metadata models table configuration and table identity. It does not populate queryable tables with object data.
 
 ### Selected operations by category
 

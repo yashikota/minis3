@@ -38,10 +38,19 @@ func TestAccessPointLifetime(t *testing.T) {
 	p, ok := b.AccessPoint(
 		"arn:aws:s3:us-east-1:" + backend.DefaultAccountID + ":accesspoint/reports",
 	)
-	if !ok || !strings.HasSuffix(p.Alias, "-s3alias") {
+	if !ok || !strings.HasPrefix(p.Alias, "reports-") || !strings.HasSuffix(p.Alias, "-s3alias") {
 		t.Fatal(p)
 	}
 	r := newRequest("GET", "http://example.test/"+p.Alias+"/file", "", nil)
+	w := httptest.NewRecorder()
+	if _, ok := h.accessPointPath(w, r); ok {
+		t.Fatal("accepted an anonymous access point request")
+	}
+	requireStatus(t, w, 403)
+	r.Header.Set(
+		"Authorization",
+		"AWS4-HMAC-SHA256 Credential=test/20260201/us-east-1/s3/aws4_request",
+	)
 	if path, ok := h.accessPointPath(
 		httptest.NewRecorder(),
 		r,

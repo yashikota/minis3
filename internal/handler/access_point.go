@@ -132,6 +132,14 @@ func (h *Handler) accessPointPath(w http.ResponseWriter, r *http.Request) (strin
 		}
 	}
 	if p, found := h.backend.AccessPoint(lookup); found {
+		// Public bucket policies do not allow anonymous access via an
+		// access point. Both signed and presigned requests require SigV4.
+		region, service := signingScope(r)
+		if region == "" || (service != "s3" && service != "s3express") ||
+			extractAccessKey(r) == "" {
+			backend.WriteError(w, 403, "AccessDenied", "Access Denied")
+			return "", false
+		}
 		if key == "" && (r.Method == "DELETE" || r.Method == "PUT") {
 			writeMethodNotAllowed(w)
 			return "", false
