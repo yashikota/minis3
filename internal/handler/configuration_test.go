@@ -190,7 +190,7 @@ func TestBucketNotificationConfiguration(t *testing.T) {
 	put(strings.Replace(rule, "<Event>s3:ObjectCreated:*</Event>", "", 1), true, "MalformedXML")
 	nested := strings.NewReplacer("q1", "q2", "images/", "images/new/", ":*", ":Put").Replace(rule)
 	put(rule+nested, true, "InvalidArgument")
-	if got := read(); !strings.Contains(got, rule) {
+	if got := read(); !strings.Contains(got, strings.Replace(rule, "prefix", "Prefix", 1)) {
 		t.Fatal(got)
 	}
 	put(rule+strings.Replace(nested, "images/new/", "videos/", 1), true, "")

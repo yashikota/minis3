@@ -453,6 +453,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 
 	addVersionToObject(bucket, key, obj)
 	b.replicateLocked(bucket, obj)
+	b.notifyLocked(bucket, obj, "ObjectCreated:CompleteMultipartUpload")
 
 	// Clean up the upload
 	delete(b.uploads, uploadId)

@@ -413,6 +413,7 @@ func (b *Backend) PutObject(
 
 	addVersionToObject(bucket, key, obj)
 	b.replicateLocked(bucket, obj)
+	b.notifyLocked(bucket, obj, "ObjectCreated:Put")
 
 	return snapshot(obj), nil
 }
@@ -575,6 +576,7 @@ func (b *Backend) DeleteObjectChecked(bucketName, key, versionId string, bypassG
 			return nil, ErrObjectLocked
 		}
 
+		b.notifyLocked(bucket, deletedObj, "ObjectRemoved:Delete")
 		versions.Versions = newVersions
 
 		// Update IsLatest for remaining versions
@@ -595,10 +597,9 @@ func (b *Backend) DeleteObjectChecked(bucketName, key, versionId string, bypassG
 	}
 
 	// No versionId specified: create delete marker or physically delete
+	removed := deleteTarget(versions, "")
 	result := createDeleteMarkerUnlocked(bucket, key)
-	if result.IsDeleteMarker {
-		b.replicateLocked(bucket, result.DeletedObject)
-	}
+	b.recordRemovalLocked(bucket, removed, result)
 	return snapshot(result), nil
 }
 
@@ -830,6 +831,7 @@ func (b *Backend) CopyObject(
 
 	addVersionToObject(dstBkt, dstKey, obj)
 	b.replicateLocked(dstBkt, obj)
+	b.notifyLocked(dstBkt, obj, "ObjectCreated:Copy")
 
 	return snapshot(obj), actualVersionId, nil
 }
@@ -953,6 +955,7 @@ func (b *Backend) DeleteObjects(
 				continue
 			}
 
+			b.notifyLocked(bucket, foundObj, "ObjectRemoved:Delete")
 			versions.Versions = newVersions
 
 			// Update IsLatest for remaining versions
@@ -967,9 +970,7 @@ func (b *Backend) DeleteObjects(
 		} else {
 			// No VersionId specified: create delete marker or physically delete
 			deleteResult := createDeleteMarkerUnlocked(bucket, obj.Key)
-			if deleteResult.IsDeleteMarker {
-				b.replicateLocked(bucket, deleteResult.DeletedObject)
-			}
+			b.recordRemovalLocked(bucket, targetObj, deleteResult)
 			if deleteResult != nil {
 				result.DeleteMarker = deleteResult.IsDeleteMarker
 				if deleteResult.IsDeleteMarker {

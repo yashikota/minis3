@@ -71,6 +71,9 @@ func (rule notificationRule) validateDestination() *configurationError {
 	default:
 		return malformedConfig
 	}
+	if service == "sqs" && strings.HasSuffix(arn, ".fifo") {
+		return invalidNotification("Queue", &arn, "FIFO SQS queues are not supported.")
+	}
 	if !strings.HasPrefix(arn, "arn:") || strings.Count(arn, ":") < 5 {
 		return invalidNotification(strings.TrimSuffix(rule.XMLName.Local, "Configuration"), &arn, "The ARN could not be parsed")
 	}
@@ -116,7 +119,7 @@ func (rule notificationRule) match() (eventMatch, *configurationError) {
 	return m, nil
 }
 
-func parseNotification(r *http.Request) (string, *configurationError) {
+func (h *Handler) putNotifications(r *http.Request, name string) *configurationError {
 	var doc struct {
 		XMLName                  xml.Name `xml:"NotificationConfiguration"`
 		EventBridgeConfiguration *struct{}
@@ -124,13 +127,14 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 	}
 	d := xml.NewDecoder(r.Body)
 	if d.Decode(&doc) != nil || d.Decode(&struct{}{}) != io.EOF {
-		return "", malformedConfig
+		return malformedConfig
 	}
 	ids := map[string]bool{}
 	var matches []eventMatch
+	var rules []backend.Notification
 	for _, rule := range doc.Rules {
 		if len(rule.Event) == 0 || len(rule.Unknown) != 0 {
-			return "", malformedConfig
+			return malformedConfig
 		}
 	}
 	for i := range doc.Rules {
@@ -139,58 +143,87 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 			rule.ID = rand.Text()
 		}
 		if len(rule.ID) > 255 {
-			return "", invalidNotification("Id", &rule.ID, "ID length exceeded allowed limit of 255")
+			return invalidNotification("Id", &rule.ID, "ID length exceeded allowed limit of 255")
 		}
 		if err := rule.validateDestination(); err != nil {
-			return "", err
+			return err
 		}
 		for _, event := range rule.Event {
 			if !supportedNotificationEvent(event) {
-				return "", invalidNotification("Event", &event, "The event is not supported for notifications")
+				return invalidNotification("Event", &event, "The event is not supported for notifications")
 			}
 		}
-		m, err := rule.match()
-		if err == malformedConfig {
-			return "", err
+	}
+	for _, rule := range doc.Rules {
+		if rule.ID == "" {
+			continue
 		}
 		if ids[rule.ID] {
-			return "", invalidNotification("Id", &rule.ID, "Same ID used for multiple configurations. IDs must be unique.")
+			return invalidNotification("Id", &rule.ID, "Same ID used for multiple configurations. IDs must be unique.")
 		}
 		ids[rule.ID] = true
+
+	}
+	for i := range doc.Rules {
+		rule := &doc.Rules[i]
+		m, err := rule.match()
 		if err != nil {
-			return "", err
+			return err
 		}
 		for _, event := range rule.Event {
 			m.event = event
 			for _, previous := range matches {
 				if previous.overlaps(m) {
 					if previous.prefix == "" && previous.suffix == "" && m.prefix == "" && m.suffix == "" {
-						return "", invalidNotification("Event", new(previous.event+", "+event), "Configurations overlap. Configurations on the same bucket cannot share a common event type.")
+						return invalidNotification("Event", new(previous.event+", "+event), "Configurations overlap. Configurations on the same bucket cannot share a common event type.")
 					}
-					return "", invalidNotification("FilterRule", nil, "Configuration is ambiguously defined. Cannot have overlapping suffixes in two rules if the prefixes are overlapping for the same event type.")
+					return invalidNotification("FilterRule", nil, "Configuration is ambiguously defined. Cannot have overlapping suffixes in two rules if the prefixes are overlapping for the same event type.")
 				}
 			}
 			matches = append(matches, m)
 		}
-	}
-	// minis3 has no SNS, SQS or Lambda destinations to receive a test message.
-	if len(doc.Rules) > 0 && !strings.EqualFold(r.Header.Get("x-amz-skip-destination-validation"), "true") {
-		err := invalidNotification("", nil, "Unable to validate the following destination configurations")
-		first := doc.Rules[0]
-		switch {
-		case len(first.Queue) > 0:
-			err.ArgumentName1, err.ArgumentValue1 = first.Queue[0], "The destination queue does not exist"
-		case len(first.Topic) > 0:
-			err.ArgumentName1, err.ArgumentValue1 = first.Topic[0], "Permissions on the destination topic do not allow S3 to publish notifications from this bucket"
-		default:
-			err.ArgumentName1, err.ArgumentValue1 = first.CloudFunction[0]+", null", "Not authorized to invoke function ["+first.CloudFunction[0]+"]"
+		if rule.Filter != nil {
+			for i, f := range rule.Filter.Rules {
+				rule.Filter.Rules[i].Name = strings.ToUpper(f.Name[:1]) + strings.ToLower(f.Name[1:])
+			}
 		}
-		return "", err
+		var arn string
+		switch {
+		case len(rule.Queue) > 0:
+			arn = rule.Queue[0]
+		case len(rule.Topic) > 0:
+			arn = rule.Topic[0]
+		default:
+			arn = rule.CloudFunction[0]
+		}
+		rules = append(rules, backend.Notification{ID: rule.ID, Destination: arn, Events: rule.Event, Prefix: m.prefix, Suffix: m.suffix})
 	}
 	doc.XMLName.Space = backend.S3Xmlns
 	data, err := xml.Marshal(doc)
 	if err != nil {
-		return "", malformedConfig
+		return malformedConfig
 	}
-	return string(data), nil
+	skip := strings.EqualFold(r.Header.Get("x-amz-skip-destination-validation"), "true")
+	arn, err := h.backend.SetNotifications(name, string(data), rules, skip)
+	if err == nil {
+		return nil
+	}
+	if err == backend.ErrBucketNotFound {
+		return &configurationError{Code: "NoSuchBucket", Message: "The specified bucket does not exist"}
+	}
+	failure := invalidNotification("", nil, "Unable to validate the following destination configurations")
+	failure.ArgumentName1 = arn
+	switch strings.SplitN(arn, ":", 4)[2] {
+	case "sqs":
+		failure.ArgumentValue1 = "The destination queue does not exist"
+		if h.backend.DestinationAttributes(arn, nil, nil) != nil {
+			failure.ArgumentValue1 = "Permissions on the destination queue do not allow S3 to publish notifications from this bucket"
+		}
+	case "sns":
+		failure.ArgumentValue1 = "Permissions on the destination topic do not allow S3 to publish notifications from this bucket"
+	default:
+		failure.ArgumentName1 = arn + ", null"
+		failure.ArgumentValue1 = "Not authorized to invoke function [" + arn + "]"
+	}
+	return failure
 }

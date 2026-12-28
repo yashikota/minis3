@@ -47,6 +47,10 @@ func run(args []string) error {
 	}
 
 	b := backend.New()
+	// Match the external key ARNs configured in s3tests.conf.
+	for _, id := range []string{"ae140778-f154-464f-8001-d73b49d76f01", "ae140778-f154-464f-8001-d73b49d76f02"} {
+		b.KMS.RegisterKey("arn:aws:kms:us-east-1:"+backend.DefaultAccountID+":", id)
+	}
 	h := handler.NewWithOptions(b, handler.Options{LegacyBucketDefaults: true, Ceph: true})
 
 	listener, err := listenFn("tcp", *addr)

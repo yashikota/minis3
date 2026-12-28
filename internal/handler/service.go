@@ -19,7 +19,16 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 		writeIAMError(w, 403, "AccessDenied", "Access denied")
 		return
 	}
+	if op, ok := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "AmazonSQS."); ok && r.Method == http.MethodPost {
+		h.handleQueue(w, r, op)
+		return
+	}
 	if action != "" {
+		switch action {
+		case "CreateTopic", "SetTopicAttributes", "DeleteTopic":
+			h.handleTopic(w, r, action)
+			return
+		}
 		if action == "DescribeAvailabilityZones" {
 			describeAvailabilityZones(w, r)
 			return

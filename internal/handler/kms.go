@@ -11,7 +11,8 @@ import (
 	"github.com/yashikota/minis3/internal/backend"
 )
 
-func (h *Handler) kmsScope(r *http.Request) string {
+func (h *Handler) kmsScope(r *http.Request) string { return h.serviceScope(r, "kms") }
+func (h *Handler) serviceScope(r *http.Request, service string) string {
 	region, _ := signingScope(r)
 	if region == "" {
 		region = "us-east-1"
@@ -21,7 +22,7 @@ func (h *Handler) kmsScope(r *http.Request) string {
 	if account == "" || p.CanonicalID == backend.DefaultOwner().ID {
 		account = backend.DefaultAccountID
 	}
-	return "arn:aws:kms:" + region + ":" + account + ":"
+	return "arn:aws:" + service + ":" + region + ":" + account + ":"
 }
 
 func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {

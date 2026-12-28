@@ -108,6 +108,18 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		h.handleBucketSetting(w, r, bucket, c)
 		return
 	}
+	if c.query == "notification" && r.Method == http.MethodPut {
+		if err := h.putNotifications(r, name); err != nil {
+			status := 400
+			if err.Code == "NoSuchBucket" {
+				status = 404
+			}
+			backend.WriteDetailedError(w, status, *err)
+			return
+		}
+		w.WriteHeader(200)
+		return
+	}
 	if r.Method == http.MethodGet {
 		configs := bucket.Configurations[c.query]
 		if c.listRoot != "" && id == "" {
@@ -115,6 +127,9 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 			return
 		}
 		document, ok := configs[id]
+		if c.query == "notification" && bucket.NotificationDocument != "" {
+			document, ok = bucket.NotificationDocument, true
+		}
 		if c.query == "replication" && bucket.Replication != nil {
 			document, ok = bucket.Replication.Document, true
 		}

@@ -34,10 +34,12 @@ type IAMAccessKey struct {
 
 // Backend holds the state of the S3 world.
 type Backend struct {
-	KMS     KMSRegistry
-	mu      sync.RWMutex
-	buckets map[string]*Bucket
-	uploads map[string]*MultipartUpload // key: uploadId
+	destinations map[string]*destination
+	sequence     uint64
+	KMS          KMSRegistry
+	mu           sync.RWMutex
+	buckets      map[string]*Bucket
+	uploads      map[string]*MultipartUpload // key: uploadId
 	// uploadSeq orders generated upload IDs (see generateUploadIdLocked).
 	uploadSeq uint64
 	// completedUploads remembers recently completed uploads so a repeated
@@ -57,6 +59,8 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	Notifications           []Notification
+	NotificationDocument    string
 	Replication             *ReplicationPlan
 	Metadata                *BucketMetadata
 	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
@@ -624,4 +628,13 @@ func writeErrorResponse(w http.ResponseWriter, code int, resp ErrorResponse, xml
 // WriteDetailedError includes operation-specific fields in the S3 error document.
 func WriteDetailedError(w http.ResponseWriter, status int, resp ErrorResponse) {
 	writeErrorResponse(w, status, resp, xml.Marshal, log.Fatalf)
+}
+
+// NewUUID returns a random version 4 identifier for AWS resources.
+func NewUUID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 }
