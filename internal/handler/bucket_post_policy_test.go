@@ -734,22 +734,47 @@ func TestVerifyPostPolicySignature(t *testing.T) {
 	_, _ = mac.Write([]byte(policy))
 	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 
-	if !verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), "minis3-access-key", signature, policy) {
+	if !verifyPostPolicySignature(
+		httptest.NewRequest("POST", "/", nil),
+		"minis3-access-key",
+		signature,
+		policy,
+	) {
 		t.Fatal("expected signature verification to pass")
 	}
-	if verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), "minis3-access-key", signature+"x", policy) {
+	if verifyPostPolicySignature(
+		httptest.NewRequest("POST", "/", nil),
+		"minis3-access-key",
+		signature+"x",
+		policy,
+	) {
 		t.Fatal("expected signature verification to fail with invalid signature")
 	}
-	if verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), "unknown-access-key", signature, policy) {
+	if verifyPostPolicySignature(
+		httptest.NewRequest("POST", "/", nil),
+		"unknown-access-key",
+		signature,
+		policy,
+	) {
 		t.Fatal("expected signature verification to fail with unknown access key")
 	}
 	if !verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), "", "", "") {
 		t.Fatal("expected anonymous POST policy signature check to pass")
 	}
-	if verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), "minis3-access-key", "", policy) {
+	if verifyPostPolicySignature(
+		httptest.NewRequest("POST", "/", nil),
+		"minis3-access-key",
+		"",
+		policy,
+	) {
 		t.Fatal("expected empty signature to fail")
 	}
-	if verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), "minis3-access-key", signature, "") {
+	if verifyPostPolicySignature(
+		httptest.NewRequest("POST", "/", nil),
+		"minis3-access-key",
+		signature,
+		"",
+	) {
 		t.Fatal("expected empty policy to fail")
 	}
 }
@@ -850,7 +875,11 @@ func TestParseMultipartFormFields(t *testing.T) {
 	}
 }
 
-func validatePostPolicy(policy, bucket, key, ct string, fields map[string]string, size int64) (int, bool) {
+func validatePostPolicy(
+	policy, bucket, key, ct string,
+	fields map[string]string,
+	size int64,
+) (int, bool) {
 	if e := checkPostPolicy(policy, bucket, key, ct, fields, size); e != nil {
 		return e.status, false
 	}
@@ -860,9 +889,21 @@ func validatePostPolicy(policy, bucket, key, ct string, fields map[string]string
 func TestVerifyPostFormV4(t *testing.T) {
 	t.Parallel()
 	r := httptest.NewRequest("POST", "/", nil)
-	policy := encodePolicy(t, map[string]any{"expiration": "2099-01-01T00:00:00Z", "conditions": []any{map[string]string{"bucket": "sample"}}})
+	policy := encodePolicy(
+		t,
+		map[string]any{
+			"expiration": "2099-01-01T00:00:00Z",
+			"conditions": []any{map[string]string{"bucket": "sample"}},
+		},
+	)
 	signingKey := getSignatureKey("minis3-secret-key", "20260101", "us-east-1", "s3")
-	fields := map[string]string{"x-amz-algorithm": "AWS4-HMAC-SHA256", "x-amz-credential": "minis3-access-key/20260101/us-east-1/s3/aws4_request", "x-amz-date": "20260101T000000Z", "policy": policy, "x-amz-signature": hmacSHA256Hex(signingKey, policy)}
+	fields := map[string]string{
+		"x-amz-algorithm":  "AWS4-HMAC-SHA256",
+		"x-amz-credential": "minis3-access-key/20260101/us-east-1/s3/aws4_request",
+		"x-amz-date":       "20260101T000000Z",
+		"policy":           policy,
+		"x-amz-signature":  hmacSHA256Hex(signingKey, policy),
+	}
 	if key, e := verifyPostForm(r, fields); e != nil || key != "minis3-access-key" {
 		t.Fatalf("key %q, error %+v", key, e)
 	}

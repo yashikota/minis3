@@ -13,10 +13,22 @@ func TestUpdateObjectEncryption(t *testing.T) {
 	h, b := newTestHandler(t)
 	const bucket = "encryption-update"
 	mustCreateBucket(t, b, bucket)
-	if err := b.SetBucketVersioning(bucket, backend.VersioningEnabled, backend.MFADeleteDisabled); err != nil {
+	if err := b.SetBucketVersioning(
+		bucket,
+		backend.VersioningEnabled,
+		backend.MFADeleteDisabled,
+	); err != nil {
 		t.Fatal(err)
 	}
-	first, err := b.PutObject(bucket, "obj", []byte("initial"), backend.PutObjectOptions{StorageClass: "GLACIER", Metadata: map[string]string{"name": "value"}})
+	first, err := b.PutObject(
+		bucket,
+		"obj",
+		[]byte("initial"),
+		backend.PutObjectOptions{
+			StorageClass: "GLACIER",
+			Metadata:     map[string]string{"name": "value"},
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

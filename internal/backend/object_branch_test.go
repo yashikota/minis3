@@ -501,7 +501,10 @@ func TestCopyObjectBranches(t *testing.T) {
 		)
 	}
 	if copiedDefault.StorageClass != "STANDARD" {
-		t.Fatalf("expected destination bucket default storage class, got %q", copiedDefault.StorageClass)
+		t.Fatalf(
+			"expected destination bucket default storage class, got %q",
+			copiedDefault.StorageClass,
+		)
 	}
 	if copiedDefault.ServerSideEncryption != "aws:kms" || copiedDefault.SSEKMSKeyId != "dst-kms" {
 		t.Fatalf(

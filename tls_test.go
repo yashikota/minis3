@@ -29,7 +29,7 @@ func TestRunAddrTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, block := range map[string]*pem.Block{cert: {Type: "CERTIFICATE", Bytes: pair.Certificate[0]}, key: {Type: "PRIVATE KEY", Bytes: der}} {
-		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,13 +44,17 @@ func TestRunAddrTLS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer server.Close()
-		client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: trust, MinVersion: tls.VersionTLS12}}}
+		defer func() { _ = server.Close() }()
+		client := &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{RootCAs: trust, MinVersion: tls.VersionTLS12},
+			},
+		}
 		res, err := client.Get("https://" + server.Addr() + "/health")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		if res.StatusCode != 200 || res.TLS == nil || len(res.TLS.VerifiedChains) == 0 {
 			t.Fatalf("unexpected TLS response: %v", res)
 		}
@@ -60,7 +64,7 @@ func TestRunAddrTLS(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode != 200 || resp.TLS != nil {
 				t.Fatal(resp.Status)
 			}
@@ -70,7 +74,7 @@ func TestRunAddrTLS(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode != 400 {
 				t.Fatal(resp.Status)
 			}

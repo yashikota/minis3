@@ -310,7 +310,13 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/mp-gap/u?uploadId="+createMultipartUpload(t, h, "mp-gap", "u", map[string]string{"Authorization": authHeader("minis3-access-key")})+"&partNumber=1",
+				"http://example.test/mp-gap/u?uploadId="+createMultipartUpload(
+					t,
+					h,
+					"mp-gap",
+					"u",
+					map[string]string{"Authorization": authHeader("minis3-access-key")},
+				)+"&partNumber=1",
 				"p",
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
@@ -335,7 +341,13 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPost,
-				"http://example.test/mp-gap/noobj?uploadId="+createMultipartUpload(t, h, "mp-gap", "noobj", map[string]string{"Authorization": authHeader("minis3-access-key")}),
+				"http://example.test/mp-gap/noobj?uploadId="+createMultipartUpload(
+					t,
+					h,
+					"mp-gap",
+					"noobj",
+					map[string]string{"Authorization": authHeader("minis3-access-key")},
+				),
 				completeBody,
 				map[string]string{
 					"Authorization": authHeader("minis3-access-key"),
@@ -351,7 +363,13 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPost,
-				"http://example.test/mp-gap/exists?uploadId="+createMultipartUpload(t, h, "mp-gap", "exists", map[string]string{"Authorization": authHeader("minis3-access-key")}),
+				"http://example.test/mp-gap/exists?uploadId="+createMultipartUpload(
+					t,
+					h,
+					"mp-gap",
+					"exists",
+					map[string]string{"Authorization": authHeader("minis3-access-key")},
+				),
 				completeBody,
 				map[string]string{
 					"Authorization": authHeader("minis3-access-key"),
@@ -449,7 +467,9 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			newRequest(
 				http.MethodPost,
 				fmt.Sprintf("http://example.test/mp-gap/checksum2?uploadId=%s", uploadID2),
-				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag2+`</ETag><ChecksumSHA256>`+wPart2.Header().Get("x-amz-checksum-sha256")+`</ChecksumSHA256></Part></CompleteMultipartUpload>`,
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag2+`</ETag><ChecksumSHA256>`+wPart2.Header().
+					Get("x-amz-checksum-sha256")+
+					`</ChecksumSHA256></Part></CompleteMultipartUpload>`,
 				map[string]string{
 					"Authorization":         authHeader("minis3-access-key"),
 					"x-amz-checksum-sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -714,7 +734,11 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/dst-copy-gap/k2?acl",
-				"", map[string]string{"Authorization": authHeader("minis3-access-key"), "x-amz-acl": "private"},
+				"",
+				map[string]string{
+					"Authorization": authHeader("minis3-access-key"),
+					"x-amz-acl":     "private",
+				},
 			),
 		)
 		requireStatus(t, wCopyACLFail, http.StatusBadRequest)
@@ -1435,8 +1459,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wDeleteLoggingErr, http.StatusInternalServerError)
-		requireS3ErrorCode(t, wDeleteLoggingErr, "InternalError")
+		requireStatus(t, wDeleteLoggingErr, http.StatusMethodNotAllowed)
+		requireS3ErrorCode(t, wDeleteLoggingErr, "MethodNotAllowed")
 	})
 
 	t.Run("post object form and remaining multipart/object branches", func(t *testing.T) {
@@ -1662,7 +1686,12 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj-left/acl-fail?acl", "", map[string]string{"Authorization": authHeader("minis3-access-key"), "x-amz-acl": "private"},
+				"http://example.test/obj-left/acl-fail?acl",
+				"",
+				map[string]string{
+					"Authorization": authHeader("minis3-access-key"),
+					"x-amz-acl":     "private",
+				},
 			),
 		)
 		requireStatus(t, wPutACLFail, http.StatusBadRequest)

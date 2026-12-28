@@ -55,7 +55,12 @@ func FuzzVerifyPostPolicySignature(f *testing.F) {
 	f.Add("AKID", "invalid", "notbase64")
 
 	f.Fuzz(func(t *testing.T, accessKey, signature, policy string) {
-		_ = verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), accessKey, signature, policy)
+		_ = verifyPostPolicySignature(
+			httptest.NewRequest("POST", "/", nil),
+			accessKey,
+			signature,
+			policy,
+		)
 	})
 }
 

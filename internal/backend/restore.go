@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -12,78 +13,105 @@ type RestoreObjectResult struct {
 	StatusCode int // 200 for already-restored, 202 for new restore
 }
 
-// RestoreObject initiates or updates a restore for an archived object.
-// For a test server, restores are instantaneous (RestoreOngoing is always false).
-// Returns 200 if already restored, 202 for a new restore.
+var (
+	ErrRestoreDeleteMarker = errors.New("cannot restore a delete marker")
+	ErrRestoreTier         = errors.New("unsupported retrieval tier")
+	ErrRestoreRequest      = errors.New("invalid restore request")
+)
+
+// RestoreObject is the immediate restore path for local cloud read-through.
 func (b *Backend) RestoreObject(
-	bucketName, key, versionId string,
+	bucketName, key, versionID string,
 	days int,
+) (*RestoreObjectResult, error) {
+	return b.restore(bucketName, key, versionID, RestoreRequest{Days: days}, true)
+}
+
+// StartRestore models S3 archive retrieval with shortened local delays. A job
+// belongs to a version, so overwrites and deletes need no timer cancellation.
+func (b *Backend) StartRestore(
+	bucketName, key, versionID string,
+	req RestoreRequest,
+) (*RestoreObjectResult, error) {
+	return b.restore(bucketName, key, versionID, req, false)
+}
+
+func retrievalDelay(tier string) time.Duration {
+	switch tier {
+	case "Expedited":
+		return 2 * time.Second
+	case "Standard":
+		return 5 * time.Second
+	case "Bulk":
+		return 10 * time.Second
+	}
+	return 0
+}
+
+func (b *Backend) restore(
+	bucketName, key, versionID string,
+	req RestoreRequest,
+	immediate bool,
 ) (*RestoreObjectResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	bucket, ok := b.buckets[bucketName]
-	if !ok {
-		return nil, ErrBucketNotFound
+	obj, err := b.objectVersionLocked(bucketName, key, versionID)
+	if err != nil {
+		return nil, err
 	}
-
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 {
-		return nil, ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId != "" {
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return nil, ErrVersionNotFound
-		}
-	} else {
-		obj = versions.Versions[0]
-	}
-
 	if obj.IsDeleteMarker {
+		if versionID != "" && !immediate {
+			return nil, ErrRestoreDeleteMarker
+		}
 		return nil, ErrObjectNotFound
 	}
-
-	// Only GLACIER and DEEP_ARCHIVE storage classes need restore
-	if obj.StorageClass != "GLACIER" && obj.StorageClass != "DEEP_ARCHIVE" {
+	if !IsArchivedStorageClass(obj.StorageClass) {
 		return nil, ErrInvalidObjectState
 	}
-
-	hydrateArchivedObjectDataLocked(b, bucketName, key, obj)
-
-	// If already restored with a valid expiry, update the expiry and return 200
-	if obj.RestoreExpiryDate != nil && obj.RestoreExpiryDate.After(time.Now().UTC()) {
-		if days > 0 {
-			expiry := time.Now().UTC().Add(time.Duration(days) * restoreDayDuration())
-			obj.RestoreExpiryDate = &expiry
-		} else {
-			obj.StorageClass = "STANDARD"
-			obj.CloudTransitionedAt = nil
-		}
-		return &RestoreObjectResult{StatusCode: 200}, nil
+	now := time.Now().UTC()
+	tier := "Standard"
+	if req.GlacierJobParameters != nil {
+		tier = req.GlacierJobParameters.Tier
 	}
-
-	// New restore — instant for test server
+	delay := retrievalDelay(tier)
+	day := restoreDayDuration()
+	if !immediate {
+		if req.Days <= 0 || day <= 0 || int64(req.Days) > int64((1<<63-1)/day) || delay == 0 ||
+			len(req.Unknown) > 0 {
+			return nil, ErrRestoreRequest
+		}
+		if obj.StorageClass == "DEEP_ARCHIVE" && tier == "Expedited" {
+			return nil, ErrRestoreTier
+		}
+		if obj.RestoreReadyAt.After(now) && delay >= retrievalDelay(obj.RestoreTier) {
+			return nil, ErrRestoreAlreadyInProgress
+		}
+	}
+	hydrateArchivedObjectDataLocked(b, bucketName, key, obj)
+	status := 202
+	if !obj.RestoreReadyAt.After(now) && obj.RestoreExpiryDate != nil &&
+		obj.RestoreExpiryDate.After(now) {
+		status = 200
+	}
+	obj.RestoreReadyAt = time.Time{}
+	obj.RestoreTier = ""
 	obj.RestoreOngoing = false
-	if days > 0 {
-		expiry := time.Now().UTC().Add(time.Duration(days) * restoreDayDuration())
-		obj.RestoreExpiryDate = &expiry
-	} else {
-		// Permanent restore converts object back to STANDARD.
+	ready := now
+	if !immediate && status == 202 {
+		ready = now.Add(delay)
+		obj.RestoreReadyAt = ready
+		obj.RestoreTier = tier
+	}
+	expiry := ready.Add(time.Duration(req.Days) * day)
+	if req.Days <= 0 {
 		obj.StorageClass = "STANDARD"
 		obj.CloudTransitionedAt = nil
-		farFuture := time.Now().UTC().AddDate(100, 0, 0)
-		obj.RestoreExpiryDate = &farFuture
+		expiry = now.AddDate(100, 0, 0)
+	} else if day == 24*time.Hour && !immediate {
+		expiry = expiry.Truncate(day).Add(day)
 	}
-
-	return &RestoreObjectResult{StatusCode: 202}, nil
+	obj.RestoreExpiryDate = &expiry
+	return &RestoreObjectResult{StatusCode: status}, nil
 }
 
 func restoreDayDuration() time.Duration {

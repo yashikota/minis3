@@ -376,8 +376,19 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 }
 
 func lifecycleObjectHasTagForHeader(obj *backend.Object, tag backend.Tag) bool {
-	return backend.LifecycleRuleMatchesObject(backend.LifecycleRule{Filter: &backend.LifecycleFilter{Tag: &tag}}, "", obj)
+	return backend.LifecycleRuleMatchesObject(
+		backend.LifecycleRule{Filter: &backend.LifecycleFilter{Tag: &tag}},
+		"",
+		obj,
+	)
 }
+
 func lifecycleObjectSizeMatchForHeader(size, gt, lt int64) bool {
-	return backend.LifecycleRuleMatchesObject(backend.LifecycleRule{Filter: &backend.LifecycleFilter{ObjectSizeGreaterThan: gt, ObjectSizeLessThan: lt}}, "", &backend.Object{Size: size})
+	return backend.LifecycleRuleMatchesObject(
+		backend.LifecycleRule{
+			Filter: &backend.LifecycleFilter{ObjectSizeGreaterThan: gt, ObjectSizeLessThan: lt},
+		},
+		"",
+		&backend.Object{Size: size},
+	)
 }

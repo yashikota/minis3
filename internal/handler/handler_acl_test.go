@@ -261,7 +261,7 @@ func TestHandlerMiscBranches(t *testing.T) {
 
 	t.Run("expected bucket owner mismatch", func(t *testing.T) {
 		req := newRequest(http.MethodGet, "http://example.test/bucket", "", map[string]string{
-			"x-amz-expected-bucket-owner": "mismatch",
+			"x-amz-expected-bucket-owner": "999999999999",
 		})
 		w := doRequest(h, req)
 		requireStatus(t, w, http.StatusForbidden)

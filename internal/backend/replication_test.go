@@ -27,19 +27,37 @@ func TestReplicationSelectsVersionsAndDestinations(t *testing.T) {
 	}
 	plan := &ReplicationPlan{Role: role.Arn, Rules: []ReplicationRule{
 		{Destination: "mirror", Prefix: "keep/", DeleteMarkers: true},
-		{Destination: "archive", Prefix: "keep/", Priority: 4, Tags: map[string]string{"class": "cold"}, StorageClass: "GLACIER"},
+		{
+			Destination:  "archive",
+			Prefix:       "keep/",
+			Priority:     4,
+			Tags:         map[string]string{"class": "cold"},
+			StorageClass: "GLACIER",
+		},
 		{Destination: "archive", Prefix: "keep/", Priority: 2, StorageClass: "STANDARD_IA"},
 	}}
 	if err = b.SetReplication("source", plan); err != nil {
 		t.Fatal(err)
 	}
-	if err = b.SetBucketVersioning("source", VersioningSuspended, MFADeleteDisabled); !errors.Is(err, ErrReplicationConfigured) {
+	if err = b.SetBucketVersioning(
+		"source",
+		VersioningSuspended,
+		MFADeleteDisabled,
+	); !errors.Is(
+		err,
+		ErrReplicationConfigured,
+	) {
 		t.Fatal(err)
 	}
 	plan.Rules[1].Tags["class"] = "changed"
 	put := func(key string) *Object {
 		t.Helper()
-		obj, err := b.PutObject("source", key, []byte("abc"), PutObjectOptions{Tags: map[string]string{"class": "cold"}})
+		obj, err := b.PutObject(
+			"source",
+			key,
+			[]byte("abc"),
+			PutObjectOptions{Tags: map[string]string{"class": "cold"}},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,11 +73,18 @@ func TestReplicationSelectsVersionsAndDestinations(t *testing.T) {
 	}
 	for _, dest := range []string{"archive", "mirror"} {
 		got, err := b.GetObjectVersion(dest, key, src.VersionId)
-		if err != nil || got.ReplicationStatus != "REPLICA" || string(got.Data) != "abc" || got.Tags["class"] != "cold" || dest == "archive" && got.StorageClass != "GLACIER" {
+		if err != nil || got.ReplicationStatus != "REPLICA" || string(got.Data) != "abc" ||
+			got.Tags["class"] != "cold" ||
+			dest == "archive" && got.StorageClass != "GLACIER" {
 			t.Fatalf("%s: %+v %v", dest, got, err)
 		}
 	}
-	if _, err = b.PutObjectTagging("source", key, src.VersionId, map[string]string{"class": "new"}); err != nil {
+	if _, err = b.PutObjectTagging(
+		"source",
+		key,
+		src.VersionId,
+		map[string]string{"class": "new"},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = b.DeleteObject("source", key, false); err != nil {
@@ -68,7 +93,11 @@ func TestReplicationSelectsVersionsAndDestinations(t *testing.T) {
 	if latest, err := b.GetObject("mirror", key); err != nil || !latest.IsDeleteMarker {
 		t.Fatalf("expected replicated delete marker: %v %v", latest, err)
 	}
-	if archived, err := b.GetObject("archive", key); err != nil || archived.IsDeleteMarker || archived.Tags["class"] != "new" {
+	if archived, err := b.GetObject(
+		"archive",
+		key,
+	); err != nil || archived.IsDeleteMarker ||
+		archived.Tags["class"] != "new" {
 		t.Fatalf("unexpected archive state: %v %v", archived, err)
 	}
 	if err = b.SetRolePolicy(DefaultAccountID, "replicate", "sync", nil); err != nil {

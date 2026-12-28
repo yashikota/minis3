@@ -372,7 +372,10 @@ func TestValidateSSECAccess(t *testing.T) {
 	t.Parallel()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	sum := md5.Sum(key)
-	obj := &backend.Object{SSECustomerAlgorithm: "AES256", SSECustomerKeyMD5: base64.StdEncoding.EncodeToString(sum[:])}
+	obj := &backend.Object{
+		SSECustomerAlgorithm: "AES256",
+		SSECustomerKeyMD5:    base64.StdEncoding.EncodeToString(sum[:]),
+	}
 
 	t.Run("not sse-c object", func(t *testing.T) {
 		w := httptest.NewRecorder()
@@ -411,7 +414,10 @@ func TestValidateSSECAccess(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
 		r.Header.Set("x-amz-server-side-encryption-customer-algorithm", "AES256")
 		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", obj.SSECustomerKeyMD5)
-		r.Header.Set("x-amz-server-side-encryption-customer-key", base64.StdEncoding.EncodeToString(key))
+		r.Header.Set(
+			"x-amz-server-side-encryption-customer-key",
+			base64.StdEncoding.EncodeToString(key),
+		)
 		if denied := validateSSECAccess(w, r, obj); denied {
 			t.Fatal("did not expect access denial")
 		}
@@ -527,9 +533,24 @@ func TestParseRangeHeader(t *testing.T) {
 			size:    0,
 			wantErr: backend.ErrInvalidRange,
 		},
-		{name: "overflowing start", header: "bytes=99999999999999999999-", size: 10, wantErr: errRangeIgnored},
-		{name: "overflowing suffix", header: "bytes=-99999999999999999999", size: 10, wantErr: errRangeIgnored},
-		{name: "overflowing end", header: "bytes=1-99999999999999999999", size: 10, wantErr: errRangeIgnored},
+		{
+			name:    "overflowing start",
+			header:  "bytes=99999999999999999999-",
+			size:    10,
+			wantErr: errRangeIgnored,
+		},
+		{
+			name:    "overflowing suffix",
+			header:  "bytes=-99999999999999999999",
+			size:    10,
+			wantErr: errRangeIgnored,
+		},
+		{
+			name:    "overflowing end",
+			header:  "bytes=1-99999999999999999999",
+			size:    10,
+			wantErr: errRangeIgnored,
+		},
 	}
 
 	for _, tt := range tests {
@@ -628,7 +649,11 @@ func TestSSECReadKeyValidation(t *testing.T) {
 	const prefix = encryptionHeader + "-customer"
 	secret := []byte("0123456789abcdef0123456789abcdef")
 	sum := md5.Sum(secret)
-	headers := map[string]string{prefix + "-algorithm": "AES256", prefix + "-key": base64.StdEncoding.EncodeToString(secret), prefix + "-key-md5": base64.StdEncoding.EncodeToString(sum[:])}
+	headers := map[string]string{
+		prefix + "-algorithm": "AES256",
+		prefix + "-key":       base64.StdEncoding.EncodeToString(secret),
+		prefix + "-key-md5":   base64.StdEncoding.EncodeToString(sum[:]),
+	}
 	requireStatus(t, doRequest(h, newRequest(http.MethodPut, url, "private", headers)), 200)
 	delete(headers, prefix+"-key-md5")
 	requireStatus(t, doRequest(h, newRequest(http.MethodGet, url, "", headers)), 200)

@@ -796,8 +796,16 @@ func TestMultipartCompletionProfiles(t *testing.T) {
 			if tc.retry {
 				body += "<Part><PartNumber>1</PartNumber><ETag>stale</ETag></Part>"
 			}
-			body += fmt.Sprintf("<Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>", part.ETag)
-			req := newRequest(http.MethodPost, "http://example.test/mp-bucket/key?uploadId="+id, body, map[string]string{"If-None-Match": tc.noneMatch})
+			body += fmt.Sprintf(
+				"<Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>",
+				part.ETag,
+			)
+			req := newRequest(
+				http.MethodPost,
+				"http://example.test/mp-bucket/key?uploadId="+id,
+				body,
+				map[string]string{"If-None-Match": tc.noneMatch},
+			)
 			requireStatus(t, doRequest(h, req), tc.status)
 		})
 	}

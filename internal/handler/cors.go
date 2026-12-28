@@ -30,14 +30,20 @@ func validateCORS(rules []backend.CORSRule) *configurationError {
 			return invalid("CORS rule ID exceeds the maximum length of 255 characters.")
 		}
 		if rule.ID != "" && ids[rule.ID] {
-			return invalid("CORS rule ID %q is not unique. Each CORS rule ID must be unique.", rule.ID)
+			return invalid(
+				"CORS rule ID %q is not unique. Each CORS rule ID must be unique.",
+				rule.ID,
+			)
 		}
 		ids[rule.ID] = true
 		for _, method := range rule.AllowedMethods {
 			switch method {
 			case "GET", "PUT", "POST", "DELETE", "HEAD":
 			default:
-				return invalid("Found unsupported HTTP method in CORS config. Unsupported method is %s", method)
+				return invalid(
+					"Found unsupported HTTP method in CORS config. Unsupported method is %s",
+					method,
+				)
 			}
 		}
 		for _, origin := range rule.AllowedOrigins {
@@ -52,7 +58,10 @@ func validateCORS(rules []backend.CORSRule) *configurationError {
 		}
 		for _, header := range rule.ExposeHeaders {
 			if strings.Contains(header, "*") {
-				return invalid("ExposeHeader %q contains wildcard. We currently do not support wildcard for ExposeHeader.", header)
+				return invalid(
+					"ExposeHeader %q contains wildcard. We currently do not support wildcard for ExposeHeader.",
+					header,
+				)
 			}
 		}
 	}
@@ -72,13 +81,18 @@ func (h *Handler) setCORSHeadersForRequest(
 
 // S3 uses the first rule satisfying all three predicates. A denied preflight
 // must never leak the headers of a partial match.
-func applyCORSRule(headers http.Header, config *backend.CORSConfiguration, origin, method, requested string) bool {
+func applyCORSRule(
+	headers http.Header,
+	config *backend.CORSConfiguration,
+	origin, method, requested string,
+) bool {
 	if config == nil {
 		return false
 	}
 	method = strings.ToUpper(strings.TrimSpace(method))
 	for _, rule := range config.CORSRules {
-		if !slices.Contains(rule.AllowedMethods, method) || !corsRequestHeadersAllowed(requested, rule.AllowedHeaders) {
+		if !slices.Contains(rule.AllowedMethods, method) ||
+			!corsRequestHeadersAllowed(requested, rule.AllowedHeaders) {
 			continue
 		}
 		for _, allowed := range rule.AllowedOrigins {
@@ -91,7 +105,10 @@ func applyCORSRule(headers http.Header, config *backend.CORSConfiguration, origi
 				headers.Set("Access-Control-Allow-Origin", origin)
 				headers.Set("Access-Control-Allow-Credentials", "true")
 			}
-			headers.Set("Vary", "Origin, Access-Control-Request-Headers, Access-Control-Request-Method")
+			headers.Set(
+				"Vary",
+				"Origin, Access-Control-Request-Headers, Access-Control-Request-Method",
+			)
 			headers.Set("Access-Control-Allow-Methods", strings.Join(rule.AllowedMethods, ", "))
 			if fields := parseCORSRequestHeaders(requested); len(fields) > 0 {
 				headers.Set("Access-Control-Allow-Headers", strings.Join(fields, ", "))
@@ -115,7 +132,8 @@ func corsOriginMatch(pattern, origin string) bool {
 	if !wildcard {
 		return pattern == origin
 	}
-	return len(origin) >= len(before)+len(after) && strings.HasPrefix(origin, before) && strings.HasSuffix(origin, after)
+	return len(origin) >= len(before)+len(after) && strings.HasPrefix(origin, before) &&
+		strings.HasSuffix(origin, after)
 }
 
 func corsRequestHeadersAllowed(requestHeaders string, allowedHeaders []string) bool {

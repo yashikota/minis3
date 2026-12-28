@@ -256,7 +256,8 @@ func TestBackendBucketControlsAndLoggingCoverage(t *testing.T) {
 	if err != nil || afterPut == nil || afterPut.LoggingEnabled == nil {
 		t.Fatalf("GetBucketLogging after put = (%+v,%v)", afterPut, err)
 	}
-	if l := afterPut.LoggingEnabled; l.TargetObjectKeyFormat != nil || l.LoggingType != "" || l.ObjectRollTime != 0 {
+	if l := afterPut.LoggingEnabled; l.TargetObjectKeyFormat != nil || l.LoggingType != "" ||
+		l.ObjectRollTime != 0 {
 		t.Fatalf("delivery defaults leaked into configuration: %+v", l)
 	}
 	srcBucket = liveBucket(t, b, "src-controls")

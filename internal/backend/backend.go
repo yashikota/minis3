@@ -34,10 +34,12 @@ type IAMAccessKey struct {
 
 // Backend holds the state of the S3 world.
 type Backend struct {
-	KMS     KMSRegistry
-	mu      sync.RWMutex
-	buckets map[string]*Bucket
-	uploads map[string]*MultipartUpload // key: uploadId
+	destinations map[string]*destination
+	sequence     uint64
+	KMS          KMSRegistry
+	mu           sync.RWMutex
+	buckets      map[string]*Bucket
+	uploads      map[string]*MultipartUpload // key: uploadId
 	// uploadSeq orders generated upload IDs (see generateUploadIdLocked).
 	uploadSeq uint64
 	// completedUploads remembers recently completed uploads so a repeated
@@ -57,6 +59,8 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	Notifications           []Notification
+	NotificationDocument    string
 	Replication             *ReplicationPlan
 	Metadata                *BucketMetadata
 	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
@@ -145,6 +149,8 @@ type Object struct {
 	// Website redirect
 	WebsiteRedirectLocation string // x-amz-website-redirect-location
 	// Restore (GLACIER) fields
+	RestoreReadyAt      time.Time
+	RestoreTier         string
 	RestoreOngoing      bool       // true while restore is in progress
 	RestoreExpiryDate   *time.Time // when the restored copy expires
 	CloudTransitionedAt *time.Time
@@ -542,7 +548,12 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 // resolving keys of IAM users created through the IAM API to those users.
 func (b *Backend) PrincipalForAccessKey(accessKey string) *PolicyPrincipal {
 	if s, ok := b.RoleSession(accessKey); ok {
-		return &PolicyPrincipal{AccessKey: accessKey, AccountID: s.Account, ARN: s.RoleARN, CanonicalID: OwnerForAccessKey(accessKey).ID}
+		return &PolicyPrincipal{
+			AccessKey:   accessKey,
+			AccountID:   s.Account,
+			ARN:         s.RoleARN,
+			CanonicalID: OwnerForAccessKey(accessKey).ID,
+		}
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -568,14 +579,37 @@ func writeError(
 	xmlMarshal func(any) ([]byte, error),
 	logFatalf func(string, ...any),
 ) {
-	writeErrorResponse(w, code, ErrorResponse{Code: s3Code, Message: message}, xmlMarshal, logFatalf)
+	writeErrorResponse(
+		w,
+		code,
+		ErrorResponse{Code: s3Code, Message: message},
+		xmlMarshal,
+		logFatalf,
+	)
 }
 
 func WriteInvalidArgument(w http.ResponseWriter, name string, value *string, message string) {
-	writeErrorResponse(w, http.StatusBadRequest, ErrorResponse{Code: "InvalidArgument", Message: message, ArgumentName: name, ArgumentValue: value}, xml.Marshal, log.Fatalf)
+	writeErrorResponse(
+		w,
+		http.StatusBadRequest,
+		ErrorResponse{
+			Code:          "InvalidArgument",
+			Message:       message,
+			ArgumentName:  name,
+			ArgumentValue: value,
+		},
+		xml.Marshal,
+		log.Fatalf,
+	)
 }
 
-func writeErrorResponse(w http.ResponseWriter, code int, resp ErrorResponse, xmlMarshal func(any) ([]byte, error), logFatalf func(string, ...any)) {
+func writeErrorResponse(
+	w http.ResponseWriter,
+	code int,
+	resp ErrorResponse,
+	xmlMarshal func(any) ([]byte, error),
+	logFatalf func(string, ...any),
+) {
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(code)
 	resp.RequestID = w.Header().Get("x-amz-request-id")
@@ -624,4 +658,13 @@ func writeErrorResponse(w http.ResponseWriter, code int, resp ErrorResponse, xml
 // WriteDetailedError includes operation-specific fields in the S3 error document.
 func WriteDetailedError(w http.ResponseWriter, status int, resp ErrorResponse) {
 	writeErrorResponse(w, status, resp, xml.Marshal, log.Fatalf)
+}
+
+// NewUUID returns a random version 4 identifier for AWS resources.
+func NewUUID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 }

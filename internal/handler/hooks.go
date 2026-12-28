@@ -64,7 +64,7 @@ type handlerHooks struct {
 	putObjectACL                       func(h *Handler, bucketName, key, versionID string, acl *backend.AccessControlPolicy) error
 	copyObject                         func(h *Handler, srcBucket, srcKey, srcVersionID, dstBucket, dstKey string, opts backend.CopyObjectOptions) (*backend.Object, string, error)
 	getObjectACL                       func(h *Handler, bucketName, key, versionID string) (*backend.AccessControlPolicy, error)
-	restoreObject                      func(h *Handler, bucketName, key, versionID string, days int) (*backend.RestoreObjectResult, error)
+	restoreObject                      func(h *Handler, bucketName, key, versionID string, req backend.RestoreRequest) (*backend.RestoreObjectResult, error)
 	createMultipartUpload              func(h *Handler, bucketName, key string, opts backend.CreateMultipartUploadOptions) (*backend.MultipartUpload, error)
 	uploadPart                         func(h *Handler, bucketName, key, uploadID string, partNumber int, data []byte) (*backend.PartInfo, error)
 	completeMultipartUpload            func(h *Handler, bucketName, key, uploadID string, parts []backend.CompletePart, check backend.CompletionCheck) (*backend.Object, error)
@@ -340,9 +340,9 @@ func defaultHooks() handlerHooks {
 		restoreObject: func(
 			h *Handler,
 			bucketName, key, versionID string,
-			days int,
+			req backend.RestoreRequest,
 		) (*backend.RestoreObjectResult, error) {
-			return h.backend.RestoreObject(bucketName, key, versionID, days)
+			return h.backend.StartRestore(bucketName, key, versionID, req)
 		},
 		createMultipartUpload: func(
 			h *Handler,

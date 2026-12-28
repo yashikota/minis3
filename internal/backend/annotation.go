@@ -27,7 +27,10 @@ var (
 
 // SetAnnotation checks the version, retention and parent ETag under the same
 // lock as the mutation. A nil value means idempotent deletion.
-func (b *Backend) SetAnnotation(bucket, key, version, name, match string, value *Annotation) (string, string, error) {
+func (b *Backend) SetAnnotation(
+	bucket, key, version, name, match string,
+	value *Annotation,
+) (string, string, error) {
 	var result error
 	var id, encryption string
 	err := b.UpdateObject(bucket, key, version, func(obj *Object) {
@@ -44,7 +47,8 @@ func (b *Backend) SetAnnotation(bucket, key, version, name, match string, value 
 		case obj.SSECustomerAlgorithm != "":
 			result = ErrAnnotationSSEC
 		default:
-			if _, exists := obj.Annotations[name]; !exists && len(obj.Annotations) >= MaxAnnotations {
+			if _, exists := obj.Annotations[name]; !exists &&
+				len(obj.Annotations) >= MaxAnnotations {
 				result = ErrAnnotationLimit
 				return
 			}

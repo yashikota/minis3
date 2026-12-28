@@ -54,7 +54,10 @@ func ValidateBucketPolicy(policy, bucketName string) error {
 		return policyError("This policy contains invalid Json")
 	}
 	if compact.Len() > MaxBucketPolicySize {
-		return policyError("Normalized policy document exceeds the maximum allowed size of %d bytes", MaxBucketPolicySize)
+		return policyError(
+			"Normalized policy document exceeds the maximum allowed size of %d bytes",
+			MaxBucketPolicySize,
+		)
 	}
 	decoder := json.NewDecoder(&compact)
 	decoder.UseNumber()

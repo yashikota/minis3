@@ -39,7 +39,12 @@ func (b *Backend) CreateRole(account, name, path, trust string, maxDuration int)
 		return IAMRole{}, ErrMalformedPolicyDocument
 	}
 	for _, s := range policy.Statement {
-		if s.Principal == nil || s.NotPrincipal != nil || len(s.Action) == 0 || s.NotAction != nil || s.Resource != nil || s.NotResource != nil || s.Effect != "Allow" && s.Effect != "Deny" || !forEachPrincipalValue(s.Principal, func(_, _ string) bool { return false }) {
+		if s.Principal == nil || s.NotPrincipal != nil || len(s.Action) == 0 ||
+			s.NotAction != nil ||
+			s.Resource != nil ||
+			s.NotResource != nil ||
+			s.Effect != "Allow" && s.Effect != "Deny" ||
+			!forEachPrincipalValue(s.Principal, func(_, _ string) bool { return false }) {
 			return IAMRole{}, ErrMalformedPolicyDocument
 		}
 	}
@@ -49,7 +54,16 @@ func (b *Backend) CreateRole(account, name, path, trust string, maxDuration int)
 	if _, ok := b.iamRoles[key]; ok {
 		return IAMRole{}, ErrRoleExists
 	}
-	role := &IAMRole{Path: path, RoleName: name, RoleId: "AROA" + rand.Text()[:17], Arn: "arn:aws:iam::" + account + ":role" + path + name, CreateDate: time.Now().UTC(), AssumeRolePolicyDocument: trust, MaxSessionDuration: maxDuration, Policies: make(map[string]string)}
+	role := &IAMRole{
+		Path:                     path,
+		RoleName:                 name,
+		RoleId:                   "AROA" + rand.Text()[:17],
+		Arn:                      "arn:aws:iam::" + account + ":role" + path + name,
+		CreateDate:               time.Now().UTC(),
+		AssumeRolePolicyDocument: trust,
+		MaxSessionDuration:       maxDuration,
+		Policies:                 make(map[string]string),
+	}
 	b.iamRoles[key] = role
 	return snapshot(*role), nil
 }
@@ -73,7 +87,10 @@ func (b *Backend) ListRoles(account, prefix string) []IAMRole {
 			roles = append(roles, snapshot(*role))
 		}
 	}
-	slices.SortFunc(roles, func(a, b IAMRole) int { return strings.Compare(a.RoleName, b.RoleName) })
+	slices.SortFunc(
+		roles,
+		func(a, b IAMRole) int { return strings.Compare(a.RoleName, b.RoleName) },
+	)
 	return roles
 }
 
@@ -100,7 +117,8 @@ func (b *Backend) SetRolePolicy(account, name, policy string, document *string) 
 		}
 
 		for _, s := range p.Statement {
-			if (len(s.Action) > 0) == (len(s.NotAction) > 0) || (len(s.Resource) > 0) == (len(s.NotResource) > 0) {
+			if (len(s.Action) > 0) == (len(s.NotAction) > 0) ||
+				(len(s.Resource) > 0) == (len(s.NotResource) > 0) {
 				return ErrMalformedPolicyDocument
 			}
 		}
@@ -122,21 +140,40 @@ func (b *Backend) SetRolePolicy(account, name, policy string, document *string) 
 	return nil
 }
 
-func (b *Backend) AssumeRole(caller *PolicyPrincipal, arn, name string, seconds int) (RoleSession, error) {
+func (b *Backend) AssumeRole(
+	caller *PolicyPrincipal,
+	arn, name string,
+	seconds int,
+) (RoleSession, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	role, ok := b.iamRoles[roleKey(caller.AccountID, arn[strings.LastIndexByte(arn, '/')+1:])]
-	if !ok || role.Arn != arn || seconds < 900 || seconds > role.MaxSessionDuration || caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
+	if !ok || role.Arn != arn || seconds < 900 || seconds > role.MaxSessionDuration ||
+		caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
 		return RoleSession{}, ErrAssumeRoleDenied
 	}
-	ctx := PolicyEvalContext{Principal: caller, Action: "sts:AssumeRole", Resource: arn, AccessKey: caller.AccessKey}
+	ctx := PolicyEvalContext{
+		Principal: caller,
+		Action:    "sts:AssumeRole",
+		Resource:  arn,
+		AccessKey: caller.AccessKey,
+	}
 	if EvaluateBucketPolicyAccess(role.AssumeRolePolicyDocument, ctx) != PolicyEffectAllow {
 		return RoleSession{}, ErrAssumeRoleDenied
 	}
 	random := make([]byte, 72)
 	_, _ = rand.Read(random)
 	now := time.Now().UTC()
-	s := RoleSession{AccessKeyId: "ASIA" + base32.StdEncoding.EncodeToString(random[:10]), SecretAccessKey: base64.StdEncoding.EncodeToString(random[10:40]), SessionToken: base64.RawURLEncoding.EncodeToString(random[40:]), Expiration: now.Add(time.Duration(seconds) * time.Second), RoleARN: arn, RoleID: role.RoleId, Account: caller.AccountID, SessionName: name}
+	s := RoleSession{
+		AccessKeyId:     "ASIA" + base32.StdEncoding.EncodeToString(random[:10]),
+		SecretAccessKey: base64.StdEncoding.EncodeToString(random[10:40]),
+		SessionToken:    base64.RawURLEncoding.EncodeToString(random[40:]),
+		Expiration:      now.Add(time.Duration(seconds) * time.Second),
+		RoleARN:         arn,
+		RoleID:          role.RoleId,
+		Account:         caller.AccountID,
+		SessionName:     name,
+	}
 	for id, old := range b.roleSessions {
 		if !now.Before(old.Expiration) {
 			delete(b.roleSessions, id)
@@ -168,6 +205,7 @@ func (b *Backend) RoleEffect(s RoleSession, ctx PolicyEvalContext) PolicyEffect 
 	b.mu.RUnlock()
 	return rolePolicyEffect(policies, ctx)
 }
+
 func rolePolicyEffect(policies map[string]string, ctx PolicyEvalContext) PolicyEffect {
 	result := PolicyEffectDefault
 	for _, doc := range policies {

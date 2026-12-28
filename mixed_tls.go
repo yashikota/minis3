@@ -16,7 +16,12 @@ import (
 // Use RunAddrTLS for an endpoint that must reject all cleartext traffic.
 func RunLocalDualProtocol(port int, certFile, keyFile string) (*Minis3, error) {
 	m := New()
-	if err := m.startTLS(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), certFile, keyFile, true); err != nil {
+	if err := m.startTLS(
+		net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+		certFile,
+		keyFile,
+		true,
+	); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -40,7 +45,12 @@ type bufferedConn struct {
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
 func newMixedListener(l net.Listener, config *tls.Config) net.Listener {
-	m := &mixedListener{Listener: l, config: config, ready: make(chan net.Conn), done: make(chan struct{})}
+	m := &mixedListener{
+		Listener: l,
+		config:   config,
+		ready:    make(chan net.Conn),
+		done:     make(chan struct{}),
+	}
 	go m.dispatch()
 	return m
 }
@@ -56,6 +66,7 @@ func (m *mixedListener) dispatch() {
 		go m.classify(c)
 	}
 }
+
 func (m *mixedListener) classify(c net.Conn) {
 	reader := bufio.NewReader(c)
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -87,8 +98,14 @@ func (m *mixedListener) Accept() (net.Conn, error) {
 
 func rejectInsecureKeys(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil && (r.Header.Get("x-amz-server-side-encryption-customer-key") != "" || r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key") != "") {
-			backend.WriteInvalidArgument(w, "x-amz-server-side-encryption", nil, "Requests specifying Server Side Encryption with Customer provided keys must be made over a secure connection.")
+		if r.TLS == nil &&
+			(r.Header.Get("x-amz-server-side-encryption-customer-key") != "" || r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key") != "") {
+			backend.WriteInvalidArgument(
+				w,
+				"x-amz-server-side-encryption",
+				nil,
+				"Requests specifying Server Side Encryption with Customer provided keys must be made over a secure connection.",
+			)
 			return
 		}
 		next.ServeHTTP(w, r)

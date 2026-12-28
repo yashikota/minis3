@@ -11,17 +11,32 @@ import (
 const logDeliveryGroup = "http://acs.amazonaws.com/groups/s3/LogDelivery"
 
 func missingLoggingTarget(w http.ResponseWriter, target string) {
-	backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: "InvalidTargetBucketForLogging", Message: "The target bucket for logging does not exist", TargetBucket: target})
+	backend.WriteDetailedError(
+		w,
+		400,
+		backend.ErrorResponse{
+			Code:         "InvalidTargetBucketForLogging",
+			Message:      "The target bucket for logging does not exist",
+			TargetBucket: target,
+		},
+	)
 }
 
 // Configuration checks the destination's identity. Authorization of each
 // delivery is checked independently at flush, including later policy changes.
-func (h *Handler) validateLoggingDestination(w http.ResponseWriter, source *backend.Bucket, logging *backend.LoggingEnabled) bool {
+func (h *Handler) validateLoggingDestination(
+	w http.ResponseWriter,
+	source *backend.Bucket,
+	logging *backend.LoggingEnabled,
+) bool {
 	fail := func(err *configurationError) bool { backend.WriteDetailedError(w, 400, *err); return false }
 	if logging.TargetBucket == "" {
 		return fail(malformedConfig)
 	}
-	logging.TargetBucket = h.resolveLoggingTargetBucketName(source.OwnerAccessKey, logging.TargetBucket)
+	logging.TargetBucket = h.resolveLoggingTargetBucketName(
+		source.OwnerAccessKey,
+		logging.TargetBucket,
+	)
 	if logging.TargetBucket == "" {
 		backend.WriteError(w, 400, "InvalidArgument", "Invalid bucket logging configuration.")
 		return false
@@ -30,27 +45,48 @@ func (h *Handler) validateLoggingDestination(w http.ResponseWriter, source *back
 		if (format.SimplePrefix == nil) == (format.PartitionedPrefix == nil) {
 			return fail(malformedConfig)
 		}
-		if prefix := format.PartitionedPrefix; prefix != nil && prefix.PartitionDateSource != "DeliveryTime" && prefix.PartitionDateSource != "EventTime" {
+		if prefix := format.PartitionedPrefix; prefix != nil &&
+			prefix.PartitionDateSource != "DeliveryTime" &&
+			prefix.PartitionDateSource != "EventTime" {
 			return fail(malformedConfig)
 		}
 	}
 	target, ok := h.backend.GetBucket(logging.TargetBucket)
-	if !ok || strings.HasSuffix(target.Name, "--x-s3") || bucketRegion(source.Location) != bucketRegion(target.Location) {
+	if !ok || strings.HasSuffix(target.Name, "--x-s3") ||
+		bucketRegion(source.Location) != bucketRegion(target.Location) {
 		missingLoggingTarget(w, logging.TargetBucket)
 		return false
 	}
-	if sourceAccountIDForLogging(source.OwnerAccessKey) != sourceAccountIDForLogging(target.OwnerAccessKey) {
-		backend.WriteError(w, 400, "InvalidTargetBucketForLogging", "The owner for the bucket to be logged and the target bucket must be the same.")
+	if sourceAccountIDForLogging(
+		source.OwnerAccessKey,
+	) != sourceAccountIDForLogging(
+		target.OwnerAccessKey,
+	) {
+		backend.WriteError(
+			w,
+			400,
+			"InvalidTargetBucketForLogging",
+			"The owner for the bucket to be logged and the target bucket must be the same.",
+		)
 		return false
 	}
 	if grants := logging.TargetGrants; grants != nil {
 		if target.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
-			backend.WriteError(w, 400, "AccessControlListNotSupported", "Target grants not allowed for bucket owner enforced buckets")
+			backend.WriteError(
+				w,
+				400,
+				"AccessControlListNotSupported",
+				"Target grants not allowed for bucket owner enforced buckets",
+			)
 			return false
 		}
 		for _, grant := range grants.Grants {
 			switch grant.Permission {
-			case backend.PermissionFullControl, backend.PermissionRead, backend.PermissionWrite, backend.PermissionReadACP, backend.PermissionWriteACP:
+			case backend.PermissionFullControl,
+				backend.PermissionRead,
+				backend.PermissionWrite,
+				backend.PermissionReadACP,
+				backend.PermissionWriteACP:
 			default:
 				return fail(malformedConfig)
 			}
@@ -84,7 +120,8 @@ func permitsLogDelivery(target *backend.Bucket) bool {
 		return false
 	}
 	for _, grant := range target.ACL.AccessControlList.Grants {
-		if grant.Grantee != nil && grant.Grantee.URI == logDeliveryGroup && (grant.Permission == backend.PermissionWrite || grant.Permission == backend.PermissionFullControl) {
+		if grant.Grantee != nil && grant.Grantee.URI == logDeliveryGroup &&
+			(grant.Permission == backend.PermissionWrite || grant.Permission == backend.PermissionFullControl) {
 			return true
 		}
 	}

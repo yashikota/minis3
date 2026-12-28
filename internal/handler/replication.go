@@ -70,11 +70,17 @@ func (d replicationDestination) validate() *configurationError {
 			return malformedConfig
 		}
 		if d.Account == nil {
-			return replicationRequest("Account must be specified if the Owner in AccessControlTranslation has a value")
+			return replicationRequest(
+				"Account must be specified if the Owner in AccessControlTranslation has a value",
+			)
 		}
 	}
 	if d.Account != nil && *d.Account == "" {
-		return &configurationError{Code: "InvalidArgument", ArgumentName: "Account", Message: "Account must contain a valid AccountId"}
+		return &configurationError{
+			Code:         "InvalidArgument",
+			ArgumentName: "Account",
+			Message:      "Account must contain a valid AccountId",
+		}
 	}
 	t, m := d.ReplicationTime, d.Metrics
 	if t != nil {
@@ -82,7 +88,9 @@ func (d replicationDestination) validate() *configurationError {
 			return malformedConfig
 		}
 		if m == nil {
-			return replicationRequest("Replication destination must contain both ReplicationTime and Metrics or neither.")
+			return replicationRequest(
+				"Replication destination must contain both ReplicationTime and Metrics or neither.",
+			)
 		}
 		if *t.Time.Minutes != 15 {
 			return replicationArgument("Invalid time minute value")
@@ -93,7 +101,9 @@ func (d replicationDestination) validate() *configurationError {
 			return malformedConfig
 		}
 		if t != nil && t.Status != m.Status && m.EventThreshold != nil {
-			return replicationArgument("ReplicationTime and ReplicationMetrics should have the same status")
+			return replicationArgument(
+				"ReplicationTime and ReplicationMetrics should have the same status",
+			)
 		}
 		if m.EventThreshold != nil {
 			if m.EventThreshold.Minutes == nil {
@@ -103,17 +113,27 @@ func (d replicationDestination) validate() *configurationError {
 				return replicationArgument("Invalid event threshold minute value")
 			}
 			if t == nil || t.Status == "Disabled" {
-				return replicationArgument("Metrics cannot contain an event threshold when ReplicationTime is not specified or Disabled")
+				return replicationArgument(
+					"Metrics cannot contain an event threshold when ReplicationTime is not specified or Disabled",
+				)
 			}
 		} else if t != nil && t.Status == "Enabled" {
-			return &configurationError{Code: "InvalidArgument", ArgumentName: "ReplicationMetrics", Message: "ReplicationMetrics must contain an event threshold"}
+			return &configurationError{
+				Code:         "InvalidArgument",
+				ArgumentName: "ReplicationMetrics",
+				Message:      "ReplicationMetrics must contain an event threshold",
+			}
 		}
 	}
 	return nil
 }
 
 func (r replicationRule) validate() *configurationError {
-	if !r.ExistingObjectReplication.valid() || len(r.Unknown) > 0 || r.Status != "Enabled" && r.Status != "Disabled" || !r.DeleteMarkerReplication.valid() || len(r.Filters) > 1 || r.Destination.Bucket == nil {
+	if !r.ExistingObjectReplication.valid() || len(r.Unknown) > 0 ||
+		r.Status != "Enabled" && r.Status != "Disabled" ||
+		!r.DeleteMarkerReplication.valid() ||
+		len(r.Filters) > 1 ||
+		r.Destination.Bucket == nil {
 		return malformedConfig
 	}
 	if err := r.Destination.validate(); err != nil {
@@ -121,7 +141,8 @@ func (r replicationRule) validate() *configurationError {
 	}
 	if len(r.Filters) > 0 {
 		filter := r.Filters[0]
-		if r.Prefix != nil || len(filter.Unknown) > 0 || filter.count() > 1 || filter.AccessPointArn != nil {
+		if r.Prefix != nil || len(filter.Unknown) > 0 || filter.count() > 1 ||
+			filter.AccessPointArn != nil {
 			return malformedConfig
 		}
 		terms := filter.FilterTerms
@@ -129,7 +150,8 @@ func (r replicationRule) validate() *configurationError {
 			if len(and.Prefix) > 1 {
 				return replicationRequest("An And operator may only contain one 'Prefix'.")
 			}
-			if terms.count() != 0 || and.count() < 2 || and.AccessPointArn != nil || len(and.Unknown) != 0 {
+			if terms.count() != 0 || and.count() < 2 || and.AccessPointArn != nil ||
+				len(and.Unknown) != 0 {
 				return malformedConfig
 			}
 			terms = *and
@@ -144,8 +166,11 @@ func (r replicationRule) validate() *configurationError {
 			}
 			seen[tag.Key] = true
 		}
-		if len(terms.Tag) > 0 && r.DeleteMarkerReplication != nil && r.DeleteMarkerReplication.Status == "Enabled" {
-			return replicationRequest("Delete marker replication is not supported if any Tag filter is specified. Please refer to S3 Developer Guide for more information.")
+		if len(terms.Tag) > 0 && r.DeleteMarkerReplication != nil &&
+			r.DeleteMarkerReplication.Status == "Enabled" {
+			return replicationRequest(
+				"Delete marker replication is not supported if any Tag filter is specified. Please refer to S3 Developer Guide for more information.",
+			)
 		}
 		const missing = " must be specified for this version of Cross Region Replication configuration schema. Please refer to S3 Developer Guide for more information."
 		if r.Priority == nil {
@@ -161,16 +186,22 @@ func (r replicationRule) validate() *configurationError {
 	}
 	var kms *replicationStatus
 	if source := r.SourceSelectionCriteria; source != nil {
-		if len(source.Unknown) > 0 || !source.ReplicaModifications.valid() || !source.SseKmsEncryptedObjects.valid() {
+		if len(source.Unknown) > 0 || !source.ReplicaModifications.valid() ||
+			!source.SseKmsEncryptedObjects.valid() {
 			return malformedConfig
 		}
 		kms = source.SseKmsEncryptedObjects
 	}
 	if enc != nil && kms == nil {
-		return replicationRequest("SseKmsEncryptedObjects must be specified if EncryptionConfiguration is present.")
+		return replicationRequest(
+			"SseKmsEncryptedObjects must be specified if EncryptionConfiguration is present.",
+		)
 	}
-	if kms != nil && (enc == nil || enc.ReplicaKmsKeyID == "" && enc.UseSourceMultiRegionKey == nil) {
-		return replicationRequest("ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in EncryptionConfiguration when SseKmsEncryptedObjects is enabled.")
+	if kms != nil &&
+		(enc == nil || enc.ReplicaKmsKeyID == "" && enc.UseSourceMultiRegionKey == nil) {
+		return replicationRequest(
+			"ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in EncryptionConfiguration when SseKmsEncryptedObjects is enabled.",
+		)
 	}
 	return nil
 }
@@ -180,9 +211,14 @@ var (
 	replicationID   = regexp.MustCompile(`^[ -~]+$`)
 )
 
-func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (*backend.ReplicationPlan, *configurationError) {
+func (h *Handler) parseReplication(
+	req *http.Request,
+	source *backend.Bucket,
+) (*backend.ReplicationPlan, *configurationError) {
 	if source.VersioningStatus != backend.VersioningEnabled {
-		return nil, replicationRequest("Versioning must be 'Enabled' on the bucket to apply a replication configuration")
+		return nil, replicationRequest(
+			"Versioning must be 'Enabled' on the bucket to apply a replication configuration",
+		)
 	}
 	var doc struct {
 		XMLName xml.Name
@@ -191,7 +227,12 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (*
 		Unknown []struct{} `xml:",any"`
 	}
 	dec := xml.NewDecoder(req.Body)
-	if dec.Decode(&doc) != nil || doc.XMLName.Local != "ReplicationConfiguration" || dec.Decode(&struct{}{}) != io.EOF || len(doc.Unknown) > 0 || doc.Role == "" || len(doc.Rule) == 0 || len(doc.Rule) > 1000 {
+	if dec.Decode(&doc) != nil || doc.XMLName.Local != "ReplicationConfiguration" ||
+		dec.Decode(&struct{}{}) != io.EOF ||
+		len(doc.Unknown) > 0 ||
+		doc.Role == "" ||
+		len(doc.Rule) == 0 ||
+		len(doc.Rule) > 1000 {
 		return nil, malformedConfig
 	}
 	// S3 rejects malformed documents before resolving buckets, then checks
@@ -218,8 +259,13 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (*
 		if !ok {
 			return nil, replicationRequest("Destination bucket must exist.")
 		}
-		if account := rule.Destination.Account; account != nil && *account != "" && *account != h.backend.PrincipalForAccessKey(dst.OwnerAccessKey).AccountID {
-			return nil, &configurationError{Code: "InvalidArgument", ArgumentName: "Account", Message: "The destination bucket owner is different from the one specified in Account"}
+		if account := rule.Destination.Account; account != nil && *account != "" &&
+			*account != h.backend.PrincipalForAccessKey(dst.OwnerAccessKey).AccountID {
+			return nil, &configurationError{
+				Code:         "InvalidArgument",
+				ArgumentName: "Account",
+				Message:      "The destination bucket owner is different from the one specified in Account",
+			}
 		}
 		if dst.VersioningStatus != backend.VersioningEnabled {
 			return nil, replicationRequest("Destination bucket must have versioning enabled.")
@@ -234,13 +280,23 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (*
 			return nil, malformedConfig
 		}
 		switch rule.Destination.StorageClass {
-		case "", "STANDARD", "REDUCED_REDUNDANCY", "STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER", "GLACIER_IR", "DEEP_ARCHIVE":
+		case "",
+			"STANDARD",
+			"REDUCED_REDUNDANCY",
+			"STANDARD_IA",
+			"ONEZONE_IA",
+			"INTELLIGENT_TIERING",
+			"GLACIER",
+			"GLACIER_IR",
+			"DEEP_ARCHIVE":
 		default:
 			return nil, malformedConfig
 		}
 		if rule.ID != "" {
 			if !replicationID.MatchString(rule.ID) || strings.TrimSpace(rule.ID) == "" {
-				return nil, replicationArgument("The specified replication rule Id is not valid. A rule Id must contain only ASCII characters and at least one non-whitespace character, and must not contain ASCII control characters.")
+				return nil, replicationArgument(
+					"The specified replication rule Id is not valid. A rule Id must contain only ASCII characters and at least one non-whitespace character, and must not contain ASCII control characters.",
+				)
 			}
 			if ids[rule.ID] {
 				return nil, replicationArgument("Rule Id must be unique")
@@ -268,12 +324,15 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (*
 		rule := r.compile()
 		if len(r.Filters) == 0 {
 			for _, prefix := range prefixes {
-				if strings.HasPrefix(rule.Prefix, prefix) || strings.HasPrefix(prefix, rule.Prefix) {
+				if strings.HasPrefix(rule.Prefix, prefix) ||
+					strings.HasPrefix(prefix, rule.Prefix) {
 					left, right := prefix, rule.Prefix
 					if len(left) > len(right) {
 						left, right = right, left
 					}
-					return nil, replicationRequest(fmt.Sprintf("Found overlapping prefixes '%s' and '%s'", left, right))
+					return nil, replicationRequest(
+						fmt.Sprintf("Found overlapping prefixes '%s' and '%s'", left, right),
+					)
 				}
 			}
 			prefixes = append(prefixes, rule.Prefix)
@@ -286,7 +345,13 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (*
 }
 
 func (r replicationRule) compile() backend.ReplicationRule {
-	rule := backend.ReplicationRule{Destination: strings.SplitN(*r.Destination.Bucket, ":", 6)[5], StorageClass: r.Destination.StorageClass, ChangeOwner: r.Destination.AccessControlTranslation != nil, DeleteMarkers: r.DeleteMarkerReplication == nil || r.DeleteMarkerReplication.Status == "Enabled"}
+	rule := backend.ReplicationRule{
+		Destination:  strings.SplitN(*r.Destination.Bucket, ":", 6)[5],
+		StorageClass: r.Destination.StorageClass,
+		ChangeOwner:  r.Destination.AccessControlTranslation != nil,
+		DeleteMarkers: r.DeleteMarkerReplication == nil ||
+			r.DeleteMarkerReplication.Status == "Enabled",
+	}
 	if r.Priority != nil {
 		rule.Priority = *r.Priority
 	}
@@ -310,7 +375,9 @@ func (r replicationRule) compile() backend.ReplicationRule {
 			rule.Tags[tag.Key] = value
 		}
 	}
-	if criteria := r.SourceSelectionCriteria; criteria != nil && criteria.SseKmsEncryptedObjects != nil && criteria.SseKmsEncryptedObjects.Status == "Enabled" {
+	if criteria := r.SourceSelectionCriteria; criteria != nil &&
+		criteria.SseKmsEncryptedObjects != nil &&
+		criteria.SseKmsEncryptedObjects.Status == "Enabled" {
 		rule.KMS = true
 		rule.KMSKey = r.Destination.EncryptionConfiguration.ReplicaKmsKeyID
 	}

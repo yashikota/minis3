@@ -113,7 +113,7 @@ func TestHandleObjectGetAdditionalErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/obj-get-version/k?versionId=missing",
+				"http://example.test/obj-get-version/k?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),

@@ -191,7 +191,8 @@ func TestHandleCompleteMultipartUploadRejectsMissingSSECHeaders(t *testing.T) {
 		"complete-ssec",
 		"obj",
 		map[string]string{
-			"x-amz-checksum-algorithm": "CRC32", "Authorization": authHeader("minis3-access-key"),
+			"x-amz-checksum-algorithm":                        "CRC32",
+			"Authorization":                                   authHeader("minis3-access-key"),
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
 			"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 			"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
@@ -220,7 +221,14 @@ func TestHeadCustomerEncryptedPart(t *testing.T) {
 	key := []byte(strings.Repeat("a", 32))
 	hash := md5.Sum(key)
 	digest := base64.StdEncoding.EncodeToString(hash[:])
-	u, err := b.CreateMultipartUpload(bucket, "item", backend.CreateMultipartUploadOptions{SSECustomerAlgorithm: "AES256", SSECustomerKeyMD5: digest})
+	u, err := b.CreateMultipartUpload(
+		bucket,
+		"item",
+		backend.CreateMultipartUploadOptions{
+			SSECustomerAlgorithm: "AES256",
+			SSECustomerKeyMD5:    digest,
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +236,12 @@ func TestHeadCustomerEncryptedPart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.CompleteMultipartUpload(bucket, "item", u.UploadId, []backend.CompletePart{{PartNumber: 1, ETag: part.ETag}}); err != nil {
+	if _, err := b.CompleteMultipartUpload(
+		bucket,
+		"item",
+		u.UploadId,
+		[]backend.CompletePart{{PartNumber: 1, ETag: part.ETag}},
+	); err != nil {
 		t.Fatal(err)
 	}
 	const target = "http://example.test/mp-head-customer/item"
