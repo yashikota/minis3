@@ -128,32 +128,39 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 	}
 	ids := map[string]bool{}
 	var matches []eventMatch
-	for i := range doc.Rules {
-		rule := &doc.Rules[i]
+	for _, rule := range doc.Rules {
 		if len(rule.Event) == 0 || len(rule.Unknown) != 0 {
 			return "", malformedConfig
 		}
+	}
+	for i := range doc.Rules {
+		rule := &doc.Rules[i]
 		if rule.ID == "" {
 			rule.ID = rand.Text()
 		}
 		if len(rule.ID) > 255 {
 			return "", invalidNotification("Id", &rule.ID, "ID length exceeded allowed limit of 255")
 		}
-		if ids[rule.ID] {
-			return "", invalidNotification("Id", &rule.ID, "Same ID used for multiple configurations. IDs must be unique.")
-		}
-		ids[rule.ID] = true
 		if err := rule.validateDestination(); err != nil {
-			return "", err
-		}
-		m, err := rule.match()
-		if err != nil {
 			return "", err
 		}
 		for _, event := range rule.Event {
 			if !supportedNotificationEvent(event) {
 				return "", invalidNotification("Event", &event, "The event is not supported for notifications")
 			}
+		}
+		m, err := rule.match()
+		if err == malformedConfig {
+			return "", err
+		}
+		if ids[rule.ID] {
+			return "", invalidNotification("Id", &rule.ID, "Same ID used for multiple configurations. IDs must be unique.")
+		}
+		ids[rule.ID] = true
+		if err != nil {
+			return "", err
+		}
+		for _, event := range rule.Event {
 			m.event = event
 			for _, previous := range matches {
 				if previous.overlaps(m) {
@@ -176,7 +183,7 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 		case len(first.Topic) > 0:
 			err.ArgumentName1, err.ArgumentValue1 = first.Topic[0], "Permissions on the destination topic do not allow S3 to publish notifications from this bucket"
 		default:
-			err.ArgumentName1, err.ArgumentValue1 = first.CloudFunction[0], "Not authorized to invoke function ["+first.CloudFunction[0]+"]"
+			err.ArgumentName1, err.ArgumentValue1 = first.CloudFunction[0]+", null", "Not authorized to invoke function ["+first.CloudFunction[0]+"]"
 		}
 		return "", err
 	}

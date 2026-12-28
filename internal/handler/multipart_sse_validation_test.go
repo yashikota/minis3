@@ -201,6 +201,7 @@ func TestHandleCompleteMultipartUploadRejectsMissingSSECHeaders(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustPublicWriteBucket(t, b, "complete-ssec", "minis3-access-key")
+	allowSSECForTest(t, b, "complete-ssec")
 
 	uploadID := createMultipartUpload(
 		t,

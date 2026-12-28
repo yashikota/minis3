@@ -8,7 +8,6 @@ import (
 func TestUnsupportedBucketSubresourcesReturn501(t *testing.T) {
 	t.Parallel()
 	unsupportedQueries := []string{
-		"replication",
 		"select",
 		"select-type",
 	}

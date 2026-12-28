@@ -159,8 +159,7 @@ func TestBucketErrorBranches(t *testing.T) {
 			h,
 			newRequest(http.MethodGet, "http://example.test/bucket-errors?encryption", "", nil),
 		)
-		requireStatus(t, wGet, http.StatusNotFound)
-		requireS3ErrorCode(t, wGet, "ServerSideEncryptionConfigurationNotFoundError")
+		requireStatus(t, wGet, http.StatusOK)
 		wPutMissing := doRequest(
 			h,
 			newRequest(

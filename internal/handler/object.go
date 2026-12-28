@@ -1001,7 +1001,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		opts, valid := parseObjectWriteHeaders(w, r)
-		if !valid {
+		if !valid || !h.allowCustomerEncryption(w, r, bucketName, key) {
 			return
 		}
 		if code, msg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); code != "" {
@@ -1029,21 +1029,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		defer func() { _ = r.Body.Close() }()
 
-		// AWS validates the Content-MD5 header when present: malformed
-		// values fail with 400 InvalidDigest, mismatches with 400 BadDigest.
-		// Presence (even with an empty value) is significant, so the header
-		// map is consulted directly instead of Header.Get.
-		if values, present := r.Header["Content-Md5"]; present {
-			headerValue := ""
-			if len(values) > 0 {
-				headerValue = values[0]
-			}
-			if code, msg := validateContentMD5(headerValue, data); code != "" {
-				backend.WriteError(w, http.StatusBadRequest, code, msg)
-				return
-			}
+		if !checkContentMD5(w, r, data) {
+			return
 		}
-
 		algorithm, code, msg := objectChecksumAlgorithm(r.Header, trailer)
 		if code != "" {
 			backend.WriteError(w, http.StatusBadRequest, code, msg)
@@ -1914,7 +1902,7 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 	common, valid := parseObjectWriteHeaders(w, r)
-	if !valid {
+	if !valid || !h.allowCustomerEncryption(w, r, dstBucket, dstKey) {
 		return
 	}
 	// Validate source encryption before copying data to a new destination.
@@ -2892,11 +2880,8 @@ func objectChecksumAlgorithm(header, trailer http.Header) (string, string, strin
 }
 
 func validateObjectPayload(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	if values, present := r.Header["Content-Md5"]; present && len(values) > 0 {
-		if code, msg := validateContentMD5(values[0], body); code != "" {
-			backend.WriteError(w, http.StatusBadRequest, code, msg)
-			return false
-		}
+	if !checkContentMD5(w, r, body) {
+		return false
 	}
 	if _, code, msg := objectChecksumAlgorithm(r.Header, nil); code != "" {
 		backend.WriteError(w, http.StatusBadRequest, code, msg)
