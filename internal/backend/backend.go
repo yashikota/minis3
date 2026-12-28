@@ -53,6 +53,7 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	Metadata                *BucketMetadata
 	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
 	ABACEnabled             bool
 	DefaultStorageClass     string
@@ -90,6 +91,7 @@ type ObjectVersions struct {
 
 // Object represents an S3 object with its metadata and content
 type Object struct {
+	Annotations       map[string]Annotation
 	Key               string
 	VersionId         string // "null" for unversioned, generated ID for versioned
 	IsLatest          bool

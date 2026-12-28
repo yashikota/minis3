@@ -172,6 +172,8 @@ var s3PolicyActions = func() map[string]struct{} {
 		"UntagResource",
 		"UpdateAccessGrantsLocation",
 		"UpdateBucketMetadataJournalTableConfiguration",
+		"UpdateBucketMetadataInventoryTableConfiguration",
+		"UpdateBucketMetadataAnnotationTableConfiguration",
 		"UpdateJobPriority",
 		"UpdateJobStatus",
 		"UpdateStorageLensGroup",

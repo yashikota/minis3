@@ -850,6 +850,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		writeNotImplemented(w)
 		return
 	}
+	if query.Has("annotation") {
+		h.handleAnnotation(w, r, bucketName, key)
+		return
+	}
 	// Handle Object Tagging operations
 	if r.URL.Query().Has("tagging") {
 		switch r.Method {
@@ -989,7 +993,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if !h.checkAccessWithContext(r, bucketName, "s3:PutObject", key, backend.PolicyEvalContext{
 			RequestObjectTags: inlineTags,
 		}) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+			h.writeDeniedOperation(w, r, bucketName, "s3:PutObject", key)
 			return
 		}
 
@@ -1965,8 +1969,9 @@ func (h *Handler) handleCopyObject(
 
 	// Build copy options
 	opts := backend.CopyObjectOptions{
-		MetadataDirective: metadataDirective,
-		TaggingDirective:  taggingDirective,
+		ExcludeAnnotations: r.Header.Get("x-amz-object-annotation-directive") == "EXCLUDE",
+		MetadataDirective:  metadataDirective,
+		TaggingDirective:   taggingDirective,
 	}
 
 	// If REPLACE, extract new metadata from request headers

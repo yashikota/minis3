@@ -242,7 +242,7 @@ func TestBucketPolicyStatusBranches(t *testing.T) {
 
 	ownerHeaders := map[string]string{"Authorization": authHeader("minis3-access-key")}
 
-	t.Run("public acl contributes when ignorePublicAcls is false", func(t *testing.T) {
+	t.Run("policy status excludes the public ACL", func(t *testing.T) {
 		if err := b.PutBucketPolicy(
 			"policy-status",
 			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Principal":{"AWS":"arn:aws:iam::123456789012:user/u"},"Resource":"arn:aws:s3:::policy-status/*"}]}`,
@@ -278,8 +278,8 @@ func TestBucketPolicyStatusBranches(t *testing.T) {
 		if err := xml.Unmarshal(w.Body.Bytes(), &ps); err != nil {
 			t.Fatalf("failed to decode policy status: %v body=%s", err, w.Body.String())
 		}
-		if !ps.IsPublic {
-			t.Fatalf("expected IsPublic=true, got %+v", ps)
+		if ps.IsPublic {
+			t.Fatalf("expected a private policy regardless of ACL, got %+v", ps)
 		}
 	})
 

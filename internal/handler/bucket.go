@@ -446,11 +446,6 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 var unsupportedBucketSubresources = []string{
 	"select",
 	"select-type",
-	"metadataAnnotationTable",
-	"metadataConfiguration",
-	"metadataInventoryTable",
-	"metadataJournalTable",
-	"metadataTable",
 }
 
 // isUnsupportedSubresource reports whether q carries an unimplemented S3 subresource.
@@ -2017,7 +2012,7 @@ func (h *Handler) handlePutBucketPolicy(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	if config != nil && config.BlockPublicPolicy && backend.IsPolicyPublic(string(body)) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		h.denyAccess(w, r, "s3:PutBucketPolicy", bucketName, "", "because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.")
 		return
 	}
 
@@ -2067,16 +2062,11 @@ func (h *Handler) handleGetBucketPolicyStatus(
 		return
 	}
 
-	config := h.getBucketPublicAccessBlock(bucketName)
-	ignorePublicACLs := config != nil && config.IgnorePublicAcls
-
-	isPublic := backend.IsPolicyPublic(bucket.Policy)
-	if !ignorePublicACLs {
-		acl, err := h.backend.GetBucketACL(bucketName)
-		if err == nil && isPublicACL(acl) {
-			isPublic = true
-		}
+	if bucket.Policy == "" {
+		backend.WriteError(w, 404, "NoSuchBucketPolicy", "The bucket policy does not exist")
+		return
 	}
+	isPublic := backend.IsPolicyPublic(bucket.Policy)
 
 	resp := backend.PolicyStatus{
 		Xmlns:    backend.S3Xmlns,
