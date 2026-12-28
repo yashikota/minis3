@@ -13,9 +13,9 @@ import (
 	"github.com/yashikota/minis3/internal/backend"
 )
 
-var errMalformedTrailer = errors.New(
-	"The request contained trailing data that was not well-formed or did not conform to our published schema.",
-)
+var errMalformedTrailer = errors.New("invalid AWS chunk trailer")
+
+const malformedTrailerMessage = "The request contained trailing data that was not well-formed or did not conform to our published schema."
 
 // Each SigV4 streaming signature covers the previous signature and the current
 // chunk's digest. The authenticated Authorization header supplies the seed.
@@ -165,7 +165,7 @@ func (h *Handler) readUploadPayload(
 			errSignatureDoesNotMatch.write(w, h.options.Ceph)
 			return nil, nil, false
 		case err == errMalformedTrailer:
-			backend.WriteError(w, 400, "MalformedTrailerError", err.Error())
+			backend.WriteError(w, 400, "MalformedTrailerError", malformedTrailerMessage)
 			return nil, nil, false
 		case streaming && (err != nil || length != strconv.Itoa(len(data))):
 			backend.WriteError(
