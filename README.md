@@ -131,6 +131,18 @@ Health check:
 curl -i http://127.0.0.1:9191/health
 ```
 
+To serve HTTPS, supply both the PEM certificate chain and the matching private key.
+Use a certificate whose subject alternative names include the endpoint hostname or IP.
+
+```bash
+minis3 --port 9443 --tls-cert cert.pem --tls-key key.pem
+curl --cacert ca.pem https://127.0.0.1:9443/health
+```
+
+For the Go API, use `minis3.RunAddrTLS(addr, certFile, keyFile)` or
+`server.StartAddrTLS(addr, certFile, keyFile)`. The HTTP entry points still
+use plain HTTP.
+
 ## 📋 Supported Operations
 
 > [!Note]

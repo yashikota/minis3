@@ -17,24 +17,26 @@ const defaultPort = 9191
 // deps are what run and main use from the outside world; tests replace
 // them.
 type deps struct {
-	runAddr func(addr string) (*minis3.Minis3, error)
-	addr    func(s *minis3.Minis3) string
-	close   func(s *minis3.Minis3) error
-	notify  func(c chan<- os.Signal, sig ...os.Signal)
-	stop    func(c chan<- os.Signal)
-	printf  func(format string, v ...any)
-	fatalf  func(format string, v ...any)
+	runAddrTLS func(addr, certFile, keyFile string) (*minis3.Minis3, error)
+	runAddr    func(addr string) (*minis3.Minis3, error)
+	addr       func(s *minis3.Minis3) string
+	close      func(s *minis3.Minis3) error
+	notify     func(c chan<- os.Signal, sig ...os.Signal)
+	stop       func(c chan<- os.Signal)
+	printf     func(format string, v ...any)
+	fatalf     func(format string, v ...any)
 }
 
 func defaultDeps() deps {
 	return deps{
-		runAddr: minis3.RunAddr,
-		addr:    func(s *minis3.Minis3) string { return s.Addr() },
-		close:   func(s *minis3.Minis3) error { return s.Close() },
-		notify:  signal.Notify,
-		stop:    signal.Stop,
-		printf:  log.Printf,
-		fatalf:  log.Fatalf,
+		runAddrTLS: minis3.RunAddrTLS,
+		runAddr:    minis3.RunAddr,
+		addr:       func(s *minis3.Minis3) string { return s.Addr() },
+		close:      func(s *minis3.Minis3) error { return s.Close() },
+		notify:     signal.Notify,
+		stop:       signal.Stop,
+		printf:     log.Printf,
+		fatalf:     log.Fatalf,
 	}
 }
 
@@ -42,11 +44,23 @@ func run(d deps, args []string, sigCh chan os.Signal) error {
 	fs := flag.NewFlagSet("minis3", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	port := fs.Int("port", defaultPort, "listen port")
+	certFile := fs.String("tls-cert", "", "PEM certificate chain for HTTPS")
+	keyFile := fs.String("tls-key", "", "PEM private key for HTTPS")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	server, err := d.runAddr(fmt.Sprintf(":%d", *port))
+	if (*certFile == "") != (*keyFile == "") {
+		return fmt.Errorf("specify both -tls-cert and -tls-key for HTTPS")
+	}
+	addr := fmt.Sprintf(":%d", *port)
+	var server *minis3.Minis3
+	var err error
+	if *certFile != "" {
+		server, err = d.runAddrTLS(addr, *certFile, *keyFile)
+	} else {
+		server, err = d.runAddr(addr)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to start minis3: %w", err)
 	}
