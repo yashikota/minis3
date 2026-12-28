@@ -27,9 +27,8 @@ jobs:
     outputs:
       has_results: ${{ steps.summary.outputs.has_results }}
       passed: ${{ steps.summary.outputs.passed }}
-      failed: ${{ steps.summary.outputs.failed }}
-      skipped: ${{ steps.summary.outputs.skipped }}
-      errors: ${{ steps.summary.outputs.errors }}
+      total: ${{ steps.summary.outputs.total }}
+      pass_rate: ${{ steps.summary.outputs.pass_rate }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,15 +72,16 @@ jobs:
             errors=$(echo "$result_line" | grep -oE '[0-9]+ errors?' | grep -oE '[0-9]+' || echo 0)
             total=$((passed + failed + errors))
             if [ "$total" -gt 0 ]; then
-              pass_rate=$(echo "scale=2; $passed * 100 / $total" | bc)
+              pass_rate=$(awk -v p="$passed" -v t="$total" 'BEGIN { printf "%.2f", 100 * p / t }')
             else
-              pass_rate="0"
+              pass_rate="0.00"
             fi
 
             echo "passed=$passed" >> $GITHUB_OUTPUT
             echo "failed=$failed" >> $GITHUB_OUTPUT
             echo "skipped=$skipped" >> $GITHUB_OUTPUT
             echo "errors=$errors" >> $GITHUB_OUTPUT
+            echo "total=$total" >> $GITHUB_OUTPUT
             echo "pass_rate=$pass_rate" >> $GITHUB_OUTPUT
             echo "has_results=true" >> $GITHUB_OUTPUT
           else
@@ -209,11 +209,10 @@ jobs:
       - name: Build badge payload
         run: |
           passed='${{ needs.s3-tests.outputs.passed }}'
-          failed='${{ needs.s3-tests.outputs.failed }}'
-          skipped='${{ needs.s3-tests.outputs.skipped }}'
-          errors='${{ needs.s3-tests.outputs.errors }}'
+          total='${{ needs.s3-tests.outputs.total }}'
+          pass_rate='${{ needs.s3-tests.outputs.pass_rate }}'
 
-          if [ "$failed" -eq 0 ] && [ "$errors" -eq 0 ]; then
+          if [ "$passed" -gt 0 ] && [ "$passed" -eq "$total" ]; then
             color="brightgreen"
           elif [ "$passed" -gt 0 ]; then
             color="yellow"
@@ -226,7 +225,7 @@ jobs:
           {
             "schemaVersion": 1,
             "label": "s3-tests",
-            "message": "success ${passed}, fail ${failed}, skip ${skipped}, error ${errors}",
+            "message": "${pass_rate}% (${passed}/${total})",
             "color": "${color}"
           }
           EOF
