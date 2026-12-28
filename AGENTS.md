@@ -8,6 +8,7 @@
 - Root tests (for example `minis3_test.go`) cover package behavior.
 - `integration/sdk/` is a separate Go module for AWS SDK integration tests.
 - `integration/s3-test/` contains Docker-based compatibility tests and `s3-tests`.
+- `integration/aws-eval/` runs the S3 tests of aws/aws-emulator-evaluation-suite (CI reports pass counts; failures do not fail the job).
 - `taskfile.yaml` defines local commands; `.github/workflows/` mirrors CI checks.
 
 ## Build, Test, and Development Commands
