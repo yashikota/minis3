@@ -180,7 +180,8 @@ type ObjectPart struct {
 
 // PutObjectOptions contains options for PutObject operation.
 type PutObjectOptions struct {
-	ACL *AccessControlPolicy
+	IfMatch, IfNoneMatch string
+	ACL                  *AccessControlPolicy
 	KMSSettings
 	ContentType             string
 	Metadata                map[string]string

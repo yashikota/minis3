@@ -362,13 +362,15 @@ func (h *Handler) authorizeCopySource(r *http.Request, bucketName, key, versionI
 	})
 }
 
-// bypassGovernanceAllowed reports whether the request asks to bypass
-// GOVERNANCE retention (x-amz-bypass-governance-retention: true) and the
-// caller holds s3:BypassGovernanceRetention. Without the permission the
-// header is ignored, so retention still protects the object.
-func (h *Handler) bypassGovernanceAllowed(r *http.Request, bucketName, key string) bool {
+// authorizeBypass separates an ordinary write from a rejected bypass request.
+func (h *Handler) authorizeBypass(w http.ResponseWriter, r *http.Request, bucket, key string) (bypass, allowed bool) {
 	if !strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true") {
-		return false
+		return false, true
 	}
-	return h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", key)
+	const action = "s3:BypassGovernanceRetention"
+	if !h.checkAccess(r, bucket, action, key) {
+		h.writeDeniedOperation(w, r, bucket, action, key)
+		return false, false
+	}
+	return true, true
 }

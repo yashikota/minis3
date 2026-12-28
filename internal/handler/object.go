@@ -1143,41 +1143,12 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			storedContentEncoding = stripAWSChunkedContentEncoding(contentEncoding)
 		}
 
-		existingObj, getObjErr := h.backend.GetObject(bucketName, key)
-		bucketExists := !errors.Is(getObjErr, backend.ErrBucketNotFound)
-		objectExists := getObjErr == nil && existingObj != nil && !existingObj.IsDeleteMarker
-		if ifMatch := r.Header.Get("If-Match"); ifMatch != "" && bucketExists {
-			if !objectExists {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
-				return
-			}
-			if !matchesETag(ifMatch, existingObj.ETag) {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold",
-				)
-				return
-			}
+		opts.IfMatch = r.Header.Get("If-Match")
+		opts.IfNoneMatch = r.Header.Get("If-None-Match")
+		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") && r.Header.Get("Content-MD5") == "" && !hasWriteChecksum(r.Header, trailer) {
+			backend.WriteError(w, 400, "InvalidRequest", "Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters")
+			return
 		}
-		if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" && bucketExists {
-			if objectExists && matchesETag(ifNoneMatch, existingObj.ETag) {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold",
-				)
-				return
-			}
-		}
-
 		opts.ContentType = r.Header.Get("Content-Type")
 		opts.Metadata = extractMetadata(r)
 		opts.CacheControl = r.Header.Get("Cache-Control")
@@ -1207,6 +1178,14 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		obj, err := h.hooks.putObject(h, bucketName, key, data, opts)
 		if err != nil {
+			if errors.Is(err, backend.ErrObjectNotFound) {
+				backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+				return
+			}
+			if errors.Is(err, backend.ErrPreconditionFailed) {
+				backend.WriteError(w, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+				return
+			}
 			if errors.Is(err, backend.ErrInvalidRequest) {
 				backend.WriteError(
 					w,
@@ -1536,11 +1515,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return nil
 			}
 		}
+		bypass, allowed := h.authorizeBypass(w, r, bucketName, key)
+		if !allowed {
+			return
+		}
 		result, err := h.backend.DeleteObjectChecked(
 			bucketName,
 			key,
 			versionId,
-			h.bypassGovernanceAllowed(r, bucketName, key),
+			bypass,
 			check,
 		)
 		if failure, ok := err.(*deleteConditionError); ok {
@@ -1786,7 +1769,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 			errMsg := result.Error.Error()
 			if errors.Is(result.Error, backend.ErrObjectLocked) {
 				errCode = "AccessDenied"
-				errMsg = "Access Denied"
+				errMsg = objectLockedMessage
 			} else if errors.Is(result.Error, backend.ErrPreconditionFailed) {
 				errCode = "PreconditionFailed"
 				if strings.HasSuffix(bucketName, "--x-s3") {
@@ -2911,4 +2894,13 @@ func validateObjectPayload(w http.ResponseWriter, r *http.Request, body []byte) 
 	}
 
 	return true
+}
+
+func hasWriteChecksum(header, trailer http.Header) bool {
+	for _, check := range checksumHeaders {
+		if header.Get(check.header) != "" || trailer.Get(check.header) != "" {
+			return true
+		}
+	}
+	return false
 }

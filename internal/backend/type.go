@@ -690,10 +690,11 @@ type DefaultRetention struct {
 
 // ObjectLockRetention represents the retention settings for an object.
 type ObjectLockRetention struct {
-	XMLName         xml.Name `xml:"Retention"`
-	Xmlns           string   `xml:"xmlns,attr,omitempty"`
-	Mode            string   `xml:"Mode,omitempty"`
-	RetainUntilDate string   `xml:"RetainUntilDate,omitempty"`
+	Unknown         []struct{} `xml:",any"`
+	XMLName         xml.Name   `xml:"Retention"`
+	Xmlns           string     `xml:"xmlns,attr,omitempty"`
+	Mode            string     `xml:"Mode,omitempty"`
+	RetainUntilDate string     `xml:"RetainUntilDate,omitempty"`
 }
 
 // ObjectLockLegalHold represents the legal hold status for an object.

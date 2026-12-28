@@ -332,6 +332,9 @@ func (b *Backend) PutObject(
 	if !ok {
 		return nil, ErrBucketNotFound
 	}
+	if err := checkWriteConditions(bucket, key, opts.IfMatch, opts.IfNoneMatch); err != nil {
+		return nil, err
+	}
 	opts = snapshot(opts)
 
 	md5Hash := md5.New()
@@ -710,17 +713,8 @@ func (b *Backend) CopyObject(
 		return nil, "", ErrDestinationBucketNotFound
 	}
 	// Destination preconditions and publication must observe the same version.
-	dst := dstBkt.Objects[dstKey].getCurrentVisibleVersion()
-	if opts.IfMatch != "" {
-		if dst == nil {
-			return nil, "", ErrObjectNotFound
-		}
-		if !MatchesETag(opts.IfMatch, dst.ETag) {
-			return nil, "", ErrPreconditionFailed
-		}
-	}
-	if opts.IfNoneMatch != "" && dst != nil && MatchesETag(opts.IfNoneMatch, dst.ETag) {
-		return nil, "", ErrPreconditionFailed
+	if err := checkWriteConditions(dstBkt, dstKey, opts.IfMatch, opts.IfNoneMatch); err != nil {
+		return nil, "", err
 	}
 	opts = snapshot(opts)
 
@@ -1480,4 +1474,21 @@ func MatchesETag(header, etag string) bool {
 	}
 
 	return false
+}
+
+// checkWriteConditions must run under the same lock as publication.
+func checkWriteConditions(bucket *Bucket, key, ifMatch, ifNoneMatch string) error {
+	dst := bucket.Objects[key].getCurrentVisibleVersion()
+	if ifMatch != "" {
+		if dst == nil {
+			return ErrObjectNotFound
+		}
+		if !MatchesETag(ifMatch, dst.ETag) {
+			return ErrPreconditionFailed
+		}
+	}
+	if ifNoneMatch != "" && dst != nil && MatchesETag(ifNoneMatch, dst.ETag) {
+		return ErrPreconditionFailed
+	}
+	return nil
 }
