@@ -2753,7 +2753,7 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		backend.WriteDetailedError(w, 400, *err)
 		return
 	}
-	if !validateLifecycleRequest(w, r, &config) {
+	if !h.validateLifecycleRequest(w, r, &config) {
 		return
 	}
 	if err := h.hooks.putBucketLifecycleConfiguration(h, bucketName, &config); err != nil {

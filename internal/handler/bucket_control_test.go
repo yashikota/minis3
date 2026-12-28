@@ -94,12 +94,93 @@ func TestBucketSettingSchemaAndMFA(t *testing.T) {
 			t.Fatalf("missing %s in %s", want, w.Body.String())
 		}
 	}
-	call("PUT", "versioning", "<VersioningConfiguration><Status>Enabled</Status><MfaDelete>Disabled</MfaDelete></VersioningConfiguration>", 200, "")
+	call(
+		"PUT",
+		"versioning",
+		"<VersioningConfiguration><Status>Enabled</Status><MfaDelete>Disabled</MfaDelete></VersioningConfiguration>",
+		200,
+		"",
+	)
 	call("GET", "versioning", "", 200, "<MfaDelete>Disabled</MfaDelete>")
-	call("PUT", "versioning", "<VersioningConfiguration><Status>Enabled</Status><Status>Suspended</Status></VersioningConfiguration>", 400, "MalformedXML")
-	call("PUT", "ownershipControls", "<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership><Other/></Rule></OwnershipControls>", 400, "MalformedXML")
-	call("PUT", "tagging", "<Tagging><TagSet><Tag><Key>AWS:Key</Key><Value>x</Value></Tag></TagSet></Tagging>", 400, "InvalidTag")
-	call("PUT", "publicAccessBlock", "<PublicAccessBlockConfiguration><BlockPublicAcls>yes</BlockPublicAcls></PublicAccessBlockConfiguration>", 200, "")
+	call(
+		"PUT",
+		"versioning",
+		"<VersioningConfiguration><Status>Enabled</Status><Status>Suspended</Status></VersioningConfiguration>",
+		400,
+		"MalformedXML",
+	)
+	call(
+		"PUT",
+		"ownershipControls",
+		"<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership><Other/></Rule></OwnershipControls>",
+		400,
+		"MalformedXML",
+	)
+	call(
+		"PUT",
+		"tagging",
+		"<Tagging><TagSet><Tag><Key>AWS:Key</Key><Value>x</Value></Tag></TagSet></Tagging>",
+		400,
+		"InvalidTag",
+	)
+	call(
+		"PUT",
+		"publicAccessBlock",
+		"<PublicAccessBlockConfiguration><BlockPublicAcls>yes</BlockPublicAcls></PublicAccessBlockConfiguration>",
+		200,
+		"",
+	)
 	call("GET", "publicAccessBlock", "", 200, "<BlockPublicAcls>false</BlockPublicAcls>")
-	call("PUT", "publicAccessBlock", "<PublicAccessBlockConfiguration><Foo/></PublicAccessBlockConfiguration>", 400, "MalformedXML")
+	call(
+		"PUT",
+		"publicAccessBlock",
+		"<PublicAccessBlockConfiguration><Foo/></PublicAccessBlockConfiguration>",
+		400,
+		"MalformedXML",
+	)
+}
+
+func TestRGWBucketControls(t *testing.T) {
+	t.Parallel()
+	b := backend.New()
+	h := NewWithOptions(b, Options{LegacyBucketDefaults: true, Ceph: true})
+	for _, name := range []string{"src-rgw", "dst-rgw"} {
+		mustCreateBucket(t, b, name)
+		b.SetBucketOwner(name, "minis3-access-key")
+	}
+	headers := map[string]string{"Authorization": authHeader("minis3-access-key")}
+	const path = "http://example.test/src-rgw?"
+	r := newRequest("GET", path+"acl", "", headers)
+	r.Header.Set("x-amz-expected-bucket-owner", "other-user")
+	requireStatus(t, doRequest(h, r), 403)
+
+	const rule = `<LifecycleConfiguration><Rule><Prefix>logs/</Prefix><Status>Enabled</Status>
+ <NoncurrentVersionTransition><NoncurrentDays>2</NoncurrentDays><StorageClass>STANDARD_IA</StorageClass></NoncurrentVersionTransition>
+ <NoncurrentVersionTransition><NoncurrentDays>4</NoncurrentDays><StorageClass>GLACIER</StorageClass></NoncurrentVersionTransition>
+ </Rule></LifecycleConfiguration>`
+	requireStatus(t, doRequest(h, newRequest("PUT", path+"lifecycle", rule, headers)), 200)
+	cfg, err := b.GetBucketLifecycleConfiguration("src-rgw")
+	if err != nil || cfg.TransitionDefaultMinimumObjectSize != "" {
+		t.Fatalf("RGW transition size policy: %+v %v", cfg, err)
+	}
+
+	put := func(target string, status int) {
+		t.Helper()
+		body := "<BucketLoggingStatus><LoggingEnabled><TargetBucket>" + target + "</TargetBucket><TargetPrefix>logs/</TargetPrefix></LoggingEnabled></BucketLoggingStatus>"
+		requireStatus(t, doRequest(h, newRequest("PUT", path+"logging", body, headers)), status)
+	}
+	put("not-found", 404)
+	put("src-rgw", 400)
+	put("dst-rgw", 403)
+	const policy = `{"Statement":[{"Effect":"Allow","Principal":{"Service":"logging.s3.amazonaws.com"},"Action":"s3:PutObject","Resource":"arn:aws:s3:::dst-rgw/logs/*"}]}`
+	if err := b.PutBucketPolicy("dst-rgw", policy, false); err != nil {
+		t.Fatal(err)
+	}
+	put("dst-rgw", 200)
+	w := doRequest(h, newRequest("GET", path+"logging", "", headers))
+	requireStatus(t, w, 200)
+	if !strings.Contains(w.Body.String(), "<SimplePrefix>") ||
+		!strings.Contains(w.Body.String(), "<LoggingType>Standard</LoggingType>") {
+		t.Fatal(w.Body.String())
+	}
 }
