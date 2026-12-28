@@ -146,3 +146,26 @@ func TestCustomerKeyRequiredBeforeReadMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainObjectChecksConditionsBeforeCustomerHeaders(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "plain")
+	mustPutObject(t, b, "plain", "key", "data")
+	for _, tc := range []struct {
+		header, value string
+		status        int
+	}{
+		{"If-Match", "\"other\"", http.StatusPreconditionFailed},
+		{"Range", "bytes=10-20", http.StatusRequestedRangeNotSatisfiable},
+		{"Range", "bytes=0-1", http.StatusBadRequest},
+	} {
+		r := newRequest(http.MethodGet, "http://example.test/plain/key", "", map[string]string{
+			tc.header:                                tc.value,
+			encryptionHeader + "-customer-algorithm": "AES256",
+			encryptionHeader + "-customer-key":       "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			encryptionHeader + "-customer-key-md5":   "cLyPS3KoaSFGi/joRB3OUQ==",
+		})
+		requireStatus(t, doRequest(h, r), tc.status)
+	}
+}

@@ -1439,7 +1439,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		// Authenticate before conditional and range responses can disclose
 		// metadata, object size, or part counts.
-		if h.validateSSECAccess(w, r, obj) {
+		if obj.SSECustomerAlgorithm != "" && h.validateSSECAccess(w, r, obj) {
 			return
 		}
 
@@ -1514,6 +1514,12 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				start, size, partial = first, last-first+1, true
 				data = data.Slice(first, last+1)
 			}
+		}
+
+		// For plain objects, S3 evaluates conditions and ranges before
+		// reporting that customer key headers do not apply.
+		if obj.SSECustomerAlgorithm == "" && h.validateSSECAccess(w, r, obj) {
+			return
 		}
 
 		// Set common headers
