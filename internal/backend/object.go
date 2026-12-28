@@ -274,10 +274,7 @@ func (b *Backend) PutObject(
 		contentType = "application/octet-stream"
 	}
 
-	storageClass := opts.StorageClass
-	if storageClass == "" {
-		storageClass = "STANDARD"
-	}
+	storageClass := bucket.storageClass(opts.StorageClass)
 	owner := opts.Owner
 	if owner == nil {
 		owner = OwnerForAccessKey(bucket.OwnerAccessKey)
@@ -733,14 +730,7 @@ func (b *Backend) CopyObject(
 		obj.WebsiteRedirectLocation = srcObj.WebsiteRedirectLocation
 	}
 
-	// Handle StorageClass
-	if opts.StorageClass != "" {
-		obj.StorageClass = opts.StorageClass
-	} else if srcObj.StorageClass != "" {
-		obj.StorageClass = srcObj.StorageClass
-	} else {
-		obj.StorageClass = "STANDARD"
-	}
+	obj.StorageClass = dstBkt.storageClass(opts.StorageClass)
 
 	// Handle Server-Side Encryption
 	if opts.ServerSideEncryption != "" || opts.SSECustomerAlgorithm != "" {

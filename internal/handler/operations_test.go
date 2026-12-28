@@ -42,6 +42,10 @@ type operationRoute struct {
 
 var operationRoutes = []operationRoute{
 	// Bucket subresources.
+	{method: "PUT", target: "/?default-storage-class", op: "PutBucketDefaultStorageClass"},
+	{method: "GET", target: "/?default-storage-class", op: "GetBucketDefaultStorageClass"},
+	{method: "PUT", target: "/?abac", op: "PutBucketAbac"},
+	{method: "GET", target: "/?abac", op: "GetBucketAbac"},
 	{method: "GET", target: "/?acl", op: "GetBucketAcl"},
 	{
 		method:  "PUT",
@@ -244,6 +248,10 @@ var operationRoutes = []operationRoute{
 // S3 API Reference. It is kept apart from the router's table so a wrong
 // entry there fails TestOperationTable and the matrix.
 var wantOperationActions = map[string][2]string{
+	"PutBucketDefaultStorageClass":                {"s3:PutBucketDefaultStorageClass"},
+	"GetBucketDefaultStorageClass":                {"s3:GetBucketDefaultStorageClass"},
+	"PutBucketAbac":                               {"s3:PutBucketABAC"},
+	"GetBucketAbac":                               {"s3:GetBucketABAC"},
 	"GetBucketAnalyticsConfiguration":             {"s3:GetAnalyticsConfiguration"},
 	"PutBucketAnalyticsConfiguration":             {"s3:PutAnalyticsConfiguration"},
 	"ListBucketAnalyticsConfigurations":           {"s3:GetAnalyticsConfiguration"},

@@ -448,8 +448,6 @@ var unsupportedBucketSubresources = []string{
 	"replication",
 	"select",
 	"select-type",
-	"abac",
-	"default-storage-class",
 	"metadataAnnotationTable",
 	"metadataConfiguration",
 	"metadataInventoryTable",
@@ -1873,6 +1871,10 @@ func (h *Handler) handlePutBucketTagging(
 	}
 
 	err = h.hooks.putBucketTagging(h, bucketName, tags)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -1897,6 +1899,10 @@ func (h *Handler) handleDeleteBucketTagging(
 	bucketName string,
 ) {
 	err := h.hooks.deleteBucketTagging(h, bucketName)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(

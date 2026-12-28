@@ -114,3 +114,44 @@ func TestConfigurationValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBucketSettings(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "cfg-bucket")
+	call := func(method, query, body string, want int) string {
+		t.Helper()
+		w := doRequest(h, newRequest(method, "http://example.test/cfg-bucket"+query, body, nil))
+		requireStatus(t, w, want)
+		return w.Body.String()
+	}
+	const storage = "?default-storage-class"
+	const class = "<DefaultStorageClassConfiguration><DefaultStorageClass>INTELLIGENT_TIERING</DefaultStorageClass></DefaultStorageClassConfiguration>"
+	if !strings.Contains(call("GET", storage, "", 200), ">STANDARD<") {
+		t.Fatal("expected STANDARD by default")
+	}
+	call("PUT", "/before", "v", 200)
+	call("PUT", storage, class, 200)
+	call("PUT", storage, strings.Replace(class, "INTELLIGENT_TIERING", "STANDARD_IA", 1), 400)
+	call("PUT", storage, "<DefaultStorageClassConfiguration/>", 400)
+	call("PUT", "/after", "v", 200)
+	for key, want := range map[string]string{"before": "", "after": "INTELLIGENT_TIERING"} {
+		w := doRequest(h, newRequest("HEAD", "http://example.test/cfg-bucket/"+key, "", nil))
+		requireStatus(t, w, 200)
+		if got := w.Header().Get("x-amz-storage-class"); got != want {
+			t.Errorf("%s class=%s, want %s", key, got, want)
+		}
+	}
+	const abac = "<AbacStatus><Status>Enabled</Status></AbacStatus>"
+	const tag = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>"
+	call("PUT", "?tagging", tag, 204)
+	call("PUT", "?abac", abac, 200)
+	call("PUT", "?abac", "<AbacStatus/>", 400)
+	call("PUT", "?tagging", tag, 400)
+	call("DELETE", "?tagging", "", 400)
+	if !strings.Contains(call("GET", "?tagging", "", 200), "<Key>k</Key>") {
+		t.Fatal("tags lost")
+	}
+	call("PUT", "?abac", strings.Replace(abac, "Enabled", "Disabled", 1), 200)
+	call("DELETE", "?tagging", "", 204)
+}
