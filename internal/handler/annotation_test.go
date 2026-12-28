@@ -93,3 +93,11 @@ func TestAnnotationPagesAndRefusals(t *testing.T) {
 		t.Fatal("failed replacement modified the stored annotation")
 	}
 }
+
+func TestCanonicalQuerySortsNamesBeforeValues(t *testing.T) {
+	t.Parallel()
+	q := url.Values{"annotation-prefix": {"z", "a b"}, "annotation": {""}}
+	if got := canonicalQuery(q); got != "annotation=&annotation-prefix=a%20b&annotation-prefix=z" {
+		t.Fatal(got)
+	}
+}
