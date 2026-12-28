@@ -1270,9 +1270,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		// Check if this is a DeleteMarker
 		if obj.IsDeleteMarker {
 			w.Header().Set("x-amz-delete-marker", "true")
-			if obj.VersionId != backend.NullVersionId {
-				w.Header().Set("x-amz-version-id", obj.VersionId)
-			}
+			w.Header().Set("x-amz-version-id", obj.VersionId)
 			if versionId != "" {
 				// AWS: addressing a delete marker by version ID is 405
 				// MethodNotAllowed with its Last-Modified time.
@@ -1339,6 +1337,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		var start int64
 		size := obj.Size
 		data := obj.Data
+		var partNumber int
 		partial := query.Has("partNumber")
 		rangeHeader := r.Header.Get("Range")
 		if partial {
@@ -1348,28 +1347,14 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 			value := query.Get("partNumber")
-			partNumber, parseErr := strconv.Atoi(value)
+			var parseErr error
+			partNumber, parseErr = strconv.Atoi(value)
 			if parseErr != nil || partNumber < 1 || partNumber > 10000 {
 				backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
 					Code: "InvalidArgument", Message: "Part number must be an integer between 1 and 10000, inclusive",
 					ArgumentName: "partNumber", ArgumentValue: &value,
 				})
 				return
-			}
-			var found bool
-			data, size, part, found = getPartData(obj, partNumber)
-			if !found {
-				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
-					Code: "InvalidPartNumber", Message: "The requested partnumber is not satisfiable",
-					PartNumberRequested: partNumber, ActualPartCount: max(1, len(obj.Parts)),
-				})
-				return
-			}
-			for _, p := range obj.Parts {
-				if p.PartNumber == partNumber {
-					break
-				}
-				start += p.Size
 			}
 		}
 
@@ -1399,7 +1384,23 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
-		if rangeHeader != "" && ifRangeMatches(r, obj) {
+		if partial {
+			var found bool
+			data, size, part, found = getPartData(obj, partNumber)
+			if !found {
+				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
+					Code: "InvalidPartNumber", Message: "The requested partnumber is not satisfiable",
+					PartNumberRequested: partNumber, ActualPartCount: max(1, len(obj.Parts)),
+				})
+				return
+			}
+			for _, p := range obj.Parts {
+				if p.PartNumber == partNumber {
+					break
+				}
+				start += p.Size
+			}
+		} else if rangeHeader != "" && ifRangeMatches(r, obj) {
 			first, last, rangeErr := parseRangeHeader(rangeHeader, obj.Size)
 			if errors.Is(rangeErr, backend.ErrInvalidRange) {
 				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
@@ -1552,7 +1553,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		// Set response headers based on result
 		if result != nil {
-			if result.VersionId != "" && result.VersionId != backend.NullVersionId {
+			if result.VersionId != "" && (result.IsDeleteMarker || result.VersionId != backend.NullVersionId || versionId != "") {
 				w.Header().Set("x-amz-version-id", result.VersionId)
 			}
 			if result.IsDeleteMarker {
@@ -2517,6 +2518,10 @@ func (h *Handler) handleGetObjectAttributes(
 ) {
 	versionId := r.URL.Query().Get("versionId")
 
+	if r.Header.Get("Range") != "" || r.URL.Query().Has("partNumber") {
+		invalidObjectArgument(w, "partNumber", "This operation does not accept partNumber", new("partNumber"))
+		return
+	}
 	// Get the requested attributes from header
 	attributesHeader := r.Header.Get("x-amz-object-attributes")
 	if attributesHeader == "" {
@@ -2591,9 +2596,7 @@ func (h *Handler) handleGetObjectAttributes(
 	// Check if this is a DeleteMarker
 	if obj.IsDeleteMarker {
 		w.Header().Set("x-amz-delete-marker", "true")
-		if obj.VersionId != backend.NullVersionId {
-			w.Header().Set("x-amz-version-id", obj.VersionId)
-		}
+		w.Header().Set("x-amz-version-id", obj.VersionId)
 		backend.WriteError(
 			w,
 			http.StatusNotFound,
