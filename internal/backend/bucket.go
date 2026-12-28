@@ -730,6 +730,9 @@ func CannedACLToPolicyForOwner(cannedACL string, owner, bucketOwner *Owner) *Acc
 			newGroupGrant(AllUsersURI, PermissionWrite))
 	case ACLAuthenticatedRead:
 		grants = append(grants, newGroupGrant(AuthenticatedUsersURI, PermissionRead))
+	case ACLExecRead:
+		// This canned ACL grants EC2 access to read an AMI bundle.
+		grants = append(grants, newCanonicalGrant(&ec2BundleReader, PermissionRead))
 	case ACLLogDeliveryWrite:
 		const uri = "http://acs.amazonaws.com/groups/s3/LogDelivery"
 		grants = append(
@@ -1492,4 +1495,20 @@ func (b *Backend) RecordBucketConfigurationWrite(name string, now time.Time) {
 		now.After(bucket.ConfigurationModified) {
 		bucket.ConfigurationModified = now
 	}
+}
+
+// ObjectACLTarget retrieves only the metadata needed to identify an ACL
+// version or delete marker, without copying the underlying object payload.
+func (b *Backend) ObjectACLTarget(bucket, key, id string) (*Object, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	obj, err := b.objectVersionLocked(bucket, key, id)
+	if err != nil {
+		return nil, err
+	}
+	return &Object{
+		VersionId:      obj.VersionId,
+		IsDeleteMarker: obj.IsDeleteMarker,
+		LastModified:   obj.LastModified,
+	}, nil
 }

@@ -1178,6 +1178,12 @@ func (h *Handler) checkAccessWithContext(
 	accessKey := extractAccessKey(r)
 	isAnonymous := isAnonymousRequest(r)
 	isOwner := accessKey == bucket.OwnerAccessKey
+	if bucket.RequestPaymentPayer == backend.RequestPayerRequester {
+		if isAnonymous ||
+			(!isOwner && r.Header.Get("x-amz-request-payer") != "requester" && r.URL.Query().Get("x-amz-request-payer") != "requester") {
+			return false
+		}
+	}
 	ownerImplicit := bucket.OwnerAccessKey == "" && isAnonymous
 	requesterCanonicalID := ""
 	if !isAnonymous {
@@ -1946,6 +1952,23 @@ func (h *Handler) denyAccess(
 	r *http.Request,
 	action, bucket, key, reason string,
 ) {
+	backend.WriteError(
+		w,
+		http.StatusForbidden,
+		"AccessDenied",
+		h.accessDeniedMessage(r, action, bucket, key, reason),
+	)
+}
+
+func (h *Handler) accessDeniedMessage(r *http.Request, action, bucket, key, reason string) string {
+	if isAnonymousRequest(r) {
+		if b, ok := h.backend.GetBucket(
+			bucket,
+		); ok &&
+			b.RequestPaymentPayer == backend.RequestPayerRequester {
+			return "Anonymous users cannot invoke requests against Requester Pays buckets. Please authenticate."
+		}
+	}
 	arn := h.backend.PrincipalForAccessKey(extractAccessKey(r)).ARN
 	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
 		arn = s.AssumedARN()
@@ -1960,7 +1983,7 @@ func (h *Handler) denyAccess(
 			reason,
 		)
 	}
-	backend.WriteError(w, http.StatusForbidden, "AccessDenied", message)
+	return message
 }
 
 // Enhanced S3 denial messages are limited to requests from the owning account.
@@ -1969,6 +1992,15 @@ func (h *Handler) writeDeniedOperation(
 	r *http.Request,
 	bucket, action, key string,
 ) {
+	backend.WriteError(
+		w,
+		http.StatusForbidden,
+		"AccessDenied",
+		h.operationDenial(r, bucket, action, key),
+	)
+}
+
+func (h *Handler) operationDenial(r *http.Request, bucket, action, key string) string {
 	reason := ""
 	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
 		if b, exists := h.backend.GetBucket(
@@ -1995,5 +2027,5 @@ func (h *Handler) writeDeniedOperation(
 			reason = "with an explicit deny in a resource-based policy"
 		}
 	}
-	h.denyAccess(w, r, action, bucket, key, reason)
+	return h.accessDeniedMessage(r, action, bucket, key, reason)
 }

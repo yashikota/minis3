@@ -476,7 +476,7 @@ func TestObjectACLAndAttributesAdditionalBranchesUncovered(t *testing.T) {
 	})
 
 	t.Run("put object ACL body path key not found", func(t *testing.T) {
-		body := `<AccessControlPolicy><AccessControlList><Grant><Grantee><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`
+		body := `<AccessControlPolicy><Owner><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`
 		w := doRequest(
 			h,
 			newRequest(http.MethodPut, "http://example.test/obj-acl-attr/missing?acl", body, nil),

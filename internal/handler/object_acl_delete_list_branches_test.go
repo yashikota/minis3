@@ -137,7 +137,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustCreateBucket(t, b, "obj-acl-branch")
-	b.SetBucketOwner("obj-acl-branch", "owner-ak")
+	b.SetBucketOwner("obj-acl-branch", "minis3-access-key")
 	mustPutObject(t, b, "obj-acl-branch", "k", "v")
 
 	t.Run("get acl access denied for non-owner", func(t *testing.T) {
@@ -149,7 +149,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 		requireS3ErrorCode(t, w, "AccessDenied")
 	})
 
-	ownerHeaders := map[string]string{"Authorization": authHeader("owner-ak")}
+	ownerHeaders := map[string]string{"Authorization": authHeader("minis3-access-key")}
 
 	t.Run("get acl no such bucket, key, version", func(t *testing.T) {
 		wBucket := doRequest(
@@ -215,7 +215,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 				"http://example.test/obj-acl-branch/k?acl",
 				"",
 				map[string]string{
-					"Authorization": authHeader("owner-ak"),
+					"Authorization": authHeader("minis3-access-key"),
 					"x-amz-acl":     "public-read",
 				},
 			),
@@ -233,7 +233,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 				"http://example.test/obj-acl-branch/no-key?acl",
 				"",
 				map[string]string{
-					"Authorization": authHeader("owner-ak"),
+					"Authorization": authHeader("minis3-access-key"),
 					"x-amz-acl":     "private",
 				},
 			),
@@ -248,7 +248,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 				"http://example.test/obj-acl-branch/k?acl&versionId=missing",
 				"",
 				map[string]string{
-					"Authorization": authHeader("owner-ak"),
+					"Authorization": authHeader("minis3-access-key"),
 					"x-amz-acl":     "private",
 				},
 			),
@@ -261,7 +261,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 			"http://example.test/obj-acl-branch/k?acl",
 			nil,
 		)
-		reqReadErr.Header.Set("Authorization", authHeader("owner-ak"))
+		reqReadErr.Header.Set("Authorization", authHeader("minis3-access-key"))
 		reqReadErr.Body = io.NopCloser(failingReader{})
 		wReadErr := doRequest(h, reqReadErr)
 		requireStatus(t, wReadErr, http.StatusBadRequest)
@@ -273,7 +273,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 				http.MethodPut,
 				"http://example.test/obj-acl-branch/k?acl",
 				"<bad",
-				map[string]string{"Authorization": authHeader("owner-ak")},
+				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
 		requireStatus(t, wMalformed, http.StatusBadRequest)
@@ -297,7 +297,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 				http.MethodPut,
 				"http://example.test/obj-acl-branch/k?acl",
 				publicACLXML,
-				map[string]string{"Authorization": authHeader("owner-ak")},
+				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
 		requireStatus(t, wBodyBlocked, http.StatusForbidden)
@@ -311,8 +311,8 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/obj-acl-branch/k?acl",
-				"<AccessControlPolicy></AccessControlPolicy>",
-				map[string]string{"Authorization": authHeader("owner-ak")},
+				"<AccessControlPolicy><Owner><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Owner><AccessControlList/></AccessControlPolicy>",
+				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
 		requireStatus(t, wSuccess, http.StatusOK)
