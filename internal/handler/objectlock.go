@@ -73,7 +73,8 @@ func (h *Handler) handlePutObjectLockConfiguration(
 		return
 	}
 
-	if config.ObjectLockEnabled != "Enabled" || config.Rule != nil && config.Rule.DefaultRetention == nil {
+	if config.ObjectLockEnabled != "Enabled" ||
+		config.Rule != nil && config.Rule.DefaultRetention == nil {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
@@ -93,7 +94,12 @@ func (h *Handler) handlePutObjectLockConfiguration(
 		}{{"Days", fields.Days}, {"Years", fields.Years}} {
 			if unit.n != nil && *unit.n <= 0 {
 				v := strconv.Itoa(*unit.n)
-				invalidObjectArgument(w, unit.name, "Default retention period must be a positive integer value.", &v)
+				invalidObjectArgument(
+					w,
+					unit.name,
+					"Default retention period must be a positive integer value.",
+					&v,
+				)
 				return
 			}
 		}
@@ -175,25 +181,44 @@ func writeLockError(w http.ResponseWriter, r *http.Request, err error) {
 		if id := r.URL.Query().Get("versionId"); id != "" {
 			w.Header().Set("x-amz-version-id", id)
 		}
-		backend.WriteDetailedError(w, 405, backend.ErrorResponse{Code: "MethodNotAllowed", Message: "The specified method is not allowed against this resource.", Method: r.Method, ResourceType: "DeleteMarker"})
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				Method:       r.Method,
+				ResourceType: "DeleteMarker",
+			},
+		)
 	case errors.Is(err, backend.ErrObjectNotFound):
 		backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 	case errors.Is(err, backend.ErrVersionNotFound):
 		backend.WriteError(w, 404, "NoSuchVersion", "The specified version does not exist.")
 	case errors.Is(err, backend.ErrNoSuchObjectLockConfig):
-		backend.WriteError(w, 404, "NoSuchObjectLockConfiguration", "The specified object does not have a ObjectLock configuration")
+		backend.WriteError(
+			w,
+			404,
+			"NoSuchObjectLockConfiguration",
+			"The specified object does not have a ObjectLock configuration",
+		)
 	case errors.Is(err, backend.ErrObjectLockNotEnabled):
 		backend.WriteError(w, 400, "InvalidRequest", "Bucket is missing Object Lock Configuration")
 	case errors.Is(err, backend.ErrObjectLocked):
 		backend.WriteError(w, 403, "AccessDenied", objectLockedMessage)
-	case errors.Is(err, backend.ErrInvalidObjectLockConfig), errors.Is(err, backend.ErrInvalidRequest):
+	case errors.Is(err, backend.ErrInvalidObjectLockConfig),
+		errors.Is(err, backend.ErrInvalidRequest):
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 	default:
 		backend.WriteError(w, 500, "InternalError", err.Error())
 	}
 }
 
-func (h *Handler) handleGetObjectRetention(w http.ResponseWriter, r *http.Request, bucket, key string) {
+func (h *Handler) handleGetObjectRetention(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) {
 	retention, err := h.hooks.getObjectRetention(h, bucket, key, r.URL.Query().Get("versionId"))
 	if err != nil {
 		writeLockError(w, r, err)
@@ -218,7 +243,11 @@ func (h *Handler) lockWriteVersion(r *http.Request, bucket, key string) string {
 	return v
 }
 
-func (h *Handler) handlePutObjectRetention(w http.ResponseWriter, r *http.Request, bucket, key string) {
+func (h *Handler) handlePutObjectRetention(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) {
 	var retention backend.ObjectLockRetention
 	if !h.readLockXML(w, r, &retention) {
 		return
@@ -226,7 +255,8 @@ func (h *Handler) handlePutObjectRetention(w http.ResponseWriter, r *http.Reques
 	if !validateEventHoldRetention(w, &retention) {
 		return
 	}
-	if len(retention.Unknown) > 0 || retention.EventHold == "" && (retention.Mode == "") != (retention.RetainUntilDate == "") {
+	if len(retention.Unknown) > 0 ||
+		retention.EventHold == "" && (retention.Mode == "") != (retention.RetainUntilDate == "") {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
@@ -238,7 +268,12 @@ func (h *Handler) handlePutObjectRetention(w http.ResponseWriter, r *http.Reques
 		}
 		if !until.After(time.Now()) {
 			value := until.In(s3Pacific).Format("Mon Jan 02 15:04:05 MST 2006")
-			invalidObjectArgument(w, "RetainUntilDate", "The retain until date must be in the future!", &value)
+			invalidObjectArgument(
+				w,
+				"RetainUntilDate",
+				"The retain until date must be in the future!",
+				&value,
+			)
 			return
 		}
 	}
@@ -258,7 +293,11 @@ func (h *Handler) handlePutObjectRetention(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(200)
 }
 
-func (h *Handler) handleGetObjectLegalHold(w http.ResponseWriter, r *http.Request, bucket, key string) {
+func (h *Handler) handleGetObjectLegalHold(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) {
 	hold, err := h.hooks.getObjectLegalHold(h, bucket, key, r.URL.Query().Get("versionId"))
 	if err != nil {
 		writeLockError(w, r, err)
@@ -268,7 +307,11 @@ func (h *Handler) handleGetObjectLegalHold(w http.ResponseWriter, r *http.Reques
 	h.writeLockXML(w, hold)
 }
 
-func (h *Handler) handlePutObjectLegalHold(w http.ResponseWriter, r *http.Request, bucket, key string) {
+func (h *Handler) handlePutObjectLegalHold(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) {
 	var hold backend.ObjectLockLegalHold
 	if !h.readLockXML(w, r, &hold) {
 		return

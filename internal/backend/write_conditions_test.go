@@ -17,7 +17,12 @@ func TestConditionalCreateHasOneWinner(t *testing.T) {
 	for range writers {
 		go func() {
 			<-start
-			_, err := b.PutObject("conditional", "key", []byte("value"), PutObjectOptions{IfNoneMatch: "*"})
+			_, err := b.PutObject(
+				"conditional",
+				"key",
+				[]byte("value"),
+				PutObjectOptions{IfNoneMatch: "*"},
+			)
 			results <- err
 		}()
 	}

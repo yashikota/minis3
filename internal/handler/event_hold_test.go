@@ -11,6 +11,7 @@ func TestEventHoldHeaderAndXML(t *testing.T) {
 	h, b := newTestHandler(t)
 	mustCreateObjectLockBucket(t, b, "held-bucket")
 	const path = "http://example.test/held-bucket/key"
+	const bodyMD5 = "hBotaJrYa9FhFEdFPCLG/A==" // Content-MD5 of "body".
 	const mode = "x-amz-object-lock-mode"
 	const date = "x-amz-object-lock-retain-until-date"
 	for _, tc := range []struct {
@@ -22,12 +23,14 @@ func TestEventHoldHeaderAndXML(t *testing.T) {
 		{map[string]string{eventHoldHeader: "ON", mode: "GOVERNANCE", holdYearsHeader: "101"}, "InvalidArgument"},
 		{map[string]string{eventHoldHeader: "ON", mode: "GOVERNANCE", holdDaysHeader: "1", date: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}, "InvalidArgument"},
 	} {
+		tc.headers["Content-MD5"] = bodyMD5
 		w := doRequest(h, newRequest("PUT", path, "body", tc.headers))
 		requireStatus(t, w, 400)
 		requireS3ErrorCode(t, w, tc.code)
 	}
 	requireStatus(t, doRequest(h, newRequest("HEAD", path, "", nil)), 404)
 	headers := map[string]string{eventHoldHeader: "ON", mode: "GOVERNANCE", holdYearsHeader: "1"}
+	headers["Content-MD5"] = bodyMD5
 	requireStatus(t, doRequest(h, newRequest("PUT", path, "body", headers)), 200)
 	for _, verb := range []string{"HEAD", "GET"} {
 		w := doRequest(h, newRequest(verb, path, "", nil))
