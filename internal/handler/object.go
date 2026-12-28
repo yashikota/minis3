@@ -1253,6 +1253,12 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 
 		if partial {
+			// HEAD with partNumber does not disclose an encrypted object's
+			// part inventory to a caller without the customer key.
+			if r.Method == http.MethodHead && obj.SSECustomerAlgorithm != "" && !hasCustomerKeyHeaders(r.Header) {
+				backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+				return
+			}
 			var found bool
 			data, size, part, found = getPartData(obj, partNumber)
 			if !found {

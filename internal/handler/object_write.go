@@ -184,3 +184,8 @@ func checkCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object,
 }
 
 const missingCustomerKeyMessage = "The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object."
+
+func hasCustomerKeyHeaders(h http.Header) bool {
+	const prefix = encryptionHeader + "-customer-"
+	return h.Get(prefix+"algorithm") != "" || h.Get(prefix+"key") != "" || h.Get(prefix+"key-md5") != ""
+}

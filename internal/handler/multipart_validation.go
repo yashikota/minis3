@@ -107,7 +107,7 @@ func validateCompletion(r *http.Request, current string, u *backend.MultipartUpl
 			return invalidCompletion("The upload was created using the " + expected + " checksum mode. The complete request must use the same checksum mode.")
 		}
 	}
-	if u.SSECustomerAlgorithm != "" && (u.ChecksumAlgorithm != "" || r.Header.Get(encryptionHeader+"-customer-algorithm") != "") {
+	if u.SSECustomerAlgorithm != "" && (u.ChecksumAlgorithm != "" || hasCustomerKeyHeaders(r.Header)) {
 		code, _ := validateMultipartSSECustomerHeaders(u, r)
 		keyCode, _ := validateCustomerKey(r.Header, encryptionHeader+"-customer")
 		if code != "" || keyCode != "" {

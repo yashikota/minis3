@@ -151,7 +151,7 @@ func validatePartEncryption(w http.ResponseWriter, r *http.Request, u *backend.M
 	if u == nil {
 		return true
 	}
-	if u.SSECustomerAlgorithm != "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" && r.Header.Get(encryptionHeader+"-customer-key") == "" && r.Header.Get(encryptionHeader+"-customer-key-md5") == "" {
+	if u.SSECustomerAlgorithm != "" && !hasCustomerKeyHeaders(r.Header) {
 		backend.WriteError(w, 400, "InvalidRequest", "The multipart upload initiate requested encryption. Subsequent part requests must include the appropriate encryption parameters.")
 		return false
 	}
