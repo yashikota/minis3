@@ -17,4 +17,4 @@ packages:
 - name: go-task/task@v3.55.0
 - name: goccy/tobari@v0.14.0
 - name: yashikota/tlc-static@v2026.10.23.134125
-- name: astral-sh/uv@0.11.32
+- name: astral-sh/uv@0.14.0
