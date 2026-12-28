@@ -252,7 +252,6 @@ func (b *Backend) DeleteBucket(name string) error {
 }
 
 func (b *Backend) deleteBucketLocked(name string) error {
-
 	bucket, exists := b.buckets[name]
 	if !exists {
 		return ErrBucketNotFound

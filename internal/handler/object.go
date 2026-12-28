@@ -1071,7 +1071,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 			return
 		}
-		if !validWriteCondition(w, r) {
+		if !h.options.Ceph && !validWriteCondition(w, r) {
 			return
 		}
 		copySource := r.Header.Get("x-amz-copy-source")

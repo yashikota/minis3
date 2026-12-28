@@ -25,24 +25,27 @@ type stackBucket struct {
 	created                                             time.Time
 	retain                                              bool
 }
-type stackOutput struct{ OutputKey, OutputValue string }
-type stackResponse struct {
-	XMLName xml.Name
-	Result  struct {
-		XMLName   xml.Name
-		StackId   string        `xml:",omitempty"`
-		Stacks    []bucketStack `xml:"Stacks>member"`
-		Resources []stackBucket `xml:"StackResources>member"`
-		Summaries []bucketStack `xml:"StackSummaries>member"`
-		Detail    *stackBucket  `xml:"StackResourceDetail,omitempty"`
+type (
+	stackOutput   struct{ OutputKey, OutputValue string }
+	stackResponse struct {
+		XMLName xml.Name
+		Result  struct {
+			XMLName   xml.Name
+			StackId   string        `xml:",omitempty"`
+			Stacks    []bucketStack `xml:"Stacks>member"`
+			Resources []stackBucket `xml:"StackResources>member"`
+			Summaries []bucketStack `xml:"StackSummaries>member"`
+			Detail    *stackBucket  `xml:"StackResourceDetail,omitempty"`
+		}
 	}
-}
+)
 
 func (h *Handler) handleBucketStack(w http.ResponseWriter, r *http.Request, action string) {
 	region, service := signingScope(r)
 	owner := extractAccessKey(r)
 	caller := h.backend.PrincipalForAccessKey(owner)
-	if service != "cloudformation" || caller.Anonymous || caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
+	if service != "cloudformation" || caller.Anonymous ||
+		caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
 		writeIAMError(w, 403, "AccessDenied", "Access denied")
 		return
 	}
@@ -72,10 +75,20 @@ func (h *Handler) handleBucketStack(w http.ResponseWriter, r *http.Request, acti
 			writeIAMError(w, 400, "AlreadyExistsException", "Stack already exists")
 			return
 		}
-		stack = &bucketStack{StackName: name, StackId: key + "/" + generateRequestId(), CreationTime: time.Now().UTC(), resources: map[string]stackBucket{}}
+		stack = &bucketStack{
+			StackName:    name,
+			StackId:      key + "/" + generateRequestId(),
+			CreationTime: time.Now().UTC(),
+			resources:    map[string]stackBucket{},
+		}
 		if err := h.deployStack(r, stack, owner, region); err != nil {
 			_ = h.removeStack(stack, owner, true)
-			writeIAMError(w, 400, "ValidationError", "Cannot provision S3 template: "+xmlText(err.Error()))
+			writeIAMError(
+				w,
+				400,
+				"ValidationError",
+				"Cannot provision S3 template: "+xmlText(err.Error()),
+			)
 			return
 		}
 		stack.StackStatus = "CREATE_COMPLETE"
@@ -117,17 +130,23 @@ func (h *Handler) handleBucketStack(w http.ResponseWriter, r *http.Request, acti
 	}
 	h.writeIAMResponse(w, response)
 }
+
 func xmlText(value string) string {
 	var b strings.Builder
 	_ = xml.EscapeText(&b, []byte(value))
 	return b.String()
 }
+
 func (h *Handler) removeStack(s *bucketStack, owner string, rollback bool) error {
 	for _, res := range s.resources {
 		if res.retain && !rollback {
 			continue
 		}
-		if err := h.backend.DeleteStackBucket(res.PhysicalResourceId, owner, res.created); err != nil {
+		if err := h.backend.DeleteStackBucket(
+			res.PhysicalResourceId,
+			owner,
+			res.created,
+		); err != nil {
 			return err
 		}
 	}
@@ -205,12 +224,18 @@ func (refs stackRefs) resolve(v any) (any, error) {
 	}
 	return v, nil
 }
+
 func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region string) error {
 	var doc stackTemplate
 	if json.Unmarshal([]byte(r.Form.Get("TemplateBody")), &doc) != nil || len(doc.Resources) == 0 {
 		return errors.New("expected a JSON template containing S3 resources")
 	}
-	refs := stackRefs{"AWS::Region": region, "AWS::StackName": s.StackName, "AWS::AccountId": h.backend.PrincipalForAccessKey(owner).AccountID, "AWS::Partition": "aws"}
+	refs := stackRefs{
+		"AWS::Region":    region,
+		"AWS::StackName": s.StackName,
+		"AWS::AccountId": h.backend.PrincipalForAccessKey(owner).AccountID,
+		"AWS::Partition": "aws",
+	}
 	for k, p := range doc.Parameters {
 		refs[k] = p.Default
 	}
@@ -243,7 +268,11 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 			return err
 		}
 		name := refs[id]
-		tags := map[string]string{"aws:cloudformation:stack-id": s.StackId, "aws:cloudformation:stack-name": s.StackName, "aws:cloudformation:logical-id": id}
+		tags := map[string]string{
+			"aws:cloudformation:stack-id":   s.StackId,
+			"aws:cloudformation:stack-name": s.StackName,
+			"aws:cloudformation:logical-id": id,
+		}
 		for i := 1; ; i++ {
 			prefix := fmt.Sprintf("Tags.member.%d.", i)
 			k := r.Form.Get(prefix + "Key")
@@ -254,14 +283,23 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 				tags[k] = r.Form.Get(prefix + "Value")
 			}
 		}
-		if err := h.backend.CreateGeneralBucket(name, backend.CreateBucketOptions{Owner: owner, Location: region, Tags: tags}); err != nil {
+		if err := h.backend.CreateGeneralBucket(
+			name,
+			backend.CreateBucketOptions{Owner: owner, Location: region, Tags: tags},
+		); err != nil {
 			return err
 		}
 		bucket, ok := h.backend.GetBucket(name)
 		if !ok {
 			return backend.ErrBucketNotFound
 		}
-		s.resources[id] = stackBucket{id, name, res.Type, bucket.CreationDate, res.DeletionPolicy == "Retain"}
+		s.resources[id] = stackBucket{
+			id,
+			name,
+			res.Type,
+			bucket.CreationDate,
+			res.DeletionPolicy == "Retain",
+		}
 		if err := h.configureStackBucket(name, res.Properties); err != nil {
 			return err
 		}
@@ -287,7 +325,10 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 		if err != nil {
 			return err
 		}
-		if err := h.backend.UpdateBucket(name, func(b *backend.Bucket) { b.Policy = string(policy) }); err != nil {
+		if err := h.backend.UpdateBucket(
+			name,
+			func(b *backend.Bucket) { b.Policy = string(policy) },
+		); err != nil {
 			return err
 		}
 	}
@@ -348,10 +389,16 @@ func (h *Handler) configureStackBucket(name string, props map[string]any) error 
 		}
 		b.VersioningStatus = backend.ParseVersioningStatus(p.VersioningConfiguration.Status)
 		for _, rule := range p.BucketEncryption.ServerSideEncryptionConfiguration {
-			b.EncryptionConfiguration = &backend.ServerSideEncryptionConfiguration{Rules: []backend.ServerSideEncryptionRule{{ApplyServerSideEncryptionByDefault: rule.ServerSideEncryptionByDefault, BucketKeyEnabled: rule.BucketKeyEnabled}}}
+			b.EncryptionConfiguration = &backend.ServerSideEncryptionConfiguration{
+				Rules: []backend.ServerSideEncryptionRule{
+					{
+						ApplyServerSideEncryptionByDefault: rule.ServerSideEncryptionByDefault,
+						BucketKeyEnabled:                   rule.BucketKeyEnabled,
+					},
+				},
+			}
 		}
 		if len(p.Tags) > 0 {
-
 			for _, tag := range p.Tags {
 				if !strings.HasPrefix(tag.Key, "aws:") {
 					b.Tags[tag.Key] = tag.Value
@@ -359,16 +406,26 @@ func (h *Handler) configureStackBucket(name string, props map[string]any) error 
 			}
 		}
 		if site := p.WebsiteConfiguration; site.IndexDocument != "" {
-			b.WebsiteConfiguration = &backend.WebsiteConfiguration{IndexDocument: &backend.IndexDocument{Suffix: site.IndexDocument}}
+			b.WebsiteConfiguration = &backend.WebsiteConfiguration{
+				IndexDocument: &backend.IndexDocument{Suffix: site.IndexDocument},
+			}
 			if site.ErrorDocument != "" {
-				b.WebsiteConfiguration.ErrorDocument = &backend.ErrorDocument{Key: site.ErrorDocument}
+				b.WebsiteConfiguration.ErrorDocument = &backend.ErrorDocument{
+					Key: site.ErrorDocument,
+				}
 			}
 		}
 		for _, rule := range p.LifecycleConfiguration.Rules {
 			if b.LifecycleConfiguration == nil {
 				b.LifecycleConfiguration = &backend.LifecycleConfiguration{}
 			}
-			r := backend.LifecycleRule{ID: rule.ID, Status: rule.Status, Prefix: rule.Prefix, AbortIncompleteMultipartUpload: rule.AbortIncompleteMultipartUpload, NoncurrentVersionExpiration: rule.NoncurrentVersionExpiration}
+			r := backend.LifecycleRule{
+				ID:                             rule.ID,
+				Status:                         rule.Status,
+				Prefix:                         rule.Prefix,
+				AbortIncompleteMultipartUpload: rule.AbortIncompleteMultipartUpload,
+				NoncurrentVersionExpiration:    rule.NoncurrentVersionExpiration,
+			}
 			if r.ID == "" {
 				r.ID = generateRequestId()
 			}
@@ -378,11 +435,20 @@ func (h *Handler) configureStackBucket(name string, props map[string]any) error 
 			if len(rule.TagFilters) == 1 && r.Prefix == "" {
 				r.Filter = &backend.LifecycleFilter{Tag: &rule.TagFilters[0]}
 			} else if len(rule.TagFilters) > 0 {
-				r.Filter = &backend.LifecycleFilter{And: &backend.LifecycleFilterAnd{Prefix: r.Prefix, Tags: rule.TagFilters}}
+				r.Filter = &backend.LifecycleFilter{
+					And: &backend.LifecycleFilterAnd{Prefix: r.Prefix, Tags: rule.TagFilters},
+				}
 				r.Prefix = ""
 			}
 			for _, tr := range rule.Transitions {
-				r.Transition = append(r.Transition, backend.LifecycleTransition{StorageClass: tr.StorageClass, Days: tr.TransitionInDays, DaysSet: true})
+				r.Transition = append(
+					r.Transition,
+					backend.LifecycleTransition{
+						StorageClass: tr.StorageClass,
+						Days:         tr.TransitionInDays,
+						DaysSet:      true,
+					},
+				)
 			}
 			b.LifecycleConfiguration.Rules = append(b.LifecycleConfiguration.Rules, r)
 		}
@@ -399,6 +465,7 @@ func (h *Handler) configureStackBucket(name string, props map[string]any) error 
 	}
 	return nil
 }
+
 func (h *Handler) stackConfiguration(name, kind string, item any) error {
 	cfg, ok := item.(map[string]any)
 	if !ok {
@@ -445,7 +512,10 @@ func (h *Handler) stackConfiguration(name, kind string, item any) error {
 	if err := doc.validate(kind, doc.ID, false); err != nil {
 		return errors.New(err.Message)
 	}
-	doc.XMLName = xml.Name{Space: backend.S3Xmlns, Local: map[string]string{"analytics": "AnalyticsConfiguration", "inventory": "InventoryConfiguration", "metrics": "MetricsConfiguration", "intelligent-tiering": "IntelligentTieringConfiguration"}[kind]}
+	doc.XMLName = xml.Name{
+		Space: backend.S3Xmlns,
+		Local: map[string]string{"analytics": "AnalyticsConfiguration", "inventory": "InventoryConfiguration", "metrics": "MetricsConfiguration", "intelligent-tiering": "IntelligentTieringConfiguration"}[kind],
+	}
 	data, err := xml.Marshal(doc)
 	if err != nil {
 		return err
