@@ -1613,8 +1613,17 @@ func aclAllowsACP(
 }
 
 type aclValidationError struct {
-	code    string
-	message string
+	code      string
+	message   string
+	invalidID *string
+}
+
+func (e *aclValidationError) write(w http.ResponseWriter, source string) {
+	if e.invalidID != nil {
+		backend.WriteInvalidArgument(w, source, e.invalidID, e.message)
+		return
+	}
+	backend.WriteError(w, 400, e.code, e.message)
 }
 
 func normalizeAndValidateACL(acl *backend.AccessControlPolicy) *aclValidationError {
@@ -1664,7 +1673,11 @@ func normalizeAndValidateACL(acl *backend.AccessControlPolicy) *aclValidationErr
 			}
 			owner := backend.OwnerForCanonicalID(grantee.ID)
 			if owner == nil {
-				return &aclValidationError{code: "InvalidArgument", message: "Invalid argument"}
+				return &aclValidationError{
+					code:      "InvalidArgument",
+					message:   "Invalid id",
+					invalidID: &grantee.ID,
+				}
 			}
 			grantee.Type = "CanonicalUser"
 			if grantee.DisplayName == "" {

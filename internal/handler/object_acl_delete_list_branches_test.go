@@ -180,7 +180,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/obj-acl-branch/k?acl&versionId=missing",
+				"http://example.test/obj-acl-branch/k?acl&versionId="+backend.GenerateVersionId(),
 				"",
 				ownerHeaders,
 			),
@@ -245,7 +245,7 @@ func TestObjectACLBranchExpansion(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj-acl-branch/k?acl&versionId=missing",
+				"http://example.test/obj-acl-branch/k?acl&versionId="+backend.GenerateVersionId(),
 				"",
 				map[string]string{
 					"Authorization": authHeader("minis3-access-key"),

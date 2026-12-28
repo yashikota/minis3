@@ -790,7 +790,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		requestedACL := backend.NewDefaultACLForOwner(owner)
 		headerACL, aclErr := aclFromGrantHeaders(r, owner)
 		if aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
+			aclErr.write(w, "id")
 			return
 		}
 		if headerACL != nil {
@@ -2222,15 +2222,22 @@ func (h *Handler) handlePutBucketOwnershipControls(
 		)
 		return
 	}
-	var controls backend.OwnershipControls
-	if err := xml.Unmarshal(body, &controls); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	var doc struct {
+		XMLName xml.Name `xml:"OwnershipControls"`
+		Rules   []struct {
+			Values  []string   `xml:"ObjectOwnership"`
+			Unknown []struct{} `xml:",any"`
+		} `xml:"Rule"`
+		Unknown []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Unknown) > 0 || len(doc.Rules) != 1 ||
+		len(doc.Rules[0].Values) != 1 ||
+		len(doc.Rules[0].Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
+	}
+	controls := backend.OwnershipControls{
+		Rules: []backend.OwnershipControlsRule{{ObjectOwnership: doc.Rules[0].Values[0]}},
 	}
 	if err := h.hooks.putBucketOwnershipControls(h, bucketName, &controls); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {

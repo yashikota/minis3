@@ -970,6 +970,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		v := r.URL.Query().Get("versionId")
+		if !h.options.Ceph && !validRequestedVersion(w, r, v) {
+			return
+		}
 		if obj, err := h.backend.ObjectACLTarget(bucketName, key, v); err == nil {
 			if obj.IsDeleteMarker {
 				writeMarkerError(w, r, obj, v)
@@ -985,11 +988,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		case http.MethodPut:
 			h.handlePutObjectACL(w, r, bucketName, key)
 		default:
-			backend.WriteError(
+			backend.WriteDetailedError(
 				w,
-				http.StatusMethodNotAllowed,
-				"MethodNotAllowed",
-				"The specified method is not allowed against this resource.",
+				405,
+				backend.ErrorResponse{
+					Code:         "MethodNotAllowed",
+					Message:      "The specified method is not allowed against this resource.",
+					Method:       r.Method,
+					ResourceType: "ACL",
+				},
 			)
 		}
 		return

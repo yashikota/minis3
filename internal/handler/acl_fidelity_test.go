@@ -122,3 +122,21 @@ func TestSelectObjectContentChecksIdentityPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestACLRequestShape(t *testing.T) {
+	t.Parallel()
+	h, _ := newTestHandler(t)
+	const bucket = "http://example.test/shape-bucket"
+	headers := map[string]string{"Authorization": authHeader("test")}
+	requireStatus(t, doRequest(h, newRequest("PUT", bucket, "", headers)), 200)
+	requireStatus(t, doRequest(h, newRequest("PUT", bucket+"/k", "payload", headers)), 200)
+	for _, rule := range []string{"<ObjectOwnership>ObjectWriter</ObjectOwnership>", "<Unknown/>"} {
+		doc := "<OwnershipControls><Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>" + rule + "</Rule></OwnershipControls>"
+		w := doRequest(h, newRequest("PUT", bucket+"?ownershipControls", doc, headers))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, "MalformedXML")
+	}
+	w := doRequest(h, newRequest("GET", bucket+"/k?acl&versionId=invalid", "", headers))
+	requireStatus(t, w, 400)
+	requireS3ErrorCode(t, w, "InvalidArgument")
+}
