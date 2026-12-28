@@ -326,7 +326,7 @@ func TestCopyObjectBranches(t *testing.T) {
 		ContentType:             "text/plain",
 		Metadata:                map[string]string{"m": "v"},
 		CacheControl:            "no-cache",
-		Expires:                 ptrTimeForObjectBranch(time.Now().UTC().Add(10 * time.Minute)),
+		Expires:                 time.Now().UTC().Add(10 * time.Minute).Format(time.RFC1123),
 		ContentEncoding:         "gzip",
 		ContentLanguage:         "en",
 		ContentDisposition:      "inline",
@@ -513,7 +513,7 @@ func TestCopyObjectBranches(t *testing.T) {
 			copiedDefault.SSEKMSKeyId,
 		)
 	}
-	if copiedDefault.Expires == nil {
+	if copiedDefault.Expires == "" {
 		t.Fatal("expected Expires to be copied from source")
 	}
 
@@ -871,8 +871,4 @@ func TestListObjectsHidesKeysWithCurrentDeleteMarker(t *testing.T) {
 	if len(v2.Objects) != 0 {
 		t.Fatalf("expected no visible objects in ListObjectsV2, got %+v", v2.Objects)
 	}
-}
-
-func ptrTimeForObjectBranch(t time.Time) *time.Time {
-	return &t
 }

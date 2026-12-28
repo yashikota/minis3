@@ -458,6 +458,15 @@ func getPartData(
 	return nil, 0, nil, false
 }
 
+// Expires is HTTP metadata, independent of lifecycle expiration. Preserve
+// unparseable values such as "0" across reads and copies.
+func expiresHeader(value string) string {
+	if date := parseExpires(value); date != nil {
+		return date.UTC().Format(http.TimeFormat)
+	}
+	return value
+}
+
 // parseExpires parses the Expires header value.
 func parseExpires(value string) *time.Time {
 	if value == "" {
@@ -833,8 +842,8 @@ func setReadMetadata(w http.ResponseWriter, obj *backend.Object, part bool) {
 	if obj.CacheControl != "" {
 		w.Header().Set("Cache-Control", obj.CacheControl)
 	}
-	if obj.Expires != nil {
-		w.Header().Set("Expires", obj.Expires.Format(http.TimeFormat))
+	if obj.Expires != "" {
+		w.Header().Set("Expires", obj.Expires)
 	}
 }
 
@@ -1181,7 +1190,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
-		opts.Expires = parseExpires(r.Header.Get("Expires"))
+		opts.Expires = expiresHeader(r.Header.Get("Expires"))
 		opts.ContentEncoding = storedContentEncoding
 		opts.ContentLanguage = r.Header.Get("Content-Language")
 		opts.ContentDisposition = r.Header.Get("Content-Disposition")
@@ -2242,7 +2251,7 @@ func (h *Handler) handleCopyObject(
 			return
 		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
-		opts.Expires = parseExpires(r.Header.Get("Expires"))
+		opts.Expires = expiresHeader(r.Header.Get("Expires"))
 		opts.ContentEncoding = r.Header.Get("Content-Encoding")
 		opts.ContentLanguage = r.Header.Get("Content-Language")
 		opts.ContentDisposition = r.Header.Get("Content-Disposition")

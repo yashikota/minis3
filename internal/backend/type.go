@@ -504,7 +504,7 @@ type MultipartUpload struct {
 	Metadata                map[string]string
 	Tags                    map[string]string
 	CacheControl            string
-	Expires                 *time.Time
+	Expires                 string
 	ContentEncoding         string
 	ContentLanguage         string
 	ContentDisposition      string

@@ -602,7 +602,7 @@ func TestCompleteMultipartUploadAppliesAttributes(t *testing.T) {
 		ContentType:          "application/json",
 		Tags:                 map[string]string{"Env": "Test"},
 		CacheControl:         "max-age=3600",
-		Expires:              &expires,
+		Expires:              expires.Format(time.RFC1123),
 		ContentEncoding:      "gzip",
 		ContentLanguage:      "en",
 		ContentDisposition:   "attachment",

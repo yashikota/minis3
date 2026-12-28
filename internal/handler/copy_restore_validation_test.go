@@ -138,3 +138,41 @@ func TestRelativePathKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyExpiresMetadata(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "expires")
+	const base = "http://example.test/expires/"
+	requireStatus(
+		t,
+		doRequest(
+			h,
+			newRequest(
+				http.MethodPut,
+				base+"source",
+				"data",
+				map[string]string{"Expires": "not-a-date"},
+			),
+		),
+		200,
+	)
+	requireStatus(
+		t,
+		doRequest(
+			h,
+			newRequest(
+				http.MethodPut,
+				base+"copy",
+				"",
+				map[string]string{"x-amz-copy-source": "/expires/source"},
+			),
+		),
+		200,
+	)
+	w := doRequest(h, newRequest(http.MethodHead, base+"copy", "", nil))
+	requireStatus(t, w, 200)
+	if got := w.Header().Get("Expires"); got != "not-a-date" {
+		t.Fatalf("copied Expires header = %q", got)
+	}
+}
