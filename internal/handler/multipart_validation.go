@@ -93,7 +93,7 @@ func invalidCompletion(msg string) error {
 	return &completionError{http.StatusBadRequest, "InvalidRequest", msg}
 }
 
-func validateCompletion(
+func (h *Handler) validateCompletion(
 	r *http.Request,
 	current string,
 	u *backend.MultipartUpload,
@@ -104,7 +104,7 @@ func validateCompletion(
 		return &completionError{404, "NoSuchKey", "The specified key does not exist."}
 	}
 	if match != "" && !matchesETag(match, current) ||
-		r.Header.Get("If-None-Match") == "*" && current != "" {
+		current != "" && matchesETag(r.Header.Get("If-None-Match"), current) {
 		return &completionError{
 			412,
 			"PreconditionFailed",
@@ -135,7 +135,7 @@ func validateCompletion(
 			)
 		}
 	}
-	if u.ChecksumType == "COMPOSITE" {
+	if u.ChecksumType == "COMPOSITE" && !h.options.Ceph {
 		for _, p := range parts {
 			if u.Parts[p.PartNumber] == nil {
 				continue
@@ -154,7 +154,7 @@ func validateCompletion(
 	return nil
 }
 
-func validateCompletedPayload(
+func (h *Handler) validateCompletedPayload(
 	r *http.Request,
 	u *backend.MultipartUpload,
 	parts []backend.CompletePart,
@@ -183,7 +183,7 @@ func validateCompletedPayload(
 			)
 		}
 	}
-	return applyCompleteChecksums(r, u, parts, data)
+	return h.applyCompleteChecksums(r, u, parts, data)
 }
 
 // Each completed part may carry one Base64 digest of the algorithm's native size.
