@@ -51,7 +51,7 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 		backend.WriteError(w, 404, "NoSuchUpload", "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or deleted.")
 		return
 	}
-	if validateSSECAccess(w, r, obj) {
+	if h.validateSSECAccess(w, r, obj) {
 		return
 	}
 	if part == nil {

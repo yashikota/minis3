@@ -127,11 +127,11 @@ func parseCustomerKey(h http.Header, prefix string, requireDigest bool) (digest,
 }
 
 func denyCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, prefix string) bool {
-	return checkCustomerKey(w, h, obj, prefix, http.MethodPut)
+	return checkCustomerKey(w, h, obj, prefix, http.MethodPut, false)
 }
 
 // A nil object performs header validation only, before returning a lookup error.
-func checkCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, prefix, method string) bool {
+func checkCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, prefix, method string, ceph bool) bool {
 	write := method == http.MethodPut
 	digest, code, msg := parseCustomerKey(h, prefix, write && prefix == encryptionHeader+"-customer")
 	if code != "" {
@@ -154,7 +154,7 @@ func checkCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object,
 	case digest == "":
 		msg = missingCustomerKeyMessage
 	case digest != obj.SSECustomerKeyMD5:
-		if !write {
+		if !write && !ceph {
 			backend.WriteError(w, 403, "AccessDenied", "Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key.")
 			return true
 		}

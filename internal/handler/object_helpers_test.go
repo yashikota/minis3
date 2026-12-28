@@ -377,7 +377,7 @@ func TestValidateSSECAccess(t *testing.T) {
 	t.Run("not sse-c object", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
-		if denied := validateSSECAccess(w, r, &backend.Object{}); denied {
+		if denied := (&Handler{}).validateSSECAccess(w, r, &backend.Object{}); denied {
 			t.Fatal("unexpected deny for non-SSE-C object")
 		}
 	})
@@ -385,7 +385,7 @@ func TestValidateSSECAccess(t *testing.T) {
 	t.Run("missing algorithm header", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
-		if denied := validateSSECAccess(w, r, obj); !denied {
+		if denied := (&Handler{}).validateSSECAccess(w, r, obj); !denied {
 			t.Fatal("expected access denial")
 		}
 		if w.Code != http.StatusBadRequest {
@@ -398,7 +398,7 @@ func TestValidateSSECAccess(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
 		r.Header.Set("x-amz-server-side-encryption-customer-algorithm", "AES256")
 		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", "wrong")
-		if denied := validateSSECAccess(w, r, obj); !denied {
+		if denied := (&Handler{}).validateSSECAccess(w, r, obj); !denied {
 			t.Fatal("expected access denial")
 		}
 		if w.Code != http.StatusBadRequest {
@@ -412,7 +412,7 @@ func TestValidateSSECAccess(t *testing.T) {
 		r.Header.Set("x-amz-server-side-encryption-customer-algorithm", "AES256")
 		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", obj.SSECustomerKeyMD5)
 		r.Header.Set("x-amz-server-side-encryption-customer-key", base64.StdEncoding.EncodeToString(key))
-		if denied := validateSSECAccess(w, r, obj); denied {
+		if denied := (&Handler{}).validateSSECAccess(w, r, obj); denied {
 			t.Fatal("did not expect access denial")
 		}
 	})
@@ -633,6 +633,8 @@ func TestSSECReadKeyValidation(t *testing.T) {
 	delete(headers, prefix+"-key-md5")
 	requireStatus(t, doRequest(h, newRequest(http.MethodGet, url, "", headers)), 200)
 	headers[prefix+"-key"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	ceph := NewWithOptions(b, Options{Ceph: true})
+	requireStatus(t, doRequest(ceph, newRequest(http.MethodGet, url, "", headers)), 400)
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		requireStatus(t, doRequest(h, newRequest(method, url, "", headers)), 403)
 	}
