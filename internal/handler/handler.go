@@ -334,6 +334,13 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if _, service := signingScope(
 		r,
+	); service == "s3tables" &&
+		strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+		h.handleManagedTables(w, r)
+		return
+	}
+	if _, service := signingScope(
+		r,
 	); service == "lambda" && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") &&
 		(path == lambdaRoot || strings.HasPrefix(path, lambdaRoot+"/")) {
 		h.handleFunction(w, r)

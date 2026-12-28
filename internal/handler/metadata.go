@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -19,13 +20,18 @@ type metadataExpiration struct {
 }
 
 type metadataInput struct {
-	XMLName                 xml.Name
-	RecordExpiration        *metadataExpiration
+	XMLName          xml.Name
+	RecordExpiration *struct {
+		Expiration string
+		Days       *int32
+		Unknown    []struct{} `xml:",any"`
+	}
 	ConfigurationState      string
 	Role                    *string
 	EncryptionConfiguration *struct {
 		SseAlgorithm string
 		KmsKeyArn    *string
+		Unknown      []struct{} `xml:",any"`
 	}
 	Unknown []struct{} `xml:",any"`
 }
@@ -44,14 +50,22 @@ func (in *metadataInput) table(kind string) (backend.MetadataTable, string) {
 		}
 		return t, ""
 	}
-	if len(in.Unknown) > 0 {
+	if len(in.Unknown) > 0 ||
+		in.EncryptionConfiguration != nil && len(in.EncryptionConfiguration.Unknown) > 0 ||
+		in.RecordExpiration != nil && len(in.RecordExpiration.Unknown) > 0 {
 		return t, "Request invalid"
 	}
 	if kind == "journal" {
 		if in.RecordExpiration == nil || in.ConfigurationState != "" {
 			return t, "Request invalid"
 		}
-		t.Expiration, t.Days = in.RecordExpiration.Expiration, in.RecordExpiration.Days
+		t.Expiration = in.RecordExpiration.Expiration
+		if in.RecordExpiration.Days != nil {
+			if t.Expiration == "DISABLED" {
+				return t, "When RecordExpiration is set to DISABLED, the Days value must not be specified. Either set RecordExpiration to ENABLED, or remove the Days value, and then try again."
+			}
+			t.Days = *in.RecordExpiration.Days
+		}
 		if t.Expiration != "ENABLED" && t.Expiration != "DISABLED" {
 			return t, "Request invalid"
 		}
@@ -132,8 +146,20 @@ func (h *Handler) handleMetadata(
 			backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
 			return
 		}
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			backend.WriteError(w, 400, "InvalidRequest", "Request invalid")
+			return
+		}
+		if !checkContentMD5(w, r, body) {
+			return
+		}
+		if code, message := verifyChecksums(r.Header, r.Trailer, body); code != "" {
+			backend.WriteError(w, 400, code, message)
+			return
+		}
 		var message string
-		message, err = h.putMetadata(bucket, r, c)
+		message, err = h.putMetadata(bucket, r, c, body)
 		if message != "" {
 			backend.WriteError(w, 400, "InvalidRequest", message)
 			return
@@ -182,7 +208,7 @@ func (h *Handler) handleMetadata(
 func (h *Handler) putMetadata(
 	bucket *backend.Bucket,
 	r *http.Request,
-	c configuration,
+	c configuration, body []byte,
 ) (string, error) {
 	var in struct {
 		XMLName                                                                              xml.Name `xml:"MetadataConfiguration"`
@@ -190,7 +216,7 @@ func (h *Handler) putMetadata(
 		Unknown                                                                              []struct{} `xml:",any"`
 	}
 	var update metadataInput
-	dec := xml.NewDecoder(r.Body)
+	dec := xml.NewDecoder(bytes.NewReader(body))
 	if r.Method == http.MethodPost {
 		if dec.Decode(&in) != nil || len(in.Unknown) > 0 {
 			return "Request invalid", nil
@@ -198,7 +224,8 @@ func (h *Handler) putMetadata(
 	} else if dec.Decode(&update) != nil || update.XMLName.Local != c.root {
 		return "Request invalid", nil
 	}
-	if dec.Decode(&struct{}{}) != io.EOF {
+	if dec.Decode(&struct{}{}) != io.EOF ||
+		c.query == "metadataJournalTable" && update.EncryptionConfiguration != nil {
 		return "Request invalid", nil
 	}
 	var m backend.BucketMetadata
@@ -222,7 +249,7 @@ func (h *Handler) putMetadata(
 			arn := strings.SplitN(*part.input.Role, ":", 6)
 			if len(arn) == 6 && arn[0] == "arn" && arn[2] == "iam" &&
 				strings.HasPrefix(arn[5], "role/") &&
-				arn[4] != backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID {
+				arn[4] != h.backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID {
 				return "", errMetadataPassRole
 			}
 		}
@@ -237,6 +264,16 @@ func (h *Handler) putMetadata(
 	}
 	if r.Method == http.MethodPut && bucket.Metadata == nil {
 		return "", backend.ErrMetadataMissing
+	}
+	if update.ConfigurationState == "DISABLED" && update.EncryptionConfiguration != nil {
+		kind := "inventory"
+		if c.query == "metadataAnnotationTable" {
+			kind = "annotation"
+		}
+		return fmt.Sprintf(
+			"When you're disabling an %[1]s table, you can't change its encryption configuration. To disable the %[1]s table, remove the encryption configuration from the request, and then try again.",
+			kind,
+		), nil
 	}
 	if m.Annotation.Enabled && m.Annotation.Role == "" {
 		return "When AnnotationTableConfiguration is set to ENABLED, Role must be specified. Specify a valid Role ARN, and then try again.", nil
@@ -280,12 +317,8 @@ func writeMetadata(w http.ResponseWriter, b *backend.Bucket) {
 	out := &doc.MetadataConfigurationResult
 	dst := &out.DestinationResult
 	dst.TableBucketType = "aws"
-	dst.TableBucketArn = fmt.Sprintf(
-		"arn:aws:s3tables:%s:%s:bucket/aws-s3",
-		bucketRegion(b.Location),
-		backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID,
-	)
-	dst.TableNamespace = "b_" + b.Name
+	dst.TableBucketArn = m.TableBucketARN
+	dst.TableNamespace = m.Namespace
 	now := time.Now()
 	makeTable := func(kind string, t backend.MetadataTable) metadataTableResult {
 		table := metadataTableResult{TableName: kind, TableStatus: "CREATING", Role: t.Role}
@@ -296,8 +329,7 @@ func writeMetadata(w http.ResponseWriter, b *backend.Bucket) {
 		} else {
 			return metadataTableResult{ConfigurationState: "DISABLED"}
 		}
-		// minis3 cannot assume an external IAM role to read object annotations.
-		if kind == "annotation" {
+		if t.Failure == "InsufficientAnnotationRolePermissions" {
 			table.TableStatus = "FAILED"
 			table.Error = &metadataTableError{
 				ErrorCode:    "InsufficientAnnotationRolePermissions",
@@ -306,8 +338,25 @@ func writeMetadata(w http.ResponseWriter, b *backend.Bucket) {
 			return table
 		}
 		if m.JournalReady(now) {
-			table.TableStatus = "ACTIVE"
-			table.TableArn = dst.TableBucketArn + "/table/" + dst.TableNamespace + "/" + kind
+			if t.Failure != "" {
+				table.TableStatus = "FAILED"
+				article := "A"
+				if kind != "journal" {
+					article = "An"
+				}
+				table.Error = &metadataTableError{
+					ErrorCode: t.Failure,
+					ErrorMessage: fmt.Sprintf(
+						"%s %s table already exists in the AWS managed table bucket's namespace. Delete the %s table, and then try again. To create a new S3 Metadata table, you must delete the S3 Metadata configuration for this bucket, and then create a new S3 Metadata configuration.",
+						article,
+						kind,
+						kind,
+					),
+				}
+			} else {
+				table.TableStatus = "ACTIVE"
+				table.TableArn = t.ARN
+			}
 		}
 		return table
 	}
