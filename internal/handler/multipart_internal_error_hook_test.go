@@ -101,7 +101,7 @@ func TestMultipartAdditionalBranchesWithHooks(t *testing.T) {
 		}
 		req := newRequest(
 			http.MethodPut,
-			"http://example.test/mp-hook/up-err?uploadId=u&partNumber=1",
+			"http://example.test/mp-hook/up-err?uploadId="+createMultipartUpload(t, h, "mp-hook", "up-err", nil)+"&partNumber=1",
 			"part",
 			nil,
 		)
@@ -287,9 +287,7 @@ func TestMultipartAdditionalBranchesWithHooks(t *testing.T) {
 		}
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,

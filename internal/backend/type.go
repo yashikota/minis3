@@ -93,6 +93,7 @@ type DeleteError struct {
 
 type ErrorResponse struct {
 	TargetBucket          string   `xml:"TargetBucket,omitempty"`
+	ComputedSHA256        string   `xml:"S3ComputedContentSHA256,omitempty"`
 	Method                string   `xml:"Method,omitempty"`
 	ResourceType          string   `xml:"ResourceType,omitempty"`
 	AnnotationName        string   `xml:"AnnotationName,omitempty"`
@@ -615,6 +616,7 @@ type UploadInfo struct {
 
 // ListPartsResult is the XML response for ListParts.
 type ListPartsResult struct {
+	EncodingType         string     `xml:"EncodingType,omitempty"`
 	ChecksumAlgorithm    string     `xml:"ChecksumAlgorithm,omitempty"`
 	ChecksumType         string     `xml:"ChecksumType,omitempty"`
 	XMLName              xml.Name   `xml:"ListPartsResult"`

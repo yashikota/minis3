@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -32,6 +33,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 	}
 	var in struct {
 		KeyId, KeySpec, CustomerMasterKeySpec, KeyUsage, Description, AliasName, TargetKeyId string
+		Policy, PolicyName                                                                   string
 		PendingWindowInDays                                                                  *int
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -41,12 +43,58 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 	scope := h.kmsScope(r)
 	kms := &h.backend.KMS
 	out := map[string]any{}
+	if in.Policy != "" {
+		var doc backend.BucketPolicy
+		if json.Unmarshal([]byte(in.Policy), &doc) != nil || len(doc.Statement) == 0 {
+			fail("MalformedPolicyDocumentException", "Invalid key policy")
+			return
+		}
+	}
 	switch op {
+	case "PutKeyPolicy":
+		if in.Policy == "" || in.PolicyName != "" && in.PolicyName != "default" {
+			fail("ValidationException", "Invalid key policy")
+			return
+		}
+		if !kms.SetPolicy(scope, in.KeyId, in.Policy) {
+			fail("NotFoundException", "Key '"+in.KeyId+"' does not exist")
+			return
+		}
+	case "GenerateDataKey", "Encrypt":
+		key, ok := kms.Resolve(scope, in.KeyId)
+		if !ok {
+			fail("NotFoundException", "Key '"+in.KeyId+"' does not exist")
+			return
+		}
+		if msg := key.ExplicitDeny(h.backend.PrincipalForAccessKey(extractAccessKey(r)), "kms:"+op); msg != "" {
+			fail("AccessDeniedException", msg)
+			return
+		}
+		if _, problem := h.resolveKMSKey(scope, in.KeyId); problem != nil {
+			fail(strings.TrimPrefix(problem.Code, "KMS."), problem.Message)
+			return
+		}
+		// Model authorization and response shape only. The opaque token has
+		// no relationship to plaintext and cannot be used for decryption.
+		out["KeyId"] = key.Arn
+		out["CiphertextBlob"] = []byte(rand.Text())
+		if op == "GenerateDataKey" {
+			size := 32
+			if in.KeySpec == "AES_128" {
+				size = 16
+			}
+			placeholder := make([]byte, size)
+			rand.Read(placeholder)
+			out["Plaintext"] = placeholder
+		} else {
+			out["EncryptionAlgorithm"] = "SYMMETRIC_DEFAULT"
+		}
+
 	case "CreateKey":
 		if in.KeySpec == "" {
 			in.KeySpec = in.CustomerMasterKeySpec
 		}
-		out["KeyMetadata"] = kms.Create(scope, in.Description, in.KeySpec, in.KeyUsage)
+		out["KeyMetadata"] = kms.CreateWithPolicy(scope, in.Description, in.KeySpec, in.KeyUsage, in.Policy)
 	case "DescribeKey":
 		key, ok := kms.Resolve(scope, in.KeyId)
 		if !ok {
@@ -85,7 +133,20 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 }
 
 func (h *Handler) usableKey(w http.ResponseWriter, r *http.Request, id string) (string, bool) {
-	scope := h.kmsScope(r)
+	arn, failure := h.resolveKMSKey(h.kmsScope(r), id)
+	if failure != nil {
+		backend.WriteDetailedError(w, 400, *failure)
+		return "", false
+	}
+	return arn, true
+}
+
+func kmsError(code, message string) *backend.ErrorResponse {
+	return &backend.ErrorResponse{Code: code, Message: message}
+}
+
+func (h *Handler) resolveKMSKey(scope, id string) (string, *backend.ErrorResponse) {
+
 	if id == "" {
 		id = "alias/aws/s3"
 	}
@@ -98,17 +159,16 @@ func (h *Handler) usableKey(w http.ResponseWriter, r *http.Request, id string) (
 			}
 			id = scope + id
 		}
-		backend.WriteError(w, 400, "KMS.NotFoundException", fmt.Sprintf("Key '%s' does not exist", id))
+		return "", kmsError("KMS.NotFoundException", fmt.Sprintf("Key '%s' does not exist", id))
 	case key.KeyState == "PendingDeletion":
-		backend.WriteError(w, 400, "KMS.KMSInvalidStateException", key.Arn+" is pending deletion.")
+		return "", kmsError("KMS.KMSInvalidStateException", key.Arn+" is pending deletion.")
 	case !key.Enabled:
-		backend.WriteError(w, 400, "KMS.DisabledException", key.Arn+" is disabled.")
+		return "", kmsError("KMS.DisabledException", key.Arn+" is disabled.")
 	case key.KeySpec != "SYMMETRIC_DEFAULT" || key.KeyUsage != "ENCRYPT_DECRYPT":
-		backend.WriteError(w, 400, "KMS.InvalidKeyUsageException", "You cannot generate a data key with an asymmetric CMK")
+		return "", kmsError("KMS.InvalidKeyUsageException", "You cannot generate a data key with an asymmetric CMK")
 	default:
-		return key.Arn, true
+		return key.Arn, nil
 	}
-	return "", false
 }
 
 // Resolve at write time, so changing a bucket default or alias cannot rekey old data.

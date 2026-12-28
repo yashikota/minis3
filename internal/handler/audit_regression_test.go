@@ -528,7 +528,7 @@ func TestCopyFromDeleteMarkerVersionIs400(t *testing.T) {
 	// The version can vanish between the handler's checks and the copy.
 	restore := h.hooks.copyPart
 	t.Cleanup(func() { h.hooks.copyPart = restore })
-	h.hooks.copyPart = func(*Handler, string, string, string, string, string, string, int, int64, int64) (*backend.PartInfo, error) {
+	h.hooks.copyPart = func(*Handler, *backend.Object, string, string, string, int, int64, int64) (*backend.PartInfo, error) {
 		return nil, backend.ErrVersionNotFound
 	}
 	w = doRequest(

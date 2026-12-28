@@ -336,6 +336,9 @@ func (b *Backend) lockTargetLocked(bucketName, key, versionID string) (*Object, 
 		return nil, ErrObjectLockNotEnabled
 	}
 	obj, err := b.objectVersionLocked(bucketName, key, versionID)
+	if versionID != "" && err == ErrObjectNotFound {
+		return nil, ErrVersionNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

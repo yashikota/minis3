@@ -908,9 +908,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		origCopyPart := h.hooks.copyPart
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,
@@ -952,9 +950,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		origCopyPart := h.hooks.copyPart
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,
@@ -996,9 +992,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		origCopyPart := h.hooks.copyPart
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,
