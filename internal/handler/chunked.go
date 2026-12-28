@@ -89,7 +89,6 @@ func (cr *chunkedReader) readChunk() ([]byte, error) {
 		if cr.signer != nil && !cr.signer.verify(line, nil) {
 			return nil, errSignatureDoesNotMatch
 		}
-		cr.final = true
 		// Read trailing headers until empty line
 		for {
 			trailer, err := cr.readLine()
@@ -100,10 +99,18 @@ func (cr *chunkedReader) readChunk() ([]byte, error) {
 				return nil, err
 			}
 			if strings.TrimSpace(trailer) == "" {
+				if cr.strict {
+					var extra [1]byte
+					if _, err := io.ReadFull(cr.r, extra[:]); err != io.EOF {
+						return nil, errMalformedTrailer
+					}
+				}
+				cr.final = true
 				break
 			}
 			name, value, ok := strings.Cut(trailer, ":")
-			if cr.strict && (!ok || name == "" || cr.trailer.Values(name) != nil) {
+			if cr.strict &&
+				(!ok || name == "" || strings.TrimSpace(name) != name || cr.trailer.Values(name) != nil) {
 				return nil, errMalformedTrailer
 			}
 			if ok && cr.trailer != nil {

@@ -44,6 +44,7 @@ func TestStreamingPayloadSignatures(t *testing.T) {
 		{"altered last signature", strings.Replace(body, last, first, 1), "3", 403},
 		{"missing final chunk", strings.Split(body, "\r\n0;")[0] + "\r\n", "3", 400},
 		{"invalid size", body, "2", 400},
+		{"bytes after final chunk", body + "extra", "3", 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

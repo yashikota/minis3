@@ -84,7 +84,8 @@ func validateTrailers(r *http.Request, reader *chunkedReader) error {
 		}
 		names = append(names, name)
 	}
-	if len(reader.trailer) != len(names) {
+	if len(reader.trailer) != len(names) ||
+		(len(names) == 0 && strings.HasSuffix(r.Header.Get("x-amz-content-sha256"), "-TRAILER")) {
 		return errMalformedTrailer
 	}
 	if signed {
