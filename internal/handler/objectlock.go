@@ -311,7 +311,12 @@ func (h *Handler) handleGetObjectLegalHold(
 				"The specified version does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrNoSuchObjectLockConfig) {
-			backend.WriteError(w, 404, "NoSuchObjectLockConfiguration", "The specified object does not have a ObjectLock configuration")
+			backend.WriteError(
+				w,
+				404,
+				"NoSuchObjectLockConfiguration",
+				"The specified object does not have a ObjectLock configuration",
+			)
 		} else if errors.Is(err, backend.ErrObjectLockNotEnabled) {
 			backend.WriteError(
 				w,

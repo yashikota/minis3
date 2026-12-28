@@ -591,8 +591,12 @@ func TestGetObjectAttributesAdditionalBranches(t *testing.T) {
 		if !strings.Contains(wAttr.Body.String(), "<ObjectParts>") {
 			t.Fatalf("expected ObjectParts in response body: %s", wAttr.Body.String())
 		}
-		if !strings.Contains(wAttr.Body.String(), "<PartsCount>1</PartsCount>") || strings.Contains(wAttr.Body.String(), "<Part>") {
-			t.Fatalf("upload without an additional checksum must report only its part count: %s", wAttr.Body)
+		if !strings.Contains(wAttr.Body.String(), "<PartsCount>1</PartsCount>") ||
+			strings.Contains(wAttr.Body.String(), "<Part>") {
+			t.Fatalf(
+				"upload without an additional checksum must report only its part count: %s",
+				wAttr.Body,
+			)
 		}
 	})
 }

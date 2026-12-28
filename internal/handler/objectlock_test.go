@@ -423,14 +423,30 @@ func TestComplianceVersionDeleteDenial(t *testing.T) {
 	const bucket = "retain-version"
 	mustCreateObjectLockBucket(t, b, bucket)
 	until := time.Now().Add(time.Hour)
-	obj, err := b.PutObject(bucket, "data", []byte("protected"), backend.PutObjectOptions{RetentionMode: "COMPLIANCE", RetainUntilDate: &until})
+	obj, err := b.PutObject(
+		bucket,
+		"data",
+		[]byte("protected"),
+		backend.PutObjectOptions{RetentionMode: "COMPLIANCE", RetainUntilDate: &until},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := doRequest(h, newRequest(http.MethodDelete, "http://example.test/"+bucket+"/data?versionId="+obj.VersionId, "", map[string]string{"x-amz-bypass-governance-retention": "true"}))
+	w := doRequest(
+		h,
+		newRequest(
+			http.MethodDelete,
+			"http://example.test/"+bucket+"/data?versionId="+obj.VersionId,
+			"",
+			map[string]string{"x-amz-bypass-governance-retention": "true"},
+		),
+	)
 	requireStatus(t, w, 403)
 	requireS3ErrorCode(t, w, "AccessDenied")
-	if !strings.Contains(w.Body.String(), "<Message>Access Denied because object protected by object lock.</Message>") {
+	if !strings.Contains(
+		w.Body.String(),
+		"<Message>Access Denied because object protected by object lock.</Message>",
+	) {
 		t.Fatal(w.Body.String())
 	}
 	if _, err = b.GetObjectVersion(bucket, "data", obj.VersionId); err != nil {

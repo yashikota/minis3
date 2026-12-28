@@ -162,7 +162,12 @@ func checkContentMD5(w http.ResponseWriter, r *http.Request, data []byte) bool {
 }
 
 // PutObject reports the expected digest in hex, while subresources use base64.
-func checkContentMD5Format(w http.ResponseWriter, r *http.Request, data []byte, hexExpected bool) bool {
+func checkContentMD5Format(
+	w http.ResponseWriter,
+	r *http.Request,
+	data []byte,
+	hexExpected bool,
+) bool {
 	if _, present := r.Header["Content-Md5"]; present {
 		v := r.Header.Get("Content-MD5")
 		if code, msg := validateContentMD5(v, data); code != "" {

@@ -100,6 +100,11 @@ func FuzzValidateCopySourceSSECustomerHeaders(f *testing.F) {
 		if reqKeyMD5 != "" {
 			req.Header.Set("x-amz-copy-source-server-side-encryption-customer-key-md5", reqKeyMD5)
 		}
-		denyCustomerKey(httptest.NewRecorder(), req.Header, source, "x-amz-copy-source-server-side-encryption-customer")
+		denyCustomerKey(
+			httptest.NewRecorder(),
+			req.Header,
+			source,
+			"x-amz-copy-source-server-side-encryption-customer",
+		)
 	})
 }

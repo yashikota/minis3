@@ -20,13 +20,19 @@ var (
 )
 
 // RestoreObject is the immediate restore path for local cloud read-through.
-func (b *Backend) RestoreObject(bucketName, key, versionID string, days int) (*RestoreObjectResult, error) {
+func (b *Backend) RestoreObject(
+	bucketName, key, versionID string,
+	days int,
+) (*RestoreObjectResult, error) {
 	return b.restore(bucketName, key, versionID, RestoreRequest{Days: days}, true)
 }
 
 // StartRestore models S3 archive retrieval with shortened local delays. A job
 // belongs to a version, so overwrites and deletes need no timer cancellation.
-func (b *Backend) StartRestore(bucketName, key, versionID string, req RestoreRequest) (*RestoreObjectResult, error) {
+func (b *Backend) StartRestore(
+	bucketName, key, versionID string,
+	req RestoreRequest,
+) (*RestoreObjectResult, error) {
 	return b.restore(bucketName, key, versionID, req, false)
 }
 
@@ -42,7 +48,11 @@ func retrievalDelay(tier string) time.Duration {
 	return 0
 }
 
-func (b *Backend) restore(bucketName, key, versionID string, req RestoreRequest, immediate bool) (*RestoreObjectResult, error) {
+func (b *Backend) restore(
+	bucketName, key, versionID string,
+	req RestoreRequest,
+	immediate bool,
+) (*RestoreObjectResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	obj, err := b.objectVersionLocked(bucketName, key, versionID)
@@ -66,7 +76,8 @@ func (b *Backend) restore(bucketName, key, versionID string, req RestoreRequest,
 	delay := retrievalDelay(tier)
 	day := restoreDayDuration()
 	if !immediate {
-		if req.Days <= 0 || day <= 0 || int64(req.Days) > int64((1<<63-1)/day) || delay == 0 || len(req.Unknown) > 0 {
+		if req.Days <= 0 || day <= 0 || int64(req.Days) > int64((1<<63-1)/day) || delay == 0 ||
+			len(req.Unknown) > 0 {
 			return nil, ErrRestoreRequest
 		}
 		if obj.StorageClass == "DEEP_ARCHIVE" && tier == "Expedited" {
@@ -78,7 +89,8 @@ func (b *Backend) restore(bucketName, key, versionID string, req RestoreRequest,
 	}
 	hydrateArchivedObjectDataLocked(b, bucketName, key, obj)
 	status := 202
-	if !obj.RestoreReadyAt.After(now) && obj.RestoreExpiryDate != nil && obj.RestoreExpiryDate.After(now) {
+	if !obj.RestoreReadyAt.After(now) && obj.RestoreExpiryDate != nil &&
+		obj.RestoreExpiryDate.After(now) {
 		status = 200
 	}
 	obj.RestoreReadyAt = time.Time{}

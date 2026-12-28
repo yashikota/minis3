@@ -39,7 +39,9 @@ func validateMultipartChecksumMode(algorithm, mode string) string {
 		return ""
 	case "CRC64NVME", "SHA1", "SHA256", "MD5", "SHA512", "XXHASH3", "XXHASH64", "XXHASH128":
 		if mode != "" && mode != normalizeChecksumType(algorithm, "") {
-			return "The " + mode + " checksum type cannot be used with the " + strings.ToLower(algorithm) + " checksum algorithm."
+			return "The " + mode + " checksum type cannot be used with the " + strings.ToLower(
+				algorithm,
+			) + " checksum algorithm."
 		}
 	default:
 		return "Checksum algorithm provided is unsupported. Please try again with any of the valid types: [CRC32, CRC32C, CRC64NVME, MD5, SHA1, SHA256, SHA512, XXHASH128, XXHASH3, XXHASH64]"
@@ -72,7 +74,11 @@ func validatePartChecksumHeaders(u *backend.MultipartUpload, h, t http.Header) s
 		return "Value for x-amz-sdk-checksum-algorithm header is invalid."
 	}
 	if u != nil && u.ChecksumAlgorithm != "" && supplied != "" && supplied != u.ChecksumAlgorithm {
-		return "Checksum Type mismatch occurred, expected checksum Type: " + strings.ToLower(u.ChecksumAlgorithm) + ", actual checksum Type: " + strings.ToLower(supplied)
+		return "Checksum Type mismatch occurred, expected checksum Type: " + strings.ToLower(
+			u.ChecksumAlgorithm,
+		) + ", actual checksum Type: " + strings.ToLower(
+			supplied,
+		)
 	}
 	return ""
 }
@@ -87,13 +93,23 @@ func invalidCompletion(msg string) error {
 	return &completionError{http.StatusBadRequest, "InvalidRequest", msg}
 }
 
-func validateCompletion(r *http.Request, current string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
+func validateCompletion(
+	r *http.Request,
+	current string,
+	u *backend.MultipartUpload,
+	parts []backend.CompletePart,
+) error {
 	match := r.Header.Get("If-Match")
 	if match != "" && current == "" {
 		return &completionError{404, "NoSuchKey", "The specified key does not exist."}
 	}
-	if match != "" && !matchesETag(match, current) || r.Header.Get("If-None-Match") == "*" && current != "" {
-		return &completionError{412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold"}
+	if match != "" && !matchesETag(match, current) ||
+		r.Header.Get("If-None-Match") == "*" && current != "" {
+		return &completionError{
+			412,
+			"PreconditionFailed",
+			"At least one of the pre-conditions you specified did not hold",
+		}
 	}
 	if mode := r.Header.Get("x-amz-checksum-type"); mode != "" {
 		if mode != "COMPOSITE" && mode != "FULL_OBJECT" {
@@ -104,14 +120,19 @@ func validateCompletion(r *http.Request, current string, u *backend.MultipartUpl
 			expected = "null"
 		}
 		if mode != expected {
-			return invalidCompletion("The upload was created using the " + expected + " checksum mode. The complete request must use the same checksum mode.")
+			return invalidCompletion(
+				"The upload was created using the " + expected + " checksum mode. The complete request must use the same checksum mode.",
+			)
 		}
 	}
-	if u.SSECustomerAlgorithm != "" && (u.ChecksumAlgorithm != "" || r.Header.Get(encryptionHeader+"-customer-algorithm") != "") {
+	if u.SSECustomerAlgorithm != "" &&
+		(u.ChecksumAlgorithm != "" || hasCustomerKeyHeaders(r.Header)) {
 		code, _ := validateMultipartSSECustomerHeaders(u, r)
 		keyCode, _ := validateCustomerKey(r.Header, encryptionHeader+"-customer")
 		if code != "" || keyCode != "" {
-			return invalidCompletion("The object was stored using a form of Server Side Encryption. Correct SSE-C request parameters are required for this request when specifying checksums for each part.")
+			return invalidCompletion(
+				"The object was stored using a form of Server Side Encryption. Correct SSE-C request parameters are required for this request when specifying checksums for each part.",
+			)
 		}
 	}
 	if u.ChecksumType == "COMPOSITE" {
@@ -120,25 +141,46 @@ func validateCompletion(r *http.Request, current string, u *backend.MultipartUpl
 				continue
 			}
 			if !hasPartChecksum(p) {
-				return invalidCompletion(fmt.Sprintf("The upload was created using a %s checksum. The complete request must include the checksum for each part. It was missing for part %d in the request.", strings.ToLower(u.ChecksumAlgorithm), p.PartNumber))
+				return invalidCompletion(
+					fmt.Sprintf(
+						"The upload was created using a %s checksum. The complete request must include the checksum for each part. It was missing for part %d in the request.",
+						strings.ToLower(u.ChecksumAlgorithm),
+						p.PartNumber,
+					),
+				)
 			}
 		}
 	}
 	return nil
 }
 
-func validateCompletedPayload(r *http.Request, u *backend.MultipartUpload, parts []backend.CompletePart, data []byte) error {
+func validateCompletedPayload(
+	r *http.Request,
+	u *backend.MultipartUpload,
+	parts []backend.CompletePart,
+	data []byte,
+) error {
 	if raw := r.Header.Get("x-amz-mp-object-size"); raw != "" {
 		size, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			return invalidCompletion("Value for x-amz-mp-object-size header is invalid: '" + raw + "'")
+			return invalidCompletion(
+				"Value for x-amz-mp-object-size header is invalid: '" + raw + "'",
+			)
 		}
 		if size < 0 {
-			return invalidCompletion("Value for x-amz-mp-object-size header is less than zero: '" + raw + "'")
+			return invalidCompletion(
+				"Value for x-amz-mp-object-size header is less than zero: '" + raw + "'",
+			)
 		}
 		total := int64(len(data))
 		if size != total {
-			return invalidCompletion(fmt.Sprintf("The provided 'x-amz-mp-object-size' header value %d does not match what was computed: %d", size, total))
+			return invalidCompletion(
+				fmt.Sprintf(
+					"The provided 'x-amz-mp-object-size' header value %d does not match what was computed: %d",
+					size,
+					total,
+				),
+			)
 		}
 	}
 	return applyCompleteChecksums(r, u, parts, data)
@@ -179,7 +221,8 @@ func validateCompleteChecksumHeaders(h http.Header) string {
 		}
 		digest, count, composite := strings.Cut(v, "-")
 		n, err := strconv.Atoi(count)
-		if !validMultipartDigest(c.algorithm, digest) || (composite && (err != nil || n < 1 || n > 10000)) {
+		if !validMultipartDigest(c.algorithm, digest) ||
+			(composite && (err != nil || n < 1 || n > 10000)) {
 			return "Value for " + c.header + " header is invalid."
 		}
 		if h.Get("x-amz-checksum-type") == "FULL_OBJECT" && !strings.HasPrefix(c.algorithm, "CRC") {

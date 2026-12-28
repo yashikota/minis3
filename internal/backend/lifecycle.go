@@ -382,7 +382,8 @@ func dueNoncurrentTransitionStorageClass(
 	found := false
 
 	for _, transition := range transitions {
-		if transition.NoncurrentDays < 0 || !transition.DaysSet && transition.NoncurrentDays == 0 || strings.TrimSpace(transition.StorageClass) == "" {
+		if transition.NoncurrentDays < 0 || !transition.DaysSet && transition.NoncurrentDays == 0 ||
+			strings.TrimSpace(transition.StorageClass) == "" {
 			continue
 		}
 		if transition.NewerNoncurrentVersions > 0 &&
@@ -636,7 +637,11 @@ func shouldDeleteExpiredObjectDeleteMarker(
 			return true
 		}
 		if expiration.Days > 0 {
-			if !LifecycleDeadline(currentDeleteMarker.LastModified, expiration.Days, dayDuration).After(now) {
+			if !LifecycleDeadline(
+				currentDeleteMarker.LastModified,
+				expiration.Days,
+				dayDuration,
+			).After(now) {
 				return true
 			}
 			continue
@@ -677,7 +682,10 @@ func (b *Backend) applyMultipartLifecycle(now time.Time, dayDuration time.Durati
 }
 
 // UploadAbort returns the first scheduled abort and its rule ID.
-func (c *LifecycleConfiguration) UploadAbort(upload *MultipartUpload, dayDuration time.Duration) (string, time.Time) {
+func (c *LifecycleConfiguration) UploadAbort(
+	upload *MultipartUpload,
+	dayDuration time.Duration,
+) (string, time.Time) {
 	if c == nil || upload == nil {
 		return "", time.Time{}
 	}
@@ -689,7 +697,8 @@ func (c *LifecycleConfiguration) UploadAbort(upload *MultipartUpload, dayDuratio
 	var id string
 	for _, r := range c.Rules {
 		a := r.AbortIncompleteMultipartUpload
-		if !isLifecycleRuleEnabled(r) || a == nil || a.DaysAfterInitiation <= 0 || !lifecycleRuleMatchesUpload(r, upload) {
+		if !isLifecycleRuleEnabled(r) || a == nil || a.DaysAfterInitiation <= 0 ||
+			!lifecycleRuleMatchesUpload(r, upload) {
 			continue
 		}
 		deadline := LifecycleDeadline(initiated, a.DaysAfterInitiation, dayDuration)
@@ -757,7 +766,8 @@ func transitionSizeAllowed(bucket *Bucket, rule LifecycleRule, obj *Object, clas
 		if f.GreaterThanSet || f.ObjectSizeGreaterThan != 0 || f.ObjectSizeLessThan != 0 {
 			return true
 		}
-		if a := f.And; a != nil && (a.GreaterThanSet || a.ObjectSizeGreaterThan != 0 || a.ObjectSizeLessThan != 0) {
+		if a := f.And; a != nil &&
+			(a.GreaterThanSet || a.ObjectSizeGreaterThan != 0 || a.ObjectSizeLessThan != 0) {
 			return true
 		}
 	}

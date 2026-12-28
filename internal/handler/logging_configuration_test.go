@@ -31,14 +31,28 @@ func TestLoggingDestinationAndGrantValidation(t *testing.T) {
 	put("target-logging", grant, "")
 	put("target-logging", strings.ReplaceAll(grant, "READ", "INVALID"), "MalformedXML")
 	put("target-logging", strings.ReplaceAll(grant, "LogDelivery", "unknown"), "InvalidArgument")
-	put("target-logging", "<TargetObjectKeyFormat><SimplePrefix/><PartitionedPrefix/></TargetObjectKeyFormat>", "MalformedXML")
+	put(
+		"target-logging",
+		"<TargetObjectKeyFormat><SimplePrefix/><PartitionedPrefix/></TargetObjectKeyFormat>",
+		"MalformedXML",
+	)
 	put("unknown-target", "", "InvalidTargetBucketForLogging")
 	w := doRequest(h, newRequest("GET", path, "", headers))
 	requireStatus(t, w, 200)
-	if !strings.Contains(w.Body.String(), grant) || strings.Contains(w.Body.String(), "<TargetObjectKeyFormat>") {
+	if !strings.Contains(w.Body.String(), grant) ||
+		strings.Contains(w.Body.String(), "<TargetObjectKeyFormat>") {
 		t.Fatal(w.Body.String())
 	}
-	if _, err := h.flushServerAccessLogBatch(&serverAccessLogBatch{TargetBucket: "target-logging", Entries: []serverAccessLogEntry{{SourceBucket: "source-logging"}}}, time.Now()); !errors.Is(err, errLogFlushAccessDenied) {
+	if _, err := h.flushServerAccessLogBatch(
+		&serverAccessLogBatch{
+			TargetBucket: "target-logging",
+			Entries:      []serverAccessLogEntry{{SourceBucket: "source-logging"}},
+		},
+		time.Now(),
+	); !errors.Is(
+		err,
+		errLogFlushAccessDenied,
+	) {
 		t.Fatalf("delivery without permission: %v", err)
 	}
 }

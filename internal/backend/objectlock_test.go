@@ -231,10 +231,22 @@ func TestGetObjectLegalHoldUnsetAndExplicitOff(t *testing.T) {
 		t.Fatalf("PutObject failed: %v", err)
 	}
 
-	if _, err := b.GetObjectLegalHold("bucket-legalhold-default", "obj", obj.VersionId); !errors.Is(err, ErrNoSuchObjectLockConfig) {
+	if _, err := b.GetObjectLegalHold(
+		"bucket-legalhold-default",
+		"obj",
+		obj.VersionId,
+	); !errors.Is(
+		err,
+		ErrNoSuchObjectLockConfig,
+	) {
 		t.Fatalf("unset legal hold: %v", err)
 	}
-	if err := b.PutObjectLegalHold("bucket-legalhold-default", "obj", obj.VersionId, &ObjectLockLegalHold{Status: LegalHoldStatusOff}); err != nil {
+	if err := b.PutObjectLegalHold(
+		"bucket-legalhold-default",
+		"obj",
+		obj.VersionId,
+		&ObjectLockLegalHold{Status: LegalHoldStatusOff},
+	); err != nil {
 		t.Fatal(err)
 	}
 	lh, err := b.GetObjectLegalHold("bucket-legalhold-default", "obj", obj.VersionId)

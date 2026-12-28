@@ -598,8 +598,12 @@ func TestListObjectsV2(t *testing.T) {
 				resp.CommonPrefixes,
 			)
 		}
-		if resp.ContinuationToken == nil || *resp.ContinuationToken != *first.NextContinuationToken {
-			t.Fatalf("expected echoed ContinuationToken in response, got %v", resp.ContinuationToken)
+		if resp.ContinuationToken == nil ||
+			*resp.ContinuationToken != *first.NextContinuationToken {
+			t.Fatalf(
+				"expected echoed ContinuationToken in response, got %v",
+				resp.ContinuationToken,
+			)
 		}
 	})
 
@@ -1612,7 +1616,10 @@ func TestBucketPolicy(t *testing.T) {
 	})
 
 	t.Run("PutAndGetPolicy", func(t *testing.T) {
-		if _, err := client.DeletePublicAccessBlock(context.TODO(), &s3.DeletePublicAccessBlockInput{Bucket: aws.String(bucketName)}); err != nil {
+		if _, err := client.DeletePublicAccessBlock(
+			context.TODO(),
+			&s3.DeletePublicAccessBlockInput{Bucket: aws.String(bucketName)},
+		); err != nil {
 			t.Fatal(err)
 		}
 		_, err := client.PutBucketPolicy(context.TODO(), &s3.PutBucketPolicyInput{
@@ -2061,12 +2068,17 @@ func TestBucketEncryption(t *testing.T) {
 
 	assertDefaultEncryption := func(t *testing.T) {
 		t.Helper()
-		resp, err := client.GetBucketEncryption(context.TODO(), &s3.GetBucketEncryptionInput{Bucket: aws.String(bucketName)})
+		resp, err := client.GetBucketEncryption(
+			context.TODO(),
+			&s3.GetBucketEncryptionInput{Bucket: aws.String(bucketName)},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
 		rules := resp.ServerSideEncryptionConfiguration.Rules
-		if len(rules) != 1 || rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm != "AES256" || aws.ToBool(rules[0].BucketKeyEnabled) {
+		if len(rules) != 1 ||
+			rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm != "AES256" ||
+			aws.ToBool(rules[0].BucketKeyEnabled) {
 			t.Fatalf("unexpected encryption defaults: %+v", rules)
 		}
 	}
@@ -2774,12 +2786,17 @@ func TestPublicAccessBlock(t *testing.T) {
 	}
 
 	t.Run("PublicAccessBlockedInitially", func(t *testing.T) {
-		resp, err := client.GetPublicAccessBlock(context.TODO(), &s3.GetPublicAccessBlockInput{Bucket: aws.String(bucketName)})
+		resp, err := client.GetPublicAccessBlock(
+			context.TODO(),
+			&s3.GetPublicAccessBlockInput{Bucket: aws.String(bucketName)},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
 		c := resp.PublicAccessBlockConfiguration
-		if c == nil || !aws.ToBool(c.BlockPublicAcls) || !aws.ToBool(c.BlockPublicPolicy) || !aws.ToBool(c.IgnorePublicAcls) || !aws.ToBool(c.RestrictPublicBuckets) {
+		if c == nil || !aws.ToBool(c.BlockPublicAcls) || !aws.ToBool(c.BlockPublicPolicy) ||
+			!aws.ToBool(c.IgnorePublicAcls) ||
+			!aws.ToBool(c.RestrictPublicBuckets) {
 			t.Fatalf("expected all four public access protections, got %+v", c)
 		}
 	})
@@ -3473,14 +3490,19 @@ func TestCopyObjectWithObjectLock(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.ObjectLockMode != "" || resp.ObjectLockRetainUntilDate != nil || resp.ObjectLockLegalHoldStatus != "" {
+	if resp.ObjectLockMode != "" || resp.ObjectLockRetainUntilDate != nil ||
+		resp.ObjectLockLegalHoldStatus != "" {
 		t.Fatal("copy inherited lock settings from the source version")
 	}
-	src, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("src.txt")})
+	src, err := client.HeadObject(
+		ctx,
+		&s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("src.txt")},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.ObjectLockMode != types.ObjectLockModeGovernance || src.ObjectLockLegalHoldStatus != types.ObjectLockLegalHoldStatusOn {
+	if src.ObjectLockMode != types.ObjectLockModeGovernance ||
+		src.ObjectLockLegalHoldStatus != types.ObjectLockLegalHoldStatusOn {
 		t.Fatal("copy changed source protection")
 	}
 }

@@ -31,16 +31,31 @@ func TestConfigurationLifecycle(t *testing.T) {
 		t.Fatal(got)
 	}
 	call("PUT", path, "<MetricsConfiguration><Id>a</Id></MetricsConfiguration>", 204, "")
-	if got := call("GET", "cfg-bucket?metrics", "", 200, ""); !strings.Contains(got, "<Id>a</Id>") || strings.Contains(got, "one/") {
+	if got := call(
+		"GET",
+		"cfg-bucket?metrics",
+		"",
+		200,
+		"",
+	); !strings.Contains(got, "<Id>a</Id>") ||
+		strings.Contains(got, "one/") {
 		t.Fatal(got)
 	}
 	call("GET", "cfg-bucket?metrics&continuation-token=abc", "", 400, "MalformedContinuationToken")
+	call("DELETE", "cfg-bucket?inventory&id=a&id=b", "", 400, "InvalidConfigurationId")
+	call("DELETE", "cfg-bucket?metrics&id=absent&id=b", "", 404, "NoSuchConfiguration")
 	call("DELETE", path, "", 204, "")
 	call("DELETE", path, "", 404, "NoSuchConfiguration")
 	call("DELETE", "cfg-bucket?metrics", "", 400, "InvalidConfigurationId")
 	call("GET", "missing?metrics", "", 404, "NoSuchBucket")
 	call("GET", "cfg-bucket?accelerate", "", 200, "")
-	call("PUT", "cfg-bucket?accelerate", "<AccelerateConfiguration><Status>Enabled</Status></AccelerateConfiguration>", 200, "")
+	call(
+		"PUT",
+		"cfg-bucket?accelerate",
+		"<AccelerateConfiguration><Status>Enabled</Status></AccelerateConfiguration>",
+		200,
+		"",
+	)
 	call("DELETE", "cfg-bucket?accelerate", "", 405, "MethodNotAllowed")
 	if got := call("GET", "cfg-bucket?accelerate", "", 200, ""); !strings.Contains(got, "Enabled") {
 		t.Fatal(got)
@@ -53,7 +68,12 @@ func TestConfigurationPagination(t *testing.T) {
 	mustCreateBucket(t, b, "cfg-bucket")
 	for i := 100; i >= 0; i-- {
 		id := fmt.Sprintf("p%03d", i)
-		if err := b.SetConfiguration("cfg-bucket", "metrics", id, "<MetricsConfiguration><Id>"+id+"</Id></MetricsConfiguration>"); err != nil {
+		if err := b.SetConfiguration(
+			"cfg-bucket",
+			"metrics",
+			id,
+			"<MetricsConfiguration><Id>"+id+"</Id></MetricsConfiguration>",
+		); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -64,7 +84,15 @@ func TestConfigurationPagination(t *testing.T) {
 	}
 	read := func(token string) page {
 		t.Helper()
-		w := doRequest(h, newRequest("GET", "http://example.test/cfg-bucket?metrics&continuation-token="+token, "", nil))
+		w := doRequest(
+			h,
+			newRequest(
+				"GET",
+				"http://example.test/cfg-bucket?metrics&continuation-token="+token,
+				"",
+				nil,
+			),
+		)
 		requireStatus(t, w, 200)
 		var p page
 		if err := xml.Unmarshal(w.Body.Bytes(), &p); err != nil {
@@ -76,6 +104,18 @@ func TestConfigurationPagination(t *testing.T) {
 	if !p.Truncated || p.Next == "" || len(p.IDs) != 100 || p.IDs[0] != "p000" {
 		t.Fatal(p)
 	}
+	mustCreateBucket(t, b, "other-bucket")
+	w := doRequest(
+		h,
+		newRequest(
+			"GET",
+			"http://example.test/other-bucket?metrics&continuation-token="+p.Next,
+			"",
+			nil,
+		),
+	)
+	requireStatus(t, w, 400)
+	requireS3ErrorCode(t, w, "MalformedContinuationToken")
 	if err := b.SetConfiguration("cfg-bucket", "metrics", "p099", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +204,12 @@ func TestBucketNotificationConfiguration(t *testing.T) {
 	const rule = `<QueueConfiguration><Id>q1</Id><Queue>arn:aws:sqs:us-east-1:123456789012:incoming</Queue><Event>s3:ObjectCreated:*</Event><Filter><S3Key><FilterRule><Name>prefix</Name><Value>images/</Value></FilterRule></S3Key></Filter></QueueConfiguration>`
 	put := func(body string, skip bool, code string) {
 		t.Helper()
-		req := newRequest("PUT", path, "<NotificationConfiguration>"+body+"</NotificationConfiguration>", nil)
+		req := newRequest(
+			"PUT",
+			path,
+			"<NotificationConfiguration>"+body+"</NotificationConfiguration>",
+			nil,
+		)
 		if skip {
 			req.Header.Set("x-amz-skip-destination-validation", "true")
 		}
@@ -190,12 +235,13 @@ func TestBucketNotificationConfiguration(t *testing.T) {
 	put(strings.Replace(rule, "<Event>s3:ObjectCreated:*</Event>", "", 1), true, "MalformedXML")
 	nested := strings.NewReplacer("q1", "q2", "images/", "images/new/", ":*", ":Put").Replace(rule)
 	put(rule+nested, true, "InvalidArgument")
-	if got := read(); !strings.Contains(got, rule) {
+	if got := read(); !strings.Contains(got, strings.Replace(rule, "prefix", "Prefix", 1)) {
 		t.Fatal(got)
 	}
 	put(rule+strings.Replace(nested, "images/new/", "videos/", 1), true, "")
 	put("<EventBridgeConfiguration/>", false, "")
-	if got := read(); strings.Contains(got, "Queue") || !strings.Contains(got, "EventBridgeConfiguration") {
+	if got := read(); strings.Contains(got, "Queue") ||
+		!strings.Contains(got, "EventBridgeConfiguration") {
 		t.Fatal(got)
 	}
 	put("", false, "")
@@ -223,18 +269,58 @@ func TestReplicationConfiguration(t *testing.T) {
 	call("GET", "", 404, "ReplicationConfigurationNotFoundError")
 	call("PUT", body, 400, "InvalidRequest")
 	for _, name := range []string{"source", "destination"} {
-		w := doRequest(h, newRequest("PUT", "http://example.test/"+name+"?versioning", "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>", nil))
+		w := doRequest(
+			h,
+			newRequest(
+				"PUT",
+				"http://example.test/"+name+"?versioning",
+				"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+				nil,
+			),
+		)
 		requireStatus(t, w, 200)
 	}
 	call("PUT", body, 200, "")
 	call("PUT", strings.Replace(body, "Enabled", "Paused", 1), 400, "MalformedXML")
 	call("PUT", strings.Replace(body, "<Priority>1</Priority>", "", 1), 400, "InvalidRequest")
 	call("PUT", strings.Replace(body, "destination", "missing", 1), 400, "InvalidRequest")
-	call("PUT", strings.Replace(body, "arn:aws:iam::123456789012:role/", "", 1), 400, "InvalidArgument")
+	call(
+		"PUT",
+		strings.Replace(body, "arn:aws:iam::123456789012:role/", "", 1),
+		400,
+		"InvalidArgument",
+	)
 	if got := call("GET", "", 200, ""); !strings.Contains(got, "<Prefix>logs/</Prefix>") {
 		t.Fatal(got)
 	}
 	call("DELETE", "", 204, "")
 	call("DELETE", "", 204, "")
 	call("GET", "", 404, "ReplicationConfigurationNotFoundError")
+}
+
+func TestBucketSettingDocuments(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "doc-bucket")
+	for _, body := range []string{"<Payer>Requester</Payer><Payer>BucketOwner</Payer>", "<Payer>Requester</Payer><Other/>"} {
+		w := doRequest(
+			h,
+			newRequest(
+				"PUT",
+				"http://example.test/doc-bucket?requestPayment",
+				"<RequestPaymentConfiguration>"+body+"</RequestPaymentConfiguration>",
+				nil,
+			),
+		)
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, "MalformedXML")
+	}
+	const path = "http://example.test/doc-bucket?default-storage-class"
+	const doc = "<StorageClassConfiguration><DefaultStorageClass>STANDARD</DefaultStorageClass></StorageClassConfiguration>"
+	requireStatus(t, doRequest(h, newRequest("PUT", path, doc, nil)), 200)
+	w := doRequest(h, newRequest("PUT", path, strings.Replace(doc, "STANDARD", "GLACIER", 1), nil))
+	requireS3ErrorCode(t, w, "InvalidArgument")
+	if !strings.Contains(w.Body.String(), "<ArgumentValue>GLACIER</ArgumentValue>") {
+		t.Fatal(w.Body.String())
+	}
 }

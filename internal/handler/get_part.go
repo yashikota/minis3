@@ -16,7 +16,12 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 	id, raw := q.Get("uploadId"), q.Get("partNumber")
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 || n > 10000 {
-		backend.WriteInvalidArgument(w, "partNumber", &raw, "Part number must be an integer between 1 and 10000, inclusive")
+		backend.WriteInvalidArgument(
+			w,
+			"partNumber",
+			&raw,
+			"Part number must be an integer between 1 and 10000, inclusive",
+		)
 		return
 	}
 	for _, param := range []struct{ name, value string }{{"x-amz-request-payer", "requester"}, {"x-amz-checksum-mode", "ENABLED"}} {
@@ -34,7 +39,14 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 	var obj *backend.Object
 	state := "IN_PROGRESS"
 	if u, ok := h.backend.GetUpload(id); ok && u.Bucket == bucket && u.Key == key {
-		obj = &backend.Object{ChecksumAlgorithm: u.ChecksumAlgorithm, StorageClass: u.StorageClass, ServerSideEncryption: u.ServerSideEncryption, SSEKMSKeyId: u.SSEKMSKeyId, SSECustomerAlgorithm: u.SSECustomerAlgorithm, SSECustomerKeyMD5: u.SSECustomerKeyMD5}
+		obj = &backend.Object{
+			ChecksumAlgorithm:    u.ChecksumAlgorithm,
+			StorageClass:         u.StorageClass,
+			ServerSideEncryption: u.ServerSideEncryption,
+			SSEKMSKeyId:          u.SSEKMSKeyId,
+			SSECustomerAlgorithm: u.SSECustomerAlgorithm,
+			SSECustomerKeyMD5:    u.SSECustomerKeyMD5,
+		}
 		if p := u.Parts[n]; p != nil {
 			data = p.Data
 			part = new(p.ObjectPart(n))
@@ -43,19 +55,38 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 		state = "COMPLETED"
 		obj = done
 		if done.SparseUpload {
-			backend.WriteError(w, 405, "UnsupportedOperation", "GetPart is not supported for this object because its multipart upload was completed with non-consecutive part numbers. Use GetObject instead.")
+			backend.WriteError(
+				w,
+				405,
+				"UnsupportedOperation",
+				"GetPart is not supported for this object because its multipart upload was completed with non-consecutive part numbers. Use GetObject instead.",
+			)
 			return
 		}
 		data, _, part, _ = getPartData(done, n)
 	} else {
-		backend.WriteError(w, 404, "NoSuchUpload", "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or deleted.")
+		backend.WriteError(
+			w,
+			404,
+			"NoSuchUpload",
+			"The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or deleted.",
+		)
 		return
 	}
 	if h.validateSSECAccess(w, r, obj) {
 		return
 	}
 	if part == nil {
-		backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "NoSuchPart", Message: "The specified part does not exist.", UploadId: id, PartNumber: n})
+		backend.WriteDetailedError(
+			w,
+			404,
+			backend.ErrorResponse{
+				Code:       "NoSuchPart",
+				Message:    "The specified part does not exist.",
+				UploadId:   id,
+				PartNumber: n,
+			},
+		)
 		return
 	}
 	status := 200
@@ -67,7 +98,16 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 			return
 		}
 		if err != nil {
-			backend.WriteDetailedError(w, 416, backend.ErrorResponse{Code: "InvalidRange", Message: "The requested range is not satisfiable", RangeRequested: v, ActualObjectSize: &size})
+			backend.WriteDetailedError(
+				w,
+				416,
+				backend.ErrorResponse{
+					Code:             "InvalidRange",
+					Message:          "The requested range is not satisfiable",
+					RangeRequested:   v,
+					ActualObjectSize: &size,
+				},
+			)
 			return
 		}
 		data = data[start : end+1]
@@ -75,7 +115,8 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 	}
 	if int64(len(data)) == size {
-		if obj.ChecksumAlgorithm == "" || (obj.ChecksumAlgorithm == "CRC64NVME" && part.ChecksumCRC64NVME == "") {
+		if obj.ChecksumAlgorithm == "" ||
+			(obj.ChecksumAlgorithm == "CRC64NVME" && part.ChecksumCRC64NVME == "") {
 			part.ChecksumCRC64NVME, _ = backend.ComputeChecksumBase64("CRC64NVME", data)
 		}
 		setPartChecksumResponseHeaders(w, "", part)

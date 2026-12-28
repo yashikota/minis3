@@ -372,7 +372,7 @@ func TestGoListIgnoresModuleDownloadProgress(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := "#!/bin/sh\necho 'go: downloading example.org/mod v1.0.0' >&2\necho example.org/pkg\n"
-	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)

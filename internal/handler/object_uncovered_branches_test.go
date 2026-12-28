@@ -105,7 +105,12 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 
 		w := doRequest(
 			h,
-			newRequest(http.MethodPut, "http://example.test/obj-put-branch/key2?acl", "", map[string]string{"x-amz-acl": "private"}),
+			newRequest(
+				http.MethodPut,
+				"http://example.test/obj-put-branch/key2?acl",
+				"",
+				map[string]string{"x-amz-acl": "private"},
+			),
 		)
 		requireStatus(t, w, http.StatusInternalServerError)
 		requireS3ErrorCode(t, w, "InternalError")
@@ -407,9 +412,21 @@ func TestHandleCopyObjectAdditionalBranchesUncovered(t *testing.T) {
 	})
 
 	t.Run("invalid copy ACL leaves destination absent", func(t *testing.T) {
-		w := doRequest(h, newRequest(http.MethodPut, "http://example.test/copy-dst/out7", "", map[string]string{"x-amz-copy-source": "/copy-src/k", "x-amz-acl": "invalid"}))
+		w := doRequest(
+			h,
+			newRequest(
+				http.MethodPut,
+				"http://example.test/copy-dst/out7",
+				"",
+				map[string]string{"x-amz-copy-source": "/copy-src/k", "x-amz-acl": "invalid"},
+			),
+		)
 		requireS3ErrorCode(t, w, "InvalidArgument")
-		requireStatus(t, doRequest(h, newRequest(http.MethodHead, "http://example.test/copy-dst/out7", "", nil)), 404)
+		requireStatus(
+			t,
+			doRequest(h, newRequest(http.MethodHead, "http://example.test/copy-dst/out7", "", nil)),
+			404,
+		)
 	})
 }
 

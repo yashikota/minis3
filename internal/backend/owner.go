@@ -1,7 +1,10 @@
 package backend
 
 var knownOwnersByAccessKey = map[string]Owner{
-	"test": {ID: "a15bc84c8fd060bde9c88ae615b3060f4041b6ea85d97f408121b69a39149513", DisplayName: "test"},
+	"test": {
+		ID:          "a15bc84c8fd060bde9c88ae615b3060f4041b6ea85d97f408121b69a39149513",
+		DisplayName: "test",
+	},
 	"minis3-access-key": {
 		ID:          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		DisplayName: "minis3",

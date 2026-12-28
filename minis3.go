@@ -1,6 +1,7 @@
 package minis3
 
 import (
+	"crypto/tls"
 	"errors"
 	"log"
 	"net"
@@ -61,6 +62,38 @@ func RunAddr(addr string) (*Minis3, error) {
 
 // StartAddr starts the Minis3 server on the provided address.
 func (m *Minis3) StartAddr(addr string) error {
+	return m.start(addr, nil, false)
+}
+
+// RunAddrTLS starts an HTTPS server with the given PEM certificate chain and
+// private key. Call Close on the returned server when finished.
+func RunAddrTLS(addr, certFile, keyFile string) (*Minis3, error) {
+	m := New()
+	if err := m.StartAddrTLS(addr, certFile, keyFile); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// StartAddrTLS loads the key pair before binding the listener. Certificate
+// errors are returned to the caller without opening a port.
+func (m *Minis3) StartAddrTLS(addr, certFile, keyFile string) error {
+	return m.startTLS(addr, certFile, keyFile, false)
+}
+
+func (m *Minis3) startTLS(addr, certFile, keyFile string, mixed bool) error {
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return err
+	}
+	return m.start(
+		addr,
+		&tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		mixed,
+	)
+}
+
+func (m *Minis3) start(addr string, config *tls.Config, mixed bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -68,14 +101,22 @@ func (m *Minis3) StartAddr(addr string) error {
 	if err != nil {
 		return errors.New("failed to listen: " + err.Error())
 	}
+	h := m.handler()
+	if mixed {
+		l = newMixedListener(l, config)
+		h = rejectInsecureKeys(h)
+	} else if config != nil {
+		l = tls.NewListener(l, config)
+	}
 	m.listener = l
 
 	m.server = &http.Server{
-		Handler: m.handler(),
+		Handler: h,
 	}
 
+	server := m.server
 	go func() {
-		if err := m.server.Serve(l); err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(l); err != nil && err != http.ErrServerClosed {
 			m.fatal("minis3 server error:", err)
 		}
 	}()
