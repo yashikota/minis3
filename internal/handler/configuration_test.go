@@ -114,3 +114,92 @@ func TestConfigurationValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBucketSettings(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "cfg-bucket")
+	call := func(method, query, body string, want int) string {
+		t.Helper()
+		w := doRequest(h, newRequest(method, "http://example.test/cfg-bucket"+query, body, nil))
+		requireStatus(t, w, want)
+		return w.Body.String()
+	}
+	const storage = "?default-storage-class"
+	const class = "<DefaultStorageClassConfiguration><DefaultStorageClass>INTELLIGENT_TIERING</DefaultStorageClass></DefaultStorageClassConfiguration>"
+	if !strings.Contains(call("GET", storage, "", 200), ">STANDARD<") {
+		t.Fatal("expected STANDARD by default")
+	}
+	call("PUT", "/before", "v", 200)
+	call("PUT", storage, class, 200)
+	call("PUT", storage, strings.Replace(class, "INTELLIGENT_TIERING", "STANDARD_IA", 1), 400)
+	call("PUT", storage, "<DefaultStorageClassConfiguration/>", 400)
+	call("PUT", "/after", "v", 200)
+	for key, want := range map[string]string{"before": "", "after": "INTELLIGENT_TIERING"} {
+		w := doRequest(h, newRequest("HEAD", "http://example.test/cfg-bucket/"+key, "", nil))
+		requireStatus(t, w, 200)
+		if got := w.Header().Get("x-amz-storage-class"); got != want {
+			t.Errorf("%s class=%s, want %s", key, got, want)
+		}
+	}
+	const abac = "<AbacStatus><Status>Enabled</Status></AbacStatus>"
+	const tag = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>"
+	call("PUT", "?tagging", tag, 204)
+	call("PUT", "?abac", abac, 200)
+	call("PUT", "?abac", "<AbacStatus/>", 400)
+	call("PUT", "?tagging", tag, 400)
+	call("DELETE", "?tagging", "", 400)
+	if !strings.Contains(call("GET", "?tagging", "", 200), "<Key>k</Key>") {
+		t.Fatal("tags lost")
+	}
+	call("PUT", "?abac", strings.Replace(abac, "Enabled", "Disabled", 1), 200)
+	call("DELETE", "?tagging", "", 204)
+}
+
+func TestBucketNotificationConfiguration(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "cfg-bucket")
+	const path = "http://example.test/cfg-bucket?notification"
+	const rule = `<QueueConfiguration><Id>q1</Id><Queue>arn:aws:sqs:us-east-1:123456789012:incoming</Queue><Event>s3:ObjectCreated:*</Event><Filter><S3Key><FilterRule><Name>prefix</Name><Value>images/</Value></FilterRule></S3Key></Filter></QueueConfiguration>`
+	put := func(body string, skip bool, code string) {
+		t.Helper()
+		req := newRequest("PUT", path, "<NotificationConfiguration>"+body+"</NotificationConfiguration>", nil)
+		if skip {
+			req.Header.Set("x-amz-skip-destination-validation", "true")
+		}
+		w := doRequest(h, req)
+		if code != "" {
+			requireStatus(t, w, 400)
+			requireS3ErrorCode(t, w, code)
+		} else {
+			requireStatus(t, w, 200)
+		}
+	}
+	read := func() string {
+		t.Helper()
+		w := doRequest(h, newRequest("GET", path, "", nil))
+		requireStatus(t, w, 200)
+		return w.Body.String()
+	}
+	put(rule, false, "InvalidArgument")
+	put(rule, true, "")
+	put(rule+rule, true, "InvalidArgument")
+	put(strings.Replace(rule, "prefix", "bad", 1), true, "InvalidArgument")
+	put(strings.Replace(rule, "s3:ObjectCreated:*", "s3:Missing", 1), true, "InvalidArgument")
+	put(strings.Replace(rule, "<Event>s3:ObjectCreated:*</Event>", "", 1), true, "MalformedXML")
+	nested := strings.NewReplacer("q1", "q2", "images/", "images/new/", ":*", ":Put").Replace(rule)
+	put(rule+nested, true, "InvalidArgument")
+	if got := read(); !strings.Contains(got, rule) {
+		t.Fatal(got)
+	}
+	put(rule+strings.Replace(nested, "images/new/", "videos/", 1), true, "")
+	put("<EventBridgeConfiguration/>", false, "")
+	if got := read(); strings.Contains(got, "Queue") || !strings.Contains(got, "EventBridgeConfiguration") {
+		t.Fatal(got)
+	}
+	put("", false, "")
+	if got := read(); strings.Contains(got, "EventBridge") {
+		t.Fatal(got)
+	}
+}

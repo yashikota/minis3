@@ -444,12 +444,9 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 // fail with 501 NotImplemented instead of falling through to ListObjects or
 // bucket creation/deletion.
 var unsupportedBucketSubresources = []string{
-	"notification",
 	"replication",
 	"select",
 	"select-type",
-	"abac",
-	"default-storage-class",
 	"metadataAnnotationTable",
 	"metadataConfiguration",
 	"metadataInventoryTable",
@@ -1898,6 +1895,10 @@ func (h *Handler) handlePutBucketTagging(
 		return
 	}
 	err = h.hooks.putBucketTagging(h, bucketName, tags)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -1922,6 +1923,10 @@ func (h *Handler) handleDeleteBucketTagging(
 	bucketName string,
 ) {
 	err := h.hooks.deleteBucketTagging(h, bucketName)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(

@@ -27,6 +27,9 @@ func configurationFor(q url.Values) (configuration, bool) {
 		{"inventory", "InventoryConfiguration", "ListInventoryConfigurationsResult"},
 		{"analytics", "AnalyticsConfiguration", "ListBucketAnalyticsConfigurationsResult"},
 		{"intelligent-tiering", "IntelligentTieringConfiguration", "ListIntelligentTieringConfigurationsResult"},
+		{"abac", "AbacStatus", ""},
+		{"default-storage-class", "DefaultStorageClassConfiguration", ""},
+		{"notification", "NotificationConfiguration", ""},
 		{"accelerate", "AccelerateConfiguration", ""},
 	} {
 		if q.Has(c.query) {
@@ -37,14 +40,23 @@ func configurationFor(q url.Values) (configuration, bool) {
 }
 
 func (c configuration) operation(method, id string) s3Operation {
+	operation, action := "Bucket"+c.root, c.root
+	switch c.query {
+	case "notification":
+		action = "BucketNotification"
+	case "abac":
+		operation, action = "BucketAbac", "BucketABAC"
+	case "default-storage-class":
+		operation, action = "BucketDefaultStorageClass", "BucketDefaultStorageClass"
+	}
 	switch method {
 	case http.MethodGet:
 		if c.listRoot != "" && id == "" {
 			return routerOp("ListBucket"+c.root+"s", "s3:Get"+c.root)
 		}
-		return routerOp("GetBucket"+c.root, "s3:Get"+c.root)
+		return routerOp("Get"+operation, "s3:Get"+action)
 	case http.MethodPut:
-		return routerOp("PutBucket"+c.root, "s3:Put"+c.root)
+		return routerOp("Put"+operation, "s3:Put"+action)
 	case http.MethodDelete:
 		if c.listRoot != "" {
 			return routerOp("DeleteBucket"+c.root, "s3:Put"+c.root)
@@ -66,6 +78,10 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 	bucket, ok := h.backend.GetBucket(name)
 	if !ok {
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	if c.query == "abac" || c.query == "default-storage-class" {
+		h.handleBucketSetting(w, r, bucket, c)
 		return
 	}
 	if r.Method == http.MethodGet {

@@ -403,6 +403,9 @@ func (b *Backend) PutBucketTagging(bucketName string, tags map[string]string) er
 		return ErrBucketNotFound
 	}
 
+	if bucket.ABACEnabled {
+		return ErrABACTagging
+	}
 	bucket.Tags = snapshot(tags)
 	return nil
 }
@@ -417,6 +420,9 @@ func (b *Backend) DeleteBucketTagging(bucketName string) error {
 		return ErrBucketNotFound
 	}
 
+	if bucket.ABACEnabled {
+		return ErrABACTagging
+	}
 	bucket.Tags = nil
 	return nil
 }
