@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
@@ -108,5 +109,35 @@ func TestMultipartArgumentErrors(t *testing.T) {
 	requireS3ErrorCode(t, w, "BadDigest")
 	if !strings.Contains(w.Body.String(), "<CalculatedDigest>kAFQmDzST7DWlj99KOF/cg==</CalculatedDigest>") {
 		t.Fatalf("missing digest: %s", w.Body.String())
+	}
+}
+
+func TestMultipartAdditionalCompositeDigests(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustPublicWriteBucket(t, b, "mp-digests", "minis3-access-key")
+	for _, algorithm := range []string{"CRC32C", "MD5", "SHA512", "XXHASH3", "XXHASH64", "XXHASH128"} {
+		t.Run(algorithm, func(t *testing.T) {
+			id := createMultipartUpload(t, h, "mp-digests", algorithm, map[string]string{"x-amz-checksum-algorithm": algorithm})
+			target := "http://example.test/mp-digests/" + algorithm + "?uploadId=" + id
+			digest, _ := backend.ComputeChecksumBase64(algorithm, []byte("hello"))
+			header := "x-amz-checksum-" + algorithm
+			part := doRequest(h, newRequest(http.MethodPut, target+"&partNumber=1", "hello", map[string]string{header: digest}))
+			requireStatus(t, part, 200)
+			if got := part.Header().Get(header); got != digest {
+				t.Fatalf("part checksum %q, want %q", got, digest)
+			}
+			body := fmt.Sprintf(`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag><Checksum%s>%s</Checksum%s></Part></CompleteMultipartUpload>`, part.Header().Get("ETag"), algorithm, digest, algorithm)
+			done := doRequest(h, newRequest(http.MethodPost, target, body, nil))
+			requireStatus(t, done, 200)
+			raw, err := base64.StdEncoding.DecodeString(digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			composite, _ := backend.ComputeChecksumBase64(algorithm, raw)
+			if !strings.Contains(done.Body.String(), "<Checksum"+algorithm+">"+composite+"-1</Checksum"+algorithm+">") {
+				t.Fatalf("composite checksum: %s", done.Body.String())
+			}
+		})
 	}
 }

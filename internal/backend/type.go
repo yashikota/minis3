@@ -492,6 +492,11 @@ type MultipartUpload struct {
 	ChecksumCRC64NVME    string
 	ChecksumSHA1         string
 	ChecksumSHA256       string
+	ChecksumMD5          string
+	ChecksumSHA512       string
+	ChecksumXXHASH3      string
+	ChecksumXXHASH64     string
+	ChecksumXXHASH128    string
 }
 
 // PartInfo represents an uploaded part.
@@ -506,6 +511,11 @@ type PartInfo struct {
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
 	ChecksumSHA256    string
+	ChecksumMD5       string
+	ChecksumSHA512    string
+	ChecksumXXHASH3   string
+	ChecksumXXHASH64  string
+	ChecksumXXHASH128 string
 }
 
 // InitiateMultipartUploadResult is the XML response for CreateMultipartUpload.
@@ -534,6 +544,11 @@ type CompletePart struct {
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
 }
 
 // CompleteMultipartUploadResult is the XML response for CompleteMultipartUpload.
@@ -549,6 +564,11 @@ type CompleteMultipartUploadResult struct {
 	ChecksumCRC64NVME string   `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string   `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string   `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string   `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string   `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string   `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string   `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string   `xml:"ChecksumXXHASH128,omitempty"`
 	ChecksumType      string   `xml:"ChecksumType,omitempty"`
 }
 
@@ -612,6 +632,11 @@ type PartItem struct {
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
 }
 
 // ObjectLockConfiguration represents the bucket's Object Lock configuration.
@@ -671,6 +696,11 @@ type CopyPartResult struct {
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
 
 	XMLName      xml.Name `xml:"CopyPartResult"`
 	ETag         string   `xml:"ETag"`
