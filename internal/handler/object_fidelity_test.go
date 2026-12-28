@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 func TestObjectIntegrityRoundTrip(t *testing.T) {
@@ -116,6 +118,28 @@ func TestPutAndCopyRejectInvalidWriteHeaders(t *testing.T) {
 			if _, err := b.GetObject("write-headers", "destination"); err == nil {
 				t.Fatalf("%s stored an object", tc.name)
 			}
+		}
+	}
+}
+
+func TestObjectReadErrorPrecedence(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "read-precedence")
+	mustPutObject(t, b, "read-precedence", "item", "body")
+	const url = "http://example.test/read-precedence/item"
+	w := doRequest(h, newRequest(http.MethodGet, url+"?partNumber=9", "", map[string]string{"If-Match": "other"}))
+	requireStatus(t, w, http.StatusPreconditionFailed)
+	w = doRequest(h, newRequest(http.MethodGet, url+"?attributes", "", map[string]string{"Range": "bytes=0-1", "x-amz-object-attributes": "ETag"}))
+	requireStatus(t, w, http.StatusBadRequest)
+	requireS3ErrorCode(t, w, "InvalidArgument")
+	if err := b.SetBucketVersioning("read-precedence", backend.VersioningSuspended, backend.MFADeleteDisabled); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{http.MethodDelete, http.MethodHead} {
+		w = doRequest(h, newRequest(method, url, "", nil))
+		if w.Header().Get("x-amz-delete-marker") != "true" || w.Header().Get("x-amz-version-id") != "null" {
+			t.Fatal(w.Header())
 		}
 	}
 }
