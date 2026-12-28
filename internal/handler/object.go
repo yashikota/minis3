@@ -1427,6 +1427,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 		}
+		var partFound bool
+		if partial {
+			data, size, part, partFound = getPartData(obj, partNumber)
+			// RGW rejects a missing part before checking the customer key.
+			// Its InvalidPart response carries no part count or object size.
+			if !partFound && h.options.Ceph {
+				backend.WriteError(w, 400, "InvalidPart", "The specified part could not be found.")
+				return
+			}
+		}
 		// HEAD with partNumber does not disclose an encrypted object's
 		// part inventory to a caller without the customer key.
 		if partial && r.Method == http.MethodHead && obj.SSECustomerAlgorithm != "" &&
@@ -1473,18 +1483,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 
 		if partial {
-			var found bool
-			data, size, part, found = getPartData(obj, partNumber)
-			if !found {
-				if h.options.Ceph {
-					backend.WriteError(
-						w,
-						400,
-						"InvalidPart",
-						"The specified part could not be found.",
-					)
-					return
-				}
+			if !partFound {
 				backend.WriteDetailedError(
 					w,
 					http.StatusRequestedRangeNotSatisfiable,

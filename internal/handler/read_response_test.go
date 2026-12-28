@@ -115,6 +115,17 @@ func TestCustomerKeyRequiredBeforeReadMetadata(t *testing.T) {
 		obj.SSECustomerAlgorithm = "AES256"
 		obj.SSECustomerKeyMD5 = "MTIzNDU2Nzg5MDEyMzQ1Ng=="
 	})
+	const missingPart = "http://example.test/protected/key?partNumber=2"
+	w := doRequest(h, newRequest(http.MethodGet, missingPart, "", nil))
+	requireS3ErrorCode(t, w, "InvalidRequest")
+	ceph := NewWithOptions(b, Options{Ceph: true})
+	w = doRequest(ceph, newRequest(http.MethodGet, missingPart, "", nil))
+	requireS3ErrorCode(t, w, "InvalidPart")
+	w = doRequest(
+		ceph,
+		newRequest(http.MethodGet, "http://example.test/protected/key?partNumber=1", "", nil),
+	)
+	requireS3ErrorCode(t, w, "InvalidRequest")
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		for _, headers := range []map[string]string{
 			nil,
