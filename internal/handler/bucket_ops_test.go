@@ -272,7 +272,7 @@ func TestBucketOperationHandlers(t *testing.T) {
 	})
 
 	t.Run("lifecycle put/get/delete", func(t *testing.T) {
-		payload := `<LifecycleConfiguration><Rule><ID>r1</ID><Prefix>test1/</Prefix><Status>Enabled</Status></Rule></LifecycleConfiguration>`
+		payload := `<LifecycleConfiguration><Rule><ID>r1</ID><Prefix>test1/</Prefix><Status>Enabled</Status><Expiration><Days>30</Days></Expiration></Rule></LifecycleConfiguration>`
 		wPut := doRequest(
 			h,
 			newRequest(http.MethodPut, "http://example.test/bucket?lifecycle", payload, nil),

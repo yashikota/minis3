@@ -135,7 +135,7 @@ func (b *Backend) applyCurrentTransitionRules(
 			now,
 			dayDuration,
 		)
-		if !ok {
+		if !ok || !transitionSizeAllowed(bucket, rule, current, targetStorageClass) {
 			continue
 		}
 		if !found || !dueAt.Before(bestDueAt) {
@@ -236,7 +236,7 @@ func (b *Backend) applyNoncurrentTransitionRules(
 				dayDuration,
 				seenMatchingNoncurrent,
 			)
-			if !ok {
+			if !ok || !transitionSizeAllowed(bucket, rule, obj, targetStorageClass) {
 				continue
 			}
 			current, exists := candidates[obj]
@@ -725,4 +725,26 @@ func parseLifecycleDate(value string) (time.Time, error) {
 		return t.UTC(), nil
 	}
 	return time.Time{}, fmt.Errorf("invalid lifecycle date: %q", value)
+}
+
+// Explicit size filters override the default threshold for a transition.
+func transitionSizeAllowed(bucket *Bucket, rule LifecycleRule, obj *Object, class string) bool {
+	if obj.Size >= 128*1024 || bucket == nil || bucket.LifecycleConfiguration == nil {
+		return true
+	}
+	if f := rule.Filter; f != nil {
+		if f.ObjectSizeGreaterThan != 0 || f.ObjectSizeLessThan != 0 {
+			return true
+		}
+		if a := f.And; a != nil && (a.ObjectSizeGreaterThan != 0 || a.ObjectSizeLessThan != 0) {
+			return true
+		}
+	}
+	switch bucket.LifecycleConfiguration.TransitionDefaultMinimumObjectSize {
+	case "all_storage_classes_128K":
+		return false
+	case "varies_by_storage_class":
+		return class == "GLACIER" || class == "DEEP_ARCHIVE"
+	}
+	return true
 }

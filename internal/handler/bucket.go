@@ -2780,6 +2780,7 @@ func (h *Handler) handleGetBucketLifecycleConfiguration(
 	}
 
 	config.Xmlns = backend.S3Xmlns
+	w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
 	output, err := h.hooks.xmlMarshal(config)
@@ -2818,6 +2819,9 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		)
 		return
 	}
+	if !validateLifecycleRequest(w, r, &config) {
+		return
+	}
 	if code, message, ok := validateLifecycleConfiguration(&config); !ok {
 		backend.WriteError(w, http.StatusBadRequest, code, message)
 		return
@@ -2837,6 +2841,7 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		return
 	}
 
+	w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -3150,6 +3155,14 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 
+	if _, exists := h.backend.GetBucket(bucketName); !exists {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	if problem := validateCORS(config.CORSRules); problem != nil {
+		backend.WriteError(w, 400, problem.code, problem.message)
+		return
+	}
 	if err := h.hooks.putBucketCORS(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(

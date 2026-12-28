@@ -741,9 +741,10 @@ const (
 
 // LifecycleConfiguration represents bucket lifecycle rules.
 type LifecycleConfiguration struct {
-	XMLName xml.Name        `xml:"LifecycleConfiguration"`
-	Xmlns   string          `xml:"xmlns,attr,omitempty"`
-	Rules   []LifecycleRule `xml:"Rule"`
+	TransitionDefaultMinimumObjectSize string          `xml:"-"`
+	XMLName                            xml.Name        `xml:"LifecycleConfiguration"`
+	Xmlns                              string          `xml:"xmlns,attr,omitempty"`
+	Rules                              []LifecycleRule `xml:"Rule"`
 }
 
 // LifecycleRule represents a single lifecycle rule.

@@ -1,7 +1,7 @@
 FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 ENV GOTOOLCHAIN=auto
 WORKDIR /app
-COPY go.mod ./
+COPY go.mod go.sum ./
 RUN go mod download
 COPY internal ./internal
 COPY integration/s3-test/main.go ./integration/s3-test/
