@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -50,7 +49,8 @@ func validateMultipartChecksumMode(algorithm, mode string) string {
 }
 
 func validatePartChecksumHeaders(u *backend.MultipartUpload, h, t http.Header) string {
-	if a := h.Get("x-amz-sdk-checksum-algorithm"); validateMultipartChecksumMode(a, "") != "" {
+	a := strings.ToUpper(h.Get("x-amz-sdk-checksum-algorithm"))
+	if validateMultipartChecksumMode(a, "") != "" {
 		return "Value for x-amz-sdk-checksum-algorithm header is invalid."
 	}
 	supplied := ""
@@ -65,12 +65,12 @@ func validatePartChecksumHeaders(u *backend.MultipartUpload, h, t http.Header) s
 		if supplied != "" {
 			return "Expecting a single x-amz-checksum- header. Multiple checksum Types are not allowed."
 		}
-		if !validMultipartDigest(c.algorithm, v) {
+		if h.Get(c.header) == "" && !validDigestEncoding(c.algorithm, v) {
 			return "Value for " + c.header + " header is invalid."
 		}
 		supplied = c.algorithm
 	}
-	if a := h.Get("x-amz-sdk-checksum-algorithm"); a != "" && supplied != "" && supplied != a {
+	if a != "" && supplied != "" && supplied != a {
 		return "Value for x-amz-sdk-checksum-algorithm header is invalid."
 	}
 	if u != nil && u.ChecksumAlgorithm != "" && supplied != "" && supplied != u.ChecksumAlgorithm {
@@ -195,7 +195,7 @@ func invalidPartChecksums(p backend.CompletePart) string {
 		if value == "" {
 			continue
 		}
-		if values.Len() > 0 || !validMultipartDigest(c.algorithm, value) {
+		if values.Len() > 0 || !validDigestEncoding(c.algorithm, value) {
 			valid = false
 		}
 		values.WriteString(c.algorithm + ":" + value + ";")
@@ -206,13 +206,6 @@ func invalidPartChecksums(p backend.CompletePart) string {
 	return values.String()
 }
 
-func validMultipartDigest(algorithm, value string) bool {
-	digest, err := base64.StdEncoding.DecodeString(value)
-	sample, ok := backend.ComputeChecksumBase64(algorithm, nil)
-	expected, _ := base64.StdEncoding.DecodeString(sample)
-	return ok && err == nil && len(digest) == len(expected)
-}
-
 func validateCompleteChecksumHeaders(h http.Header) string {
 	for _, c := range checksumHeaders {
 		v := h.Get(c.header)
@@ -221,7 +214,7 @@ func validateCompleteChecksumHeaders(h http.Header) string {
 		}
 		digest, count, composite := strings.Cut(v, "-")
 		n, err := strconv.Atoi(count)
-		if !validMultipartDigest(c.algorithm, digest) ||
+		if !validDigestEncoding(c.algorithm, digest) ||
 			(composite && (err != nil || n < 1 || n > 10000)) {
 			return "Value for " + c.header + " header is invalid."
 		}

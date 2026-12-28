@@ -301,23 +301,22 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 			r.Header.Get("Access-Control-Request-Headers"),
 		)
 	}
-	// Verify presigned URL if applicable
-	if isPresignedURL(r) {
-		// Keep literal dot segments, but reject paths that would escape the URL root.
-		depth := 0
-		for part := range strings.SplitSeq(r.URL.Path, "/") {
-			switch part {
-			case "", ".":
-			case "..":
-				depth--
-				if depth < 0 {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-			default:
-				depth++
+	// Keep literal dot segments, but reject paths that would escape the URL root.
+	depth := 0
+	for part := range strings.SplitSeq(r.URL.Path, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			depth--
+			if depth < 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
+		default:
+			depth++
 		}
+	}
+	if isPresignedURL(r) {
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
 			if pe, ok := err.(*presignedError); ok {
 				pe.write(w, h.options.Ceph)
@@ -1989,7 +1988,7 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 			e.Key = key
 		}
 	case "NoSuchUpload":
-		e.UploadId = r.URL.Query().Get("uploadId")
+		e.UploadId = new(r.URL.Query().Get("uploadId"))
 		if r.URL.Query().Has("part") {
 			e.Message = "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or deleted."
 		}

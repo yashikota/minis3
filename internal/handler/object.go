@@ -1107,11 +1107,21 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if !validateRedirect(w, r.Header) {
 			return
 		}
-		opts, valid := parseObjectWriteHeaders(w, r)
-		if !valid || !h.allowCustomerEncryption(w, r, bucketName, key) {
+		opts := storageOptions(r.Header)
+		if !validObjectStorageClass(w, opts.StorageClass) ||
+			!h.options.Ceph && !validateDigestHeaders(w, r) ||
+			!h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), inlineTags) {
 			return
 		}
-		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), inlineTags) {
+		acl := h.newObjectACL(w, r, bucketName, key)
+		if acl == nil {
+			return
+		}
+		if !validBucketKey(w, r.Header) || !validWriteEncryption(w, r, opts) {
+			return
+		}
+		opts, valid := parseObjectLockHeaders(w, r.Header, opts)
+		if !valid || !h.allowCustomerEncryption(w, r, bucketName, key) {
 			return
 		}
 		contentEncoding := r.Header.Get("Content-Encoding")
@@ -1175,7 +1185,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		opts.ContentType = r.Header.Get("Content-Type")
 		opts.Metadata = extractMetadata(r)
-		if !validateMetadata(w, opts.Metadata) {
+		if !validateMetadata(w, opts.Metadata) || !validSystemMetadata(w, r.Header) {
 			return
 		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
@@ -1186,10 +1196,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		opts.Tags = inlineTags
 		opts.ChecksumAlgorithm = algorithm
 
-		acl := h.newObjectACL(w, r, bucketName, key)
-		if acl == nil {
-			return
-		}
 		opts.Owner, opts.ACL = acl.Owner, acl
 		if !h.resolveObjectKMS(
 			w,
@@ -2910,7 +2916,7 @@ const unsupportedChecksum = "Checksum algorithm provided is unsupported. Please 
 
 func knownChecksum(algorithm string) bool {
 	for _, check := range checksumHeaders {
-		if check.algorithm == algorithm {
+		if strings.EqualFold(check.algorithm, algorithm) {
 			return true
 		}
 	}
@@ -2925,6 +2931,7 @@ func objectChecksumAlgorithm(header, trailer http.Header) (string, string, strin
 	if algorithm == "" {
 		algorithm = inferChecksumAlgorithmFromTrailer(header.Get("x-amz-trailer"))
 	}
+	algorithm = strings.ToUpper(algorithm)
 	if algorithm != "" && !knownChecksum(algorithm) {
 		return "", "InvalidRequest", "Value for x-amz-sdk-checksum-algorithm header is invalid."
 	}
@@ -3081,6 +3088,22 @@ func validateMetadata(w http.ResponseWriter, metadata map[string]string) bool {
 	for k, v := range metadata {
 		metadataBytes += len(k) + len(v)
 	}
+	return validMetadataSize(w, metadataBytes)
+}
+
+// S3 applies separate 2 KiB budgets to user and system metadata. Count
+// system header names and values on the wire, before removing aws-chunked.
+func validSystemMetadata(w http.ResponseWriter, h http.Header) bool {
+	size := 0
+	for _, name := range []string{"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language", "Content-Type", "Expires", "x-amz-storage-class", "x-amz-website-redirect-location"} {
+		for _, v := range h.Values(name) {
+			size += len(name) + len(v)
+		}
+	}
+	return validMetadataSize(w, size)
+}
+
+func validMetadataSize(w http.ResponseWriter, metadataBytes int) bool {
 	if metadataBytes > 2048 {
 		backend.WriteDetailedError(
 			w,
@@ -3103,9 +3126,10 @@ func validWriteCondition(w http.ResponseWriter, r *http.Request) bool {
 			w,
 			501,
 			backend.ErrorResponse{
-				Code:    "NotImplemented",
-				Header:  "If-None-Match",
-				Message: "A header you provided implies functionality that is not implemented",
+				Code:              "NotImplemented",
+				Header:            "If-None-Match",
+				AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API",
+				Message:           "A header you provided implies functionality that is not implemented",
 			},
 		)
 		return false

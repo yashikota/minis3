@@ -209,7 +209,7 @@ func checkContentMD5Format(
 					detail.ExpectedDigest = hex.EncodeToString(raw)
 				}
 			} else {
-				detail.ContentMD5 = v
+				detail.ContentMD5 = &v
 			}
 			backend.WriteDetailedError(w, http.StatusBadRequest, detail)
 			return false

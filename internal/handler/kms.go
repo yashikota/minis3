@@ -184,15 +184,7 @@ func (h *Handler) resolveKMSKey(scope, id string) (string, *backend.ErrorRespons
 	}
 }
 
-// Resolve at write time, so changing a bucket default or alias cannot rekey old data.
-func (h *Handler) resolveObjectKMS(
-	w http.ResponseWriter,
-	r *http.Request,
-	bucket, key string,
-	algorithm, id *string,
-	customer string,
-	settings *backend.KMSSettings,
-) bool {
+func encryptionContext(w http.ResponseWriter, r *http.Request) (map[string]string, bool) {
 	var pairs map[string]string
 	if v := r.Header.Get(encryptionHeader + "-context"); v != "" {
 		raw, err := base64.StdEncoding.DecodeString(v)
@@ -203,8 +195,24 @@ func (h *Handler) resolveObjectKMS(
 				&v,
 				"The header 'x-amz-server-side-encryption-context' shall be Base64-encoded UTF-8 string holding JSON which represents a string-string map",
 			)
-			return false
+			return nil, false
 		}
+	}
+	return pairs, true
+}
+
+// Resolve at write time, so changing a bucket default or alias cannot rekey old data.
+func (h *Handler) resolveObjectKMS(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+	algorithm, id *string,
+	customer string,
+	settings *backend.KMSSettings,
+) bool {
+	pairs, valid := encryptionContext(w, r)
+	if !valid {
+		return false
 	}
 	if customer != "" {
 		return true

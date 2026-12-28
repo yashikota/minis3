@@ -250,7 +250,7 @@ func (h *Handler) handleCreateMultipartUpload(
 		ContentLanguage:         r.Header.Get("Content-Language"),
 		ContentDisposition:      r.Header.Get("Content-Disposition"),
 	}
-	if !validateMetadata(w, opts.Metadata) {
+	if !validateMetadata(w, opts.Metadata) || !validSystemMetadata(w, r.Header) {
 		return
 	}
 	acl := h.newObjectACL(w, r, bucketName, key)
@@ -351,7 +351,7 @@ func (h *Handler) handleCreateMultipartUpload(
 		ChecksumType:      upload.ChecksumType,
 	}
 
-	setUploadEncryptionHeaders(w, upload)
+	setUploadResponseHeaders(w, upload)
 	if upload.ChecksumAlgorithm != "" {
 		w.Header().Set("x-amz-checksum-algorithm", upload.ChecksumAlgorithm)
 	}
@@ -400,6 +400,9 @@ func (h *Handler) handleUploadPart(
 		return
 	}
 
+	if !validateDigestHeaders(w, r) {
+		return
+	}
 	data, trailer, ok := h.readUploadPayload(w, r)
 	if !ok {
 		return
@@ -442,7 +445,7 @@ func (h *Handler) handleUploadPart(
 		}
 	}
 
-	setUploadEncryptionHeaders(w, upload)
+	setUploadResponseHeaders(w, upload)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -520,17 +523,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 			return
 		}
 	}
-	if v := r.Header.Get("If-None-Match"); v != "" && v != "*" && !h.options.Ceph {
-		backend.WriteDetailedError(
-			w,
-			http.StatusNotImplemented,
-			backend.ErrorResponse{
-				Code:              "NotImplemented",
-				Message:           "A header you provided implies functionality that is not implemented",
-				Header:            "If-None-Match",
-				AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API",
-			},
-		)
+	if !h.options.Ceph && !validWriteCondition(w, r) {
 		return
 	}
 	check := backend.CompletionCheck{
@@ -574,7 +567,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 			detail := backend.ErrorResponse{
 				Code:     "InvalidPart",
 				Message:  "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.",
-				UploadId: uploadId,
+				UploadId: &uploadId,
 			}
 			if errors.Is(err, backend.ErrInvalidPartOrder) {
 				detail.Code = "InvalidPartOrder"
@@ -588,7 +581,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 			if errors.Is(err, backend.ErrEntityTooSmall) {
 				detail.Code = "EntityTooSmall"
 				detail.Message = "Your proposed upload is smaller than the minimum allowed size"
-				detail.UploadId = ""
+				detail.UploadId = nil
 				detail.MinSizeAllowed = 5 << 20
 				if part != nil {
 					detail.ProposedSize = &part.Size
@@ -1080,7 +1073,8 @@ func (h *Handler) handleUploadPartCopy(
 		return
 	}
 
-	if srcObj.VersionId != "" && srcObj.VersionId != backend.NullVersionId {
+	if srcObj.VersionId != "" &&
+		(srcObj.VersionId != backend.NullVersionId || decodedCopySource.versionId != "") {
 		w.Header().Set("x-amz-copy-source-version-id", srcObj.VersionId)
 	}
 	copyPartResp := backend.CopyPartResult{
@@ -1099,7 +1093,7 @@ func (h *Handler) handleUploadPartCopy(
 		LastModified:      part.LastModified,
 	}
 
-	setUploadEncryptionHeaders(w, upload)
+	setUploadResponseHeaders(w, upload)
 
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -1390,9 +1384,12 @@ func (h *Handler) setUploadAbortHeaders(
 	}
 }
 
-func setUploadEncryptionHeaders(w http.ResponseWriter, upload *backend.MultipartUpload) {
+func setUploadResponseHeaders(w http.ResponseWriter, upload *backend.MultipartUpload) {
 	if upload == nil {
 		return
+	}
+	if upload.VersionId != "" {
+		w.Header().Set("x-amz-version-id", upload.VersionId)
 	}
 	// Return SSE headers
 	if upload.BucketKeyEnabled {

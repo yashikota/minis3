@@ -33,21 +33,23 @@ func validateRedirect(w http.ResponseWriter, h http.Header) bool {
 	return false
 }
 
-// parseObjectWriteHeaders applies the same write constraints to PutObject and CopyObject.
+// CopyObject checks the source key and bucket key flag before the destination storage class.
 func parseObjectWriteHeaders(
 	w http.ResponseWriter,
 	r *http.Request,
 ) (backend.PutObjectOptions, bool) {
-	opts, ok := parseStorageHeaders(w, r)
-	if !ok {
+	opts := storageOptions(r.Header)
+	if !validBucketKey(w, r.Header) ||
+		!hasRequiredCustomerKey(w, r.Header, "x-amz-copy-source-server-side-encryption-customer") ||
+		!validObjectStorageClass(w, opts.StorageClass) ||
+		!validWriteEncryption(w, r, opts) {
 		return opts, false
 	}
 	return parseObjectLockHeaders(w, r.Header, opts)
 }
 
-func parseStorageHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObjectOptions, bool) {
-	h := r.Header
-	opts := backend.PutObjectOptions{
+func storageOptions(h http.Header) backend.PutObjectOptions {
+	return backend.PutObjectOptions{
 		StorageClass:            h.Get("x-amz-storage-class"),
 		WebsiteRedirectLocation: h.Get("x-amz-website-redirect-location"),
 		ServerSideEncryption:    h.Get(encryptionHeader),
@@ -55,10 +57,29 @@ func parseStorageHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObj
 		SSECustomerAlgorithm:    h.Get(encryptionHeader + "-customer-algorithm"),
 		SSECustomerKeyMD5:       h.Get(encryptionHeader + "-customer-key-md5"),
 	}
-	if code, msg := validateStorageClass(opts.StorageClass); code != "" {
-		backend.WriteError(w, http.StatusBadRequest, code, msg)
+}
+
+func parseStorageHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObjectOptions, bool) {
+	opts := storageOptions(r.Header)
+	if !validObjectStorageClass(w, opts.StorageClass) {
 		return opts, false
 	}
+	return opts, validBucketKey(w, r.Header) && validWriteEncryption(w, r, opts)
+}
+
+func validObjectStorageClass(w http.ResponseWriter, value string) bool {
+	if value == "FSX_OPENZFS" {
+		invalidObjectArgument(w, "x-amz-storage-class", value+" is not allowed.", &value)
+		return false
+	}
+	if code, msg := validateStorageClass(value); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return false
+	}
+	return true
+}
+
+func validBucketKey(w http.ResponseWriter, h http.Header) bool {
 	if v := h.Get(
 		encryptionHeader + "-bucket-key-enabled",
 	); v != "" && !strings.EqualFold(v, "true") &&
@@ -69,19 +90,40 @@ func parseStorageHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObj
 			"Value should be either 'true' or 'false'",
 			&v,
 		)
-		return opts, false
+		return false
 	}
-	// Initiating an upload requires the key before S3 checks its algorithm.
-	if r.Method == http.MethodPost && r.URL.Query().Has("uploads") &&
-		opts.SSECustomerAlgorithm != "" &&
-		h.Get(encryptionHeader+"-customer-key") == "" {
+	return true
+}
+
+// A missing customer key takes precedence over its algorithm.
+func hasRequiredCustomerKey(w http.ResponseWriter, h http.Header, prefix string) bool {
+	if h.Get(prefix+"-algorithm") != "" && h.Get(prefix+"-key") == "" {
 		backend.WriteInvalidArgument(
 			w,
 			encryptionHeader,
 			nil,
 			"Requests specifying Server Side Encryption with Customer provided keys must provide an appropriate secret key.",
 		)
-		return opts, false
+		return false
+	}
+	return true
+}
+
+func validWriteEncryption(
+	w http.ResponseWriter,
+	r *http.Request,
+	opts backend.PutObjectOptions,
+) bool {
+	h := r.Header
+	if opts.ServerSideEncryption == "" && opts.SSEKMSKeyId == "" &&
+		!hasRequiredCustomerKey(w, h, encryptionHeader+"-customer") {
+		return false
+	}
+	if opts.ServerSideEncryption != "aws:kms" && opts.ServerSideEncryption != "aws:kms:dsse" &&
+		h.Get(encryptionHeader+"-context") != "" {
+		if _, valid := encryptionContext(w, r); !valid {
+			return false
+		}
 	}
 	if code, msg := validateSSEHeaders(r); code != "" {
 		var arg *string
@@ -101,9 +143,9 @@ func parseStorageHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObj
 				ArgumentValue: arg,
 			},
 		)
-		return opts, false
+		return false
 	}
-	return opts, true
+	return true
 }
 
 func parseObjectLockHeaders(
