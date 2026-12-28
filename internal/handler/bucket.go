@@ -429,6 +429,14 @@ func verifyPostPolicySignature(r *http.Request, accessKey, signature, policy str
 // S3 list results use form encoding but preserve path separators.
 func s3URLEncode(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%2F", "/") }
 
+func (h *Handler) listEncode(value string) string {
+	encoded := s3URLEncode(value)
+	if h.options.Ceph {
+		return strings.ReplaceAll(encoded, "+", "%20")
+	}
+	return encoded
+}
+
 // parseOptionalObjectAttributes parses the x-amz-optional-object-attributes header
 // and returns a map of requested attribute names.
 func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
@@ -484,6 +492,12 @@ func writeNotImplemented(w http.ResponseWriter) {
 
 // handleBucket handles bucket-level operations.
 func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketName string) {
+	if r.Method == http.MethodPut && !r.URL.Query().Has("metadataConfiguration") {
+		if algorithm := r.Header.Get("x-amz-sdk-checksum-algorithm"); algorithm != "" && !knownChecksum(algorithm) {
+			backend.WriteError(w, 400, "InvalidRequest", "Value for x-amz-sdk-checksum-algorithm header is invalid.")
+			return
+		}
+	}
 	if !h.options.Ceph && rejectBucketDeleteSubresource(w, r) {
 		return
 	}
@@ -1359,9 +1373,9 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
-		resp.Delimiter = s3URLEncode(delimiter)
-		resp.Prefix = s3URLEncode(prefix)
-		resp.StartAfter = s3URLEncode(startAfter)
+		resp.Delimiter = h.listEncode(delimiter)
+		resp.Prefix = h.listEncode(prefix)
+		resp.StartAfter = h.listEncode(startAfter)
 	}
 
 	for _, obj := range result.Objects {
@@ -1371,7 +1385,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		}
 		key := obj.Key
 		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
@@ -1395,7 +1409,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
 		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
@@ -1464,16 +1478,18 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
-		resp.Delimiter = s3URLEncode(delimiter)
-		resp.Prefix = s3URLEncode(prefix)
-		resp.Marker = s3URLEncode(marker)
-		resp.NextMarker = s3URLEncode(resp.NextMarker)
+		resp.Delimiter = h.listEncode(delimiter)
+		if !h.options.Ceph {
+			resp.Prefix = h.listEncode(prefix)
+		}
+		resp.Marker = h.listEncode(marker)
+		resp.NextMarker = h.listEncode(resp.NextMarker)
 	}
 
 	for _, obj := range result.Objects {
 		key := obj.Key
 		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
@@ -1497,7 +1513,7 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
 		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
@@ -1668,8 +1684,7 @@ func (h *Handler) handleGetBucketVersioning(
 		resp.Status = status.String()
 	}
 
-	// Only include MfaDelete if it's enabled
-	if mfaDelete == backend.MFADeleteEnabled {
+	if mfaDelete != backend.MFADeleteDisabled {
 		resp.MFADelete = mfaDelete.String()
 	}
 
@@ -1701,50 +1716,46 @@ func (h *Handler) handlePutBucketVersioning(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
+	var doc struct {
+		XMLName   xml.Name `xml:"VersioningConfiguration"`
+		Status    []string
+		MfaDelete []string
+		Unknown   []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Status) > 1 || len(doc.MfaDelete) > 1 || len(doc.Unknown) > 0 ||
+		len(doc.Status) == 1 && doc.Status[0] != "Enabled" && doc.Status[0] != "Suspended" ||
+		len(doc.MfaDelete) == 1 && doc.MfaDelete[0] != "Enabled" && doc.MfaDelete[0] != "Disabled" {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
 	var config backend.VersioningConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
+	if len(doc.Status) == 1 {
+		config.Status = doc.Status[0]
 	}
-
-	// Validate Status field
-	if config.Status != "" && config.Status != "Enabled" && config.Status != "Suspended" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
+	if len(doc.MfaDelete) == 1 {
+		config.MFADelete = doc.MfaDelete[0]
 	}
-
-	if config.MFADelete != "" && config.MFADelete != "Enabled" &&
-		config.MFADelete != "Disabled" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
-	}
-
 	status := backend.ParseVersioningStatus(config.Status)
 	_, currentMFADelete, _ := h.backend.GetBucketVersioning(bucketName)
 	mfaDelete := currentMFADelete
 	if config.MFADelete != "" {
 		mfaDelete = backend.ParseMFADeleteStatus(config.MFADelete)
+		if config.MFADelete == "Disabled" {
+			mfaDelete = backend.MFADeleteExplicitlyDisabled
+		}
 	}
 
 	// AWS requires x-amz-mfa to change the MfaDelete state, and to change
 	// the versioning state while MFA Delete is enabled.
-	if mfaDelete != currentMFADelete || currentMFADelete == backend.MFADeleteEnabled {
+	if mfaDelete == backend.MFADeleteEnabled || currentMFADelete == backend.MFADeleteEnabled {
 		mfaHeader := r.Header.Get("x-amz-mfa")
+		if mfaHeader == "" && config.MFADelete != "" {
+			backend.WriteError(w, 403, "AccessDenied", "Mfa Authentication must be used for this request")
+			return
+		}
 		if err := validateMFAHeader(mfaHeader); err != nil {
 			backend.WriteError(
 				w,
@@ -1947,20 +1958,18 @@ func (h *Handler) handlePutBucketTagging(
 		return
 	}
 	var tagging struct {
-		XMLName xml.Name    `xml:"Tagging"`
-		TagSet  []bucketTag `xml:"TagSet>Tag"`
+		XMLName xml.Name `xml:"Tagging"`
+		TagSet  []struct {
+			Tag     []bucketTag
+			Unknown []struct{} `xml:",any"`
+		}
+		Unknown []struct{} `xml:",any"`
 	}
-	if err := xml.Unmarshal(body, &tagging); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if xml.Unmarshal(body, &tagging) != nil || len(tagging.TagSet) != 1 || len(tagging.Unknown) > 0 || len(tagging.TagSet[0].Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-
-	tags, valid := bucketTags(w, tagging.TagSet, false)
+	tags, valid := bucketTags(w, tagging.TagSet[0].Tag, false)
 	if !valid {
 		return
 	}
@@ -2265,16 +2274,23 @@ func (h *Handler) handlePutBucketOwnershipControls(
 		)
 		return
 	}
-	var controls backend.OwnershipControls
-	if err := xml.Unmarshal(body, &controls); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if len(body) == 0 {
+		backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
 		return
 	}
+	var doc struct {
+		XMLName xml.Name `xml:"OwnershipControls"`
+		Rule    []struct {
+			ObjectOwnership []string
+			Unknown         []struct{} `xml:",any"`
+		}
+		Unknown []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Rule) != 1 || len(doc.Rule[0].ObjectOwnership) != 1 || len(doc.Rule[0].Unknown) > 0 || len(doc.Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	controls := backend.OwnershipControls{Rules: []backend.OwnershipControlsRule{{ObjectOwnership: doc.Rule[0].ObjectOwnership[0]}}}
 	if err := h.hooks.putBucketOwnershipControls(h, bucketName, &controls); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -3248,17 +3264,15 @@ func (h *Handler) handlePutPublicAccessBlock(
 		return
 	}
 
-	var config backend.PublicAccessBlockConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if len(body) == 0 {
+		backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
 		return
 	}
-
+	config, ok := decodePublicAccessBlock(body)
+	if !ok {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
 	if err := h.hooks.putPublicAccessBlock(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(

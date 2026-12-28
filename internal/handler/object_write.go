@@ -206,7 +206,7 @@ func denyCustomerKey(
 	obj *backend.Object,
 	prefix string,
 ) bool {
-	return checkCustomerKey(w, h, obj, prefix, http.MethodPut)
+	return checkCustomerKey(w, h, obj, prefix, http.MethodPut, false)
 }
 
 // A nil object performs header validation only, before returning a lookup error.
@@ -215,6 +215,7 @@ func checkCustomerKey(
 	h http.Header,
 	obj *backend.Object,
 	prefix, method string,
+	ceph bool,
 ) bool {
 	write := method == http.MethodPut
 	digest, code, msg := parseCustomerKey(
@@ -251,7 +252,7 @@ func checkCustomerKey(
 	case digest == "":
 		msg = missingCustomerKeyMessage
 	case digest != obj.SSECustomerKeyMD5:
-		if !write {
+		if !write && !ceph {
 			backend.WriteError(
 				w,
 				403,

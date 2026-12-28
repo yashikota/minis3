@@ -376,7 +376,7 @@ func (dest *configDestination) validate(inventory bool) *configurationError {
 		return malformedConfig
 	}
 	s := dest.S3BucketDestination
-	if s.Format != "CSV" && !(inventory && (s.Format == "ORC" || s.Format == "Parquet")) {
+	if s.Format != "CSV" && (!inventory || s.Format != "ORC" && s.Format != "Parquet") {
 		return malformedConfig
 	}
 	code := "InvalidDestination"

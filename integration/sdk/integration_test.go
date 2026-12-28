@@ -2358,17 +2358,32 @@ func TestConditionalHeaders(t *testing.T) {
 	})
 
 	t.Run("IfModifiedSince_NotModified", func(t *testing.T) {
-		// Use a future time - object should not have been modified since then
-		futureTime := lastModified.Add(1 * 24 * 60 * 60 * 1e9) // Add 1 day
-		_, err := client.GetObject(context.TODO(), &s3.GetObjectInput{
-			Bucket:          aws.String(bucketName),
-			Key:             aws.String(key),
-			IfModifiedSince: aws.Time(futureTime),
+		_, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+			Bucket: aws.String(bucketName), Key: aws.String(key), IfModifiedSince: &lastModified,
 		})
-		if err == nil {
-			t.Fatal("Expected 304 Not Modified for If-Modified-Since with future time")
+		var response interface{ HTTPStatusCode() int }
+		if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusNotModified {
+			t.Fatalf("expected 304 at Last-Modified, got %v", err)
 		}
-		t.Logf("Got expected condition response for If-Modified-Since: %v", err)
+	})
+
+	t.Run("IfModifiedSince_FutureDateIgnored", func(t *testing.T) {
+		// S3 ignores future dates, as recorded by txt-conditional-date-headers-and-precedence.
+		resp, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+			Bucket: aws.String(
+				bucketName,
+			),
+			Key:             aws.String(key),
+			IfModifiedSince: aws.Time(lastModified.Add(24 * time.Hour)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		got, err := io.ReadAll(resp.Body)
+		if err != nil || string(got) != content {
+			t.Fatalf("expected original content, got %q, %v", got, err)
+		}
 	})
 
 	t.Run("IfUnmodifiedSince_Success", func(t *testing.T) {

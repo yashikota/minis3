@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -157,6 +158,16 @@ func validateContentMD5(headerValue string, body []byte) (string, string) {
 }
 
 func checkContentMD5(w http.ResponseWriter, r *http.Request, data []byte) bool {
+	return checkContentMD5Format(w, r, data, false)
+}
+
+// PutObject reports the expected digest in hex, while subresources use base64.
+func checkContentMD5Format(
+	w http.ResponseWriter,
+	r *http.Request,
+	data []byte,
+	hexExpected bool,
+) bool {
 	if _, present := r.Header["Content-Md5"]; present {
 		v := r.Header.Get("Content-MD5")
 		if code, msg := validateContentMD5(v, data); code != "" {
@@ -165,6 +176,10 @@ func checkContentMD5(w http.ResponseWriter, r *http.Request, data []byte) bool {
 				sum := md5.Sum(data)
 				detail.CalculatedDigest = base64.StdEncoding.EncodeToString(sum[:])
 				detail.ExpectedDigest = v
+				if hexExpected {
+					raw, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(v))
+					detail.ExpectedDigest = hex.EncodeToString(raw)
+				}
 			} else {
 				detail.ContentMD5 = v
 			}

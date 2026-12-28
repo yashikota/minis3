@@ -203,10 +203,11 @@ func (h *Handler) putNotifications(r *http.Request, name string) *configurationE
 				)
 			}
 		}
-	}
-	for _, rule := range doc.Rules {
-		if rule.ID == "" {
-			continue
+		// Check rule-local syntax before comparing IDs. Unknown filter names
+		// are handled when the full set of selectors is compiled.
+		if _, err := rule.match(); err != nil &&
+			(err == malformedConfig || err.ArgumentValue == nil) {
+			return err
 		}
 		if ids[rule.ID] {
 			return invalidNotification(

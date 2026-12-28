@@ -23,3 +23,16 @@ func TestBucketDefaultsAreScopedToServer(t *testing.T) {
 		}
 	}
 }
+
+func TestListEncodingConventions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ceph bool
+		want string
+	}{{true, "a%20b%2B/"}, {false, "a+b%2B/"}} {
+		h := NewWithOptions(backend.New(), Options{Ceph: tc.ceph})
+		if got := h.listEncode("a b+/"); got != tc.want {
+			t.Errorf("Ceph=%t got %q, expected %q", tc.ceph, got, tc.want)
+		}
+	}
+}
