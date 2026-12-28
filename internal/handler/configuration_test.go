@@ -1,0 +1,116 @@
+package handler
+
+import (
+	"encoding/xml"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestConfigurationLifecycle(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "cfg-bucket")
+	mustCreateBucket(t, b, "other-bucket")
+	call := func(method, query, body string, want int, code string) string {
+		t.Helper()
+		w := doRequest(h, newRequest(method, "http://example.test/"+query, body, nil))
+		requireStatus(t, w, want)
+		if code != "" {
+			requireS3ErrorCode(t, w, code)
+		}
+		return w.Body.String()
+	}
+	const path = "cfg-bucket?metrics&id=a"
+	const metrics = "<MetricsConfiguration><Id>a</Id><Filter><Prefix>one/</Prefix></Filter></MetricsConfiguration>"
+	call("PUT", path, metrics, 204, "")
+	call("PUT", path, strings.Replace(metrics, "a</Id>", "x</Id>", 1), 400, "MalformedXML")
+	call("GET", "other-bucket?metrics&id=a", "", 404, "NoSuchConfiguration")
+	call("GET", "cfg-bucket?analytics&id=a", "", 404, "NoSuchConfiguration")
+	if got := call("GET", path, "", 200, ""); !strings.Contains(got, "one/") {
+		t.Fatal(got)
+	}
+	call("PUT", path, "<MetricsConfiguration><Id>a</Id></MetricsConfiguration>", 204, "")
+	if got := call("GET", "cfg-bucket?metrics", "", 200, ""); !strings.Contains(got, "<Id>a</Id>") || strings.Contains(got, "one/") {
+		t.Fatal(got)
+	}
+	call("GET", "cfg-bucket?metrics&continuation-token=abc", "", 400, "MalformedContinuationToken")
+	call("DELETE", path, "", 204, "")
+	call("DELETE", path, "", 404, "NoSuchConfiguration")
+	call("DELETE", "cfg-bucket?metrics", "", 400, "InvalidConfigurationId")
+	call("GET", "missing?metrics", "", 404, "NoSuchBucket")
+	call("GET", "cfg-bucket?accelerate", "", 200, "")
+	call("PUT", "cfg-bucket?accelerate", "<AccelerateConfiguration><Status>Enabled</Status></AccelerateConfiguration>", 200, "")
+	call("DELETE", "cfg-bucket?accelerate", "", 405, "MethodNotAllowed")
+	if got := call("GET", "cfg-bucket?accelerate", "", 200, ""); !strings.Contains(got, "Enabled") {
+		t.Fatal(got)
+	}
+}
+
+func TestConfigurationPagination(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "cfg-bucket")
+	for i := 100; i >= 0; i-- {
+		id := fmt.Sprintf("p%03d", i)
+		if err := b.SetConfiguration("cfg-bucket", "metrics", id, "<MetricsConfiguration><Id>"+id+"</Id></MetricsConfiguration>"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type page struct {
+		Truncated bool     `xml:"IsTruncated"`
+		Next      string   `xml:"NextContinuationToken"`
+		IDs       []string `xml:"MetricsConfiguration>Id"`
+	}
+	read := func(token string) page {
+		t.Helper()
+		w := doRequest(h, newRequest("GET", "http://example.test/cfg-bucket?metrics&continuation-token="+token, "", nil))
+		requireStatus(t, w, 200)
+		var p page
+		if err := xml.Unmarshal(w.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := read("")
+	if !p.Truncated || p.Next == "" || len(p.IDs) != 100 || p.IDs[0] != "p000" {
+		t.Fatal(p)
+	}
+	if err := b.SetConfiguration("cfg-bucket", "metrics", "p099", ""); err != nil {
+		t.Fatal(err)
+	}
+	if p = read(p.Next); p.Truncated || p.Next != "" || len(p.IDs) != 1 || p.IDs[0] != "p100" {
+		t.Fatal(p)
+	}
+}
+
+func TestConfigurationValidation(t *testing.T) {
+	t.Parallel()
+	const inventory = "<IsEnabled>true</IsEnabled><IncludedObjectVersions>All</IncludedObjectVersions><Schedule><Frequency>Weekly</Frequency></Schedule><Destination><S3BucketDestination><Format>CSV</Format><Bucket>arn:aws:s3:::dest-bucket</Bucket></S3BucketDestination></Destination>"
+	const tier = "<Status>Enabled</Status><Tiering><Days>90</Days><AccessTier>ARCHIVE_ACCESS</AccessTier></Tiering>"
+	for _, tc := range []struct{ kind, fields, code string }{
+		{"metrics", "<Filter><And><Prefix>a</Prefix></And></Filter>", "MalformedXML"},
+		{"metrics", "<Filter><And><Prefix>a</Prefix><Tag><Key>k</Key><Value>v</Value></Tag></And></Filter>", ""},
+		{"analytics", "<StorageClassAnalysis/>", ""},
+		{"analytics", "", "MissingStorageClassAnalysis"},
+		{"analytics", "<Filter><Prefix/></Filter><StorageClassAnalysis/>", "InvalidPrefix"},
+		{"intelligent-tiering", tier, ""},
+		{"intelligent-tiering", strings.Replace(tier, "90", "89", 1), "InvalidAccessTier"},
+		{"inventory", inventory, ""},
+		{"inventory", strings.Replace(inventory, "CSV", "Other", 1), "MalformedXML"},
+		{"inventory", strings.Replace(inventory, "arn:aws:s3:::", "", 1), "InvalidS3DestinationBucket"},
+	} {
+		h, b := newTestHandler(t)
+		mustCreateBucket(t, b, "cfg-bucket")
+		path := "http://example.test/cfg-bucket?" + tc.kind + "&id=example"
+		c, _ := configurationFor(newRequest("GET", path, "", nil).URL.Query())
+		body := "<" + c.root + "><Id>example</Id>" + tc.fields + "</" + c.root + ">"
+		w := doRequest(h, newRequest("PUT", path, body, nil))
+		if tc.code == "" {
+			requireStatus(t, w, 204)
+		} else {
+			requireStatus(t, w, 400)
+			requireS3ErrorCode(t, w, tc.code)
+		}
+	}
+}

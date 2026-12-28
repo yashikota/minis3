@@ -446,11 +446,6 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 var unsupportedBucketSubresources = []string{
 	"notification",
 	"replication",
-	"analytics",
-	"inventory",
-	"metrics",
-	"accelerate",
-	"intelligent-tiering",
 	"select",
 	"select-type",
 	"abac",
@@ -495,6 +490,10 @@ func writeNotImplemented(w http.ResponseWriter) {
 
 // handleBucket handles bucket-level operations.
 func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketName string) {
+	if c, ok := configurationFor(r.URL.Query()); ok {
+		h.handleConfiguration(w, r, bucketName, c)
+		return
+	}
 	// Handle ACL operations
 	if r.URL.Query().Has("acl") {
 		switch r.Method {
