@@ -618,3 +618,28 @@ func TestParseRangeHeaderMatchesAWS(t *testing.T) {
 func ptrTime(t time.Time) *time.Time {
 	return &t
 }
+
+func TestSSECReadKeyValidation(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "private-records")
+	allowSSECForTest(t, b, "private-records")
+	const url = "http://example.test/private-records/key"
+	const prefix = encryptionHeader + "-customer"
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	sum := md5.Sum(secret)
+	headers := map[string]string{prefix + "-algorithm": "AES256", prefix + "-key": base64.StdEncoding.EncodeToString(secret), prefix + "-key-md5": base64.StdEncoding.EncodeToString(sum[:])}
+	requireStatus(t, doRequest(h, newRequest(http.MethodPut, url, "private", headers)), 200)
+	delete(headers, prefix+"-key-md5")
+	requireStatus(t, doRequest(h, newRequest(http.MethodGet, url, "", headers)), 200)
+	headers[prefix+"-key"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		requireStatus(t, doRequest(h, newRequest(method, url, "", headers)), 403)
+	}
+	headers[prefix+"-key-md5"] = base64.StdEncoding.EncodeToString(sum[:])
+	for _, path := range []string{url, url + "-missing"} {
+		w := doRequest(h, newRequest(http.MethodGet, path, "", headers))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, "InvalidArgument")
+	}
+}
