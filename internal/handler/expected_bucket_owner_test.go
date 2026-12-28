@@ -97,7 +97,7 @@ func TestExpectedBucketOwnerUsesRealOwner(t *testing.T) {
 		requireS3ErrorCode(t, w, "NoSuchBucket")
 	})
 
-	t.Run("missing bucket with mismatch denied", func(t *testing.T) {
+	t.Run("missing bucket precedes owner comparison", func(t *testing.T) {
 		req := newRequest(
 			http.MethodGet,
 			"http://example.test/expowner-missing",
@@ -107,8 +107,8 @@ func TestExpectedBucketOwnerUsesRealOwner(t *testing.T) {
 			},
 		)
 		w := doRequest(h, req)
-		requireStatus(t, w, http.StatusForbidden)
-		requireS3ErrorCode(t, w, "AccessDenied")
+		requireStatus(t, w, http.StatusNotFound)
+		requireS3ErrorCode(t, w, "NoSuchBucket")
 	})
 
 	t.Run("service level ignores expected owner", func(t *testing.T) {

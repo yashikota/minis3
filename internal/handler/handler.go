@@ -330,13 +330,11 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	accessKey := extractAccessKey(r)
 	bucketName, key := extractBucketAndKey(path)
 	bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
-	if expected := r.Header.Get(
-		"x-amz-expected-bucket-owner",
-	); !h.ownerMatches(
-		bucketName,
-		expected,
-	) {
-		if !validExpectedOwner(expected) {
+	if !h.validBucketScope(w, r, bucketName) {
+		return
+	}
+	if expected := r.Header.Get("x-amz-expected-bucket-owner"); !h.ownerMatches(bucketName, expected) {
+		if !h.options.Ceph && !validExpectedOwner(expected) {
 			backend.WriteError(
 				w,
 				400,
@@ -369,6 +367,9 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if key == "" {
 		h.handleBucket(w, r, bucketName)
+		if rw, ok := w.(*recordingResponseWriter); ok && rw.status >= 200 && rw.status < 300 && (r.Method == http.MethodPut || r.Method == http.MethodDelete) && op.Name != "CreateBucket" && op.Name != "DeleteBucket" {
+			h.backend.RecordBucketConfigurationWrite(bucketName, time.Now().UTC())
+		}
 	} else {
 		h.handleObject(w, r, bucketName, key)
 	}
@@ -1833,7 +1834,7 @@ func (h *Handler) ownerMatches(bucket, expected string) bool {
 	}
 	b, ok := h.backend.GetBucket(bucket)
 	if !ok {
-		return expected == backend.DefaultAccountID || expected == backend.DefaultOwner().ID
+		return true // Resolve missing buckets before comparing ownership.
 	}
 	owner := backend.OwnerForAccessKey(b.OwnerAccessKey)
 	account := h.backend.PrincipalForAccessKey(b.OwnerAccessKey)

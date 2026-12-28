@@ -92,6 +92,7 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	Region                string   `xml:"Region,omitempty"`
 	BucketNamespace       string   `xml:"BucketNamespace,omitempty"`
 	LocationConstraint    string   `xml:"LocationConstraint,omitempty"`
 	Detail                string   `xml:"Detail,omitempty"`
