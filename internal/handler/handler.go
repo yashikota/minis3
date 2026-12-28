@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -162,6 +163,14 @@ func (h *Handler) addCredential(accessKey, secretKey string) {
 
 // handleRequest is the main dispatch point.
 func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
+	// In S3 object paths a raw plus represents a space. Preserve %2B as
+	// a literal plus and use the same path for signing, authorization and storage.
+	if _, service := signingScope(r); service == "s3" || service == "s3express" {
+		if escaped := r.URL.EscapedPath(); strings.Contains(escaped, "+") {
+			r.URL.RawPath = strings.ReplaceAll(escaped, "+", "%20")
+			r.URL.Path, _ = url.PathUnescape(r.URL.RawPath)
+		}
+	}
 	h.applyLifecycleIfDue(time.Now().UTC())
 	if path, ok := strings.CutPrefix(r.URL.Path, websiteRoot); ok {
 		h.serveWebsite(w, r, path)

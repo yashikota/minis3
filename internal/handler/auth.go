@@ -74,7 +74,7 @@ func verifyAuthorizationHeader(r *http.Request) error {
 		if !ok {
 			return &presignedError{
 				code:    "InvalidAccessKeyId",
-				message: "The AWS Access Key Id you provided does not exist in our records",
+				message: "The AWS Access Key Id you provided does not exist in our records.",
 			}
 		}
 		return verifyAuthorizationHeaderV4(r, auth, secretKey)
@@ -103,7 +103,16 @@ func iso8601FromHTTPDateHeader(value string) string {
 	return ""
 }
 
-func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error {
+// SigV4 folds HTTP spaces and tabs in signed values. Other octets must
+// survive byte-for-byte, including ISO-8859-1 metadata in hand-signed requests.
+func canonicalHeaderValue(value string) string {
+	return strings.Join(
+		strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }),
+		" ",
+	)
+}
+
+func authorizationFieldsV4(auth string) map[string]string {
 	const prefix = "AWS4-HMAC-SHA256 "
 	kvStr := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
 	fields := strings.Split(kvStr, ",")
@@ -116,6 +125,11 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 		values[parts[0]] = parts[1]
 	}
 
+	return values
+}
+
+func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error {
+	values := authorizationFieldsV4(auth)
 	credential := values["Credential"]
 	signedHeadersStr := values["SignedHeaders"]
 	signature := values["Signature"]
@@ -172,7 +186,7 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 		} else {
 			value = strings.Join(r.Header.Values(header), ",")
 		}
-		canonicalHeaders += header + ":" + strings.TrimSpace(value) + "\n"
+		canonicalHeaders += header + ":" + canonicalHeaderValue(value) + "\n"
 	}
 
 	payloadHash := r.Header.Get("x-amz-content-sha256")
@@ -434,7 +448,7 @@ func verifyPresignedURLV4(r *http.Request) error {
 	if !ok {
 		return &presignedError{
 			code:    "InvalidAccessKeyId",
-			message: "The AWS Access Key Id you provided does not exist in our records",
+			message: "The AWS Access Key Id you provided does not exist in our records.",
 		}
 	}
 
@@ -516,7 +530,7 @@ func presignedSignatureV4(
 		} else {
 			value = r.Header.Get(header)
 		}
-		canonicalHeaders += header + ":" + strings.TrimSpace(value) + "\n"
+		canonicalHeaders += header + ":" + canonicalHeaderValue(value) + "\n"
 	}
 
 	// For presigned URLs, payload hash is always UNSIGNED-PAYLOAD

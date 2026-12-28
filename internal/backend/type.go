@@ -107,6 +107,7 @@ type ErrorResponse struct {
 	LocationConstraint    string   `xml:"LocationConstraint,omitempty"`
 	Detail                string   `xml:"Detail,omitempty"`
 	TargetBucket          string   `xml:"TargetBucket,omitempty"`
+	ClientComputedSHA256  string   `xml:"ClientComputedContentSHA256,omitempty"`
 	ComputedSHA256        string   `xml:"S3ComputedContentSHA256,omitempty"`
 	Method                string   `xml:"Method,omitempty"`
 	ResourceType          string   `xml:"ResourceType,omitempty"`

@@ -252,6 +252,8 @@ func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action
 		h.handleIAMCreateUser(w, r)
 	case "CreateAccessKey":
 		h.handleIAMCreateAccessKey(w, r)
+	case "UpdateAccessKey":
+		h.handleIAMUpdateAccessKey(w, r)
 	case "DeleteAccessKey":
 		h.handleIAMDeleteAccessKey(w, r)
 	case "DeleteUser":
@@ -482,6 +484,36 @@ func (h *Handler) handleIAMCreateAccessKey(w http.ResponseWriter, r *http.Reques
 		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
 	}
 	w.WriteHeader(http.StatusCreated)
+	h.writeIAMResponse(w, resp)
+}
+
+func (h *Handler) handleIAMUpdateAccessKey(w http.ResponseWriter, r *http.Request) {
+	caller := h.backend.PrincipalForAccessKey(extractAccessKey(r))
+	if caller.Anonymous || caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
+		writeIAMError(w, 403, "AccessDenied", "Access denied")
+		return
+	}
+	err := h.backend.UpdateIAMAccessKey(
+		caller.AccountID,
+		iamFormValue(r, "UserName"),
+		iamFormValue(r, "AccessKeyId"),
+		iamFormValue(r, "Status"),
+	)
+	if err == backend.ErrInvalidRequest {
+		writeIAMError(w, 400, "ValidationError", "Status must be Active or Inactive.")
+		return
+	}
+	if err != nil {
+		writeIAMError(w, 404, "NoSuchEntity", "The access key cannot be found.")
+		return
+	}
+	var resp struct {
+		XMLName          xml.Name `xml:"UpdateAccessKeyResponse"`
+		Xmlns            string   `xml:"xmlns,attr"`
+		ResponseMetadata iamResponseMetadata
+	}
+	resp.Xmlns = iamXmlns
+	resp.ResponseMetadata.RequestID = generateRequestId()
 	h.writeIAMResponse(w, resp)
 }
 

@@ -390,6 +390,23 @@ func (b *Backend) CreateIAMAccessKey(userName string) (*IAMAccessKey, error) {
 	return snapshot(key), nil
 }
 
+// UpdateIAMAccessKey keeps an inactive key available for listing and reactivation.
+func (b *Backend) UpdateIAMAccessKey(account, userName, id, status string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := b.iamAccessKeys[id]
+	user := b.iamUsers[userName]
+	if key == nil || key.UserName != userName || user == nil ||
+		!strings.HasPrefix(user.Arn, "arn:aws:iam::"+account+":user/") {
+		return ErrIAMAccessKeyNotFound
+	}
+	if status != "Active" && status != "Inactive" {
+		return ErrInvalidRequest
+	}
+	key.Status = status
+	return nil
+}
+
 // DeleteIAMAccessKey deletes an access key.
 func (b *Backend) DeleteIAMAccessKey(userName, accessKeyID string) error {
 	b.mu.Lock()
@@ -557,7 +574,7 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	if k, ok := b.iamAccessKeys[accessKey]; ok {
+	if k, ok := b.iamAccessKeys[accessKey]; ok && k.Status == "Active" {
 		return k.SecretAccessKey, true
 	}
 	return "", false

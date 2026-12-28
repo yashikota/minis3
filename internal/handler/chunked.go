@@ -25,13 +25,19 @@ func decodeAWSChunkedBody(body io.Reader) ([]byte, error) {
 // decodeAWSChunkedBodyWithTrailer also returns the trailing headers sent after
 // the last chunk, such as x-amz-checksum-crc32.
 func decodeAWSChunkedBodyWithTrailer(body io.Reader) ([]byte, http.Header, error) {
+	return (&chunkedReader{r: body, trailer: http.Header{}}).decode()
+}
+
+func (reader *chunkedReader) decode() ([]byte, http.Header, error) {
 	var result bytes.Buffer
-	reader := &chunkedReader{r: body, trailer: http.Header{}}
 
 	for {
 		chunk, err := reader.readChunk()
 		if err != nil {
 			if err == io.EOF {
+				if reader.strict && !reader.final {
+					return nil, nil, io.ErrUnexpectedEOF
+				}
 				break
 			}
 			return nil, nil, err
@@ -43,8 +49,10 @@ func decodeAWSChunkedBodyWithTrailer(body io.Reader) ([]byte, http.Header, error
 }
 
 type chunkedReader struct {
-	r       io.Reader
-	trailer http.Header
+	signer        *chunkSigner
+	strict, final bool
+	r             io.Reader
+	trailer       http.Header
 }
 
 func (cr *chunkedReader) readChunk() ([]byte, error) {
@@ -78,6 +86,9 @@ func (cr *chunkedReader) readChunk() ([]byte, error) {
 	}
 
 	if size == 0 {
+		if cr.signer != nil && !cr.signer.verify(line, nil) {
+			return nil, errSignatureDoesNotMatch
+		}
 		// Read trailing headers until empty line
 		for {
 			trailer, err := cr.readLine()
@@ -88,9 +99,21 @@ func (cr *chunkedReader) readChunk() ([]byte, error) {
 				return nil, err
 			}
 			if strings.TrimSpace(trailer) == "" {
+				if cr.strict {
+					var extra [1]byte
+					if _, err := io.ReadFull(cr.r, extra[:]); err != io.EOF {
+						return nil, errMalformedTrailer
+					}
+				}
+				cr.final = true
 				break
 			}
-			if name, value, ok := strings.Cut(trailer, ":"); ok && cr.trailer != nil {
+			name, value, ok := strings.Cut(trailer, ":")
+			if cr.strict &&
+				(!ok || name == "" || strings.TrimSpace(name) != name || cr.trailer.Values(name) != nil) {
+				return nil, errMalformedTrailer
+			}
+			if ok && cr.trailer != nil {
 				cr.trailer.Set(strings.TrimSpace(name), strings.TrimSpace(value))
 			}
 		}
@@ -104,8 +127,13 @@ func (cr *chunkedReader) readChunk() ([]byte, error) {
 		return nil, err
 	}
 
-	// Read trailing \r\n
-	_, _ = cr.readLine()
+	if cr.signer != nil && !cr.signer.verify(line, data) {
+		return nil, errSignatureDoesNotMatch
+	}
+	delimiter, err := cr.readLine()
+	if cr.strict && (err != nil || delimiter != "") {
+		return nil, io.ErrUnexpectedEOF
+	}
 
 	return data, nil
 }
