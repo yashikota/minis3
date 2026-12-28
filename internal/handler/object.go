@@ -1231,13 +1231,28 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if err != nil {
 			switch {
 			case errors.Is(err, backend.ErrInvalidWriteOffset):
-				backend.WriteError(w, 400, "InvalidWriteOffset", "The write offset value that you specified does not match the current object size.")
+				backend.WriteError(
+					w,
+					400,
+					"InvalidWriteOffset",
+					"The write offset value that you specified does not match the current object size.",
+				)
 				return
 			case errors.Is(err, backend.ErrTooManyParts):
-				backend.WriteError(w, 400, "TooManyParts", "You have attempted to add more parts than the maximum of 10000.")
+				backend.WriteError(
+					w,
+					400,
+					"TooManyParts",
+					"You have attempted to add more parts than the maximum of 10000.",
+				)
 				return
 			case errors.Is(err, backend.ErrEncryptionMismatch):
-				backend.WriteError(w, 400, "EncryptionTypeMismatch", "The existing object was created with a different encryption type. Subsequent write requests must include the appropriate encryption parameters in the request or while creating the session.")
+				backend.WriteError(
+					w,
+					400,
+					"EncryptionTypeMismatch",
+					"The existing object was created with a different encryption type. Subsequent write requests must include the appropriate encryption parameters in the request or while creating the session.",
+				)
 				return
 			}
 			if errors.Is(err, backend.ErrObjectNotFound) {

@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -245,5 +246,31 @@ func TestCopyObjectObjectLockValidation(t *testing.T) {
 				requireS3ErrorCode(t, w, tc.wantCode)
 			}
 		})
+	}
+}
+
+func TestInvalidRetentionPeriodProfiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ceph bool
+		code string
+	}{{false, "InvalidArgument"}, {true, "InvalidRetentionPeriod"}} {
+		h, _ := newTestHandler(t)
+		h.options.Ceph = tc.ceph
+		for _, unit := range []string{"Days", "Years"} {
+			body := fmt.Sprintf(
+				"<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><%s>0</%s></DefaultRetention></Rule></ObjectLockConfiguration>",
+				unit,
+				unit,
+			)
+			w := httptest.NewRecorder()
+			h.handlePutObjectLockConfiguration(
+				w,
+				newRequest("PUT", "http://example.test/retention?object-lock", body, nil),
+				"retention",
+			)
+			requireStatus(t, w, 400)
+			requireS3ErrorCode(t, w, tc.code)
+		}
 	}
 }
