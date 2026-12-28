@@ -48,6 +48,8 @@ type Backend struct {
 	completedUploads map[string]*completedUpload
 	renames          map[string]map[string]renameRecord
 
+	managedTables map[string]*ManagedTableBucket
+
 	// IAM state
 	iamRoles        map[string]*IAMRole
 	roleSessions    map[string]RoleSession
@@ -312,6 +314,7 @@ func New() *Backend {
 		buckets:          make(map[string]*Bucket),
 		uploads:          make(map[string]*MultipartUpload),
 		completedUploads: make(map[string]*completedUpload),
+		managedTables:    make(map[string]*ManagedTableBucket),
 		iamRoles:         make(map[string]*IAMRole),
 		roleSessions:     make(map[string]RoleSession),
 		iamUsers:         make(map[string]*IAMUser),
@@ -583,7 +586,13 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 // PrincipalForAccessKey returns the policy identity for an access key,
 // resolving keys of IAM users created through the IAM API to those users.
 func (b *Backend) PrincipalForAccessKey(accessKey string) *PolicyPrincipal {
-	if s, ok := b.RoleSession(accessKey); ok {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.principalForAccessKeyLocked(accessKey)
+}
+
+func (b *Backend) principalForAccessKeyLocked(accessKey string) *PolicyPrincipal {
+	if s, ok := b.roleSessions[accessKey]; ok && time.Now().Before(s.Expiration) {
 		return &PolicyPrincipal{
 			AccessKey:   accessKey,
 			AccountID:   s.Account,
@@ -591,9 +600,6 @@ func (b *Backend) PrincipalForAccessKey(accessKey string) *PolicyPrincipal {
 			CanonicalID: OwnerForAccessKey(accessKey).ID,
 		}
 	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
 	if k, ok := b.iamAccessKeys[accessKey]; ok {
 		if user, ok := b.iamUsers[k.UserName]; ok {
 			return PrincipalForIAMUser(user, accessKey)
