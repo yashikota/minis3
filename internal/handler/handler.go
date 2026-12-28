@@ -55,6 +55,7 @@ type serverAccessLogBatch struct {
 	RecordsBatchSize int
 	Filter           *backend.LoggingFilter
 	ObjectKeyFormat  *backend.TargetObjectKeyFormat
+	TargetGrants     *backend.TargetGrants
 	FirstEventAt     time.Time
 	Entries          []serverAccessLogEntry
 }
@@ -85,6 +86,7 @@ func (rw *recordingResponseWriter) Write(b []byte) (int, error) {
 var (
 	lifecycleIntervalOnce  sync.Once
 	lifecycleIntervalValue time.Duration
+	lifecycleDayDuration   time.Duration
 )
 
 // New creates a new Handler with the given backend.
@@ -330,16 +332,18 @@ func (h *Handler) applyLifecycleIfDue(now time.Time) {
 	h.lastLifecycleApply = now
 	h.lifecycleMu.Unlock()
 
-	h.backend.ApplyLifecycle(now, interval)
+	h.backend.ApplyLifecycle(now, lifecycleDayDuration)
 }
 
 func lifecycleDebugInterval() time.Duration {
 	lifecycleIntervalOnce.Do(func() {
 		const defaultSeconds = 10
 		seconds := defaultSeconds
+		lifecycleDayDuration = 24 * time.Hour
 		if raw := strings.TrimSpace(os.Getenv("MINIS3_LC_DEBUG_INTERVAL_SECONDS")); raw != "" {
 			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
 				seconds = parsed
+				lifecycleDayDuration = time.Duration(seconds) * time.Second
 			}
 		}
 		lifecycleIntervalValue = time.Duration(seconds) * time.Second
@@ -687,11 +691,17 @@ func (h *Handler) emitServerAccessLog(
 	if objectKeyFormat.PartitionedPrefix != nil {
 		formatKey = "partitioned:" + objectKeyFormat.PartitionedPrefix.PartitionDateSource
 	}
+	// Keep grants isolated per source and configuration revision.
+	grantsKey := ""
+	if logging.LoggingEnabled.TargetGrants != nil {
+		grantsKey = bucketName + ":" + sourceBucket.LoggingConfigModifiedAt.Format(time.RFC3339Nano)
+	}
 	batchKey := strings.Join(
 		[]string{
 			targetBucket,
 			prefix,
 			formatKey,
+			grantsKey,
 			loggingType,
 			strconv.Itoa(int(loggingRollInterval(logging.LoggingEnabled) / time.Second)),
 			strconv.Itoa(logging.LoggingEnabled.RecordsBatchSize),
@@ -712,6 +722,7 @@ func (h *Handler) emitServerAccessLog(
 			RecordsBatchSize: logging.LoggingEnabled.RecordsBatchSize,
 			Filter:           logging.LoggingEnabled.Filter,
 			ObjectKeyFormat:  objectKeyFormat,
+			TargetGrants:     logging.LoggingEnabled.TargetGrants,
 			FirstEventAt:     now,
 		}
 		h.pendingLogBatches[batchKey] = batch
@@ -876,6 +887,19 @@ func (h *Handler) flushServerAccessLogBatch(
 		body.WriteString(entry.Line)
 		body.WriteByte('\n')
 	}
+	owner := h.bucketOwner(batch.TargetBucket)
+	var acl *backend.AccessControlPolicy
+	if batch.TargetGrants != nil {
+		target, ok := h.backend.GetBucket(batch.TargetBucket)
+		if !ok || target.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
+			return "", errLogFlushAccessDenied
+		}
+		acl = backend.NewDefaultACLForOwner(owner)
+		acl.AccessControlList.Grants = append(acl.AccessControlList.Grants, batch.TargetGrants.Grants...)
+		if target.PublicAccessBlock != nil && target.PublicAccessBlock.BlockPublicAcls && isPublicACL(acl) {
+			return "", errLogFlushAccessDenied
+		}
+	}
 	_, err := h.hooks.putObjectForLogging(
 		h,
 		batch.TargetBucket,
@@ -883,7 +907,7 @@ func (h *Handler) flushServerAccessLogBatch(
 		[]byte(body.String()),
 		backend.PutObjectOptions{
 			ContentType: "text/plain",
-			Owner:       h.bucketOwner(batch.TargetBucket),
+			Owner:       owner, ACL: acl,
 		},
 	)
 	if err != nil {

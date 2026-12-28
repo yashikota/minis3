@@ -15,7 +15,6 @@ const transitionSizeHeader = "x-amz-transition-default-minimum-object-size"
 
 func validateLifecycleRequest(w http.ResponseWriter, r *http.Request, c *backend.LifecycleConfiguration) bool {
 	invalid := func(msg string) bool { backend.WriteError(w, 400, "InvalidRequest", msg); return false }
-	arg := func(k, v, msg string) bool { backend.WriteInvalidArgument(w, k, &v, msg); return false }
 	raw := r.Header.Get(transitionSizeHeader)
 	switch {
 	case r.Header.Values(transitionSizeHeader) == nil, strings.EqualFold(raw, "all_storage_classes_128K"):
@@ -25,81 +24,131 @@ func validateLifecycleRequest(w http.ResponseWriter, r *http.Request, c *backend
 	default:
 		return invalid(strings.TrimSpace("Invalid TransitionDefaultMinimumObjectSize found: " + raw))
 	}
-	if len(c.Rules) == 0 {
-		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
+	if err := lifecycleValidationError(c); err != nil {
+		backend.WriteDetailedError(w, 400, *err)
 		return false
+	}
+	return true
+}
+
+func invalidLifecycle(msg string) *configurationError {
+	return &configurationError{Code: "InvalidRequest", Message: msg}
+}
+func lifecycleArgument(k, v, msg string) *configurationError {
+	return &configurationError{Code: "InvalidArgument", Message: msg, ArgumentName: k, ArgumentValue: &v}
+}
+
+func lifecycleValidationError(c *backend.LifecycleConfiguration) *configurationError {
+	if c == nil || len(c.Rules) == 0 || len(c.Rules) > 1000 {
+		return malformedConfig
 	}
 	ids := map[string]bool{}
 	for _, rule := range c.Rules {
-		if !validateTransitionSchedule(w, rule) {
-			return false
+		if rule.Status != "Enabled" && rule.Status != "Disabled" || rule.Prefix != "" && rule.Filter != nil {
+			return malformedConfig
+		}
+		if (rule.Filter == nil) != (c.Rules[0].Filter == nil) {
+			return invalidLifecycle("Filter element can only be used in Lifecycle V2.")
 		}
 		if len(rule.ID) > 255 {
-			return arg("ID", rule.ID, "ID length should not exceed allowed limit of 255")
+			return lifecycleArgument("ID", rule.ID, "ID length should not exceed allowed limit of 255")
 		}
 		if rule.ID != "" && ids[rule.ID] {
-			return arg("ID", rule.ID, "Rule ID must be unique. Found same ID for more than one rule")
+			return lifecycleArgument("ID", rule.ID, "Rule ID must be unique. Found same ID for more than one rule")
 		}
 		ids[rule.ID] = true
+		if err := validateTransitionSchedule(rule); err != nil {
+			return err
+		}
+		if len(rule.Prefix) > 1024 {
+			return invalidLifecycle("The maximum size of a prefix is 1024")
+		}
+		if a := rule.AbortIncompleteMultipartUpload; a != nil && a.DaysAfterInitiation <= 0 {
+			return lifecycleArgument("DaysAfterInitiation", strconv.Itoa(a.DaysAfterInitiation), "'DaysAfterInitiation' for AbortIncompleteMultipartUpload action must be a positive integer")
+		}
 		if rule.Expiration == nil && len(rule.Transition) == 0 && rule.NoncurrentVersionExpiration == nil && len(rule.NoncurrentVersionTransition) == 0 && rule.AbortIncompleteMultipartUpload == nil {
-			return invalid("At least one action needs to be specified in a rule")
+			return invalidLifecycle("At least one action needs to be specified in a rule")
 		}
 		if f := rule.Filter; f != nil {
 			tags := []backend.Tag{}
 			if f.Tag != nil {
 				tags = append(tags, *f.Tag)
 			}
-			gt, lt := f.ObjectSizeGreaterThan, f.ObjectSizeLessThan
+			prefix, gt, lt, hasGt, hasLt := f.Prefix, f.ObjectSizeGreaterThan, f.ObjectSizeLessThan, f.GreaterThanSet, f.LessThanSet
 			if a := f.And; a != nil {
 				tags = append(tags, a.Tags...)
-				gt, lt = a.ObjectSizeGreaterThan, a.ObjectSizeLessThan
+				prefix, gt, lt, hasGt, hasLt = a.Prefix, a.ObjectSizeGreaterThan, a.ObjectSizeLessThan, a.GreaterThanSet, a.LessThanSet
+			}
+			if len(prefix) > 1024 {
+				return invalidLifecycle("The maximum size of a prefix is 1024")
 			}
 			seen := map[string]bool{}
 			for _, tag := range tags {
 				if tag.Key == "" || utf8.RuneCountInString(tag.Key) > 128 {
-					return invalid("A Tag's Key must be a length between 1 and 128.")
+					return invalidLifecycle("A Tag's Key must be a length between 1 and 128.")
+				}
+				if utf8.RuneCountInString(tag.Value) > 256 {
+					return invalidLifecycle("A Tag's Value must be a length between 0 and 256.")
 				}
 				if seen[tag.Key] {
-					return invalid("Duplicate Tag Keys are not allowed.")
+					return invalidLifecycle("Duplicate Tag Keys are not allowed.")
 				}
 				seen[tag.Key] = true
 			}
 			if gt < 0 || gt > 1099511627776000 {
-				return invalid("'ObjectSizeGreaterThan' should be between 0 and 1099511627776000.")
+				return invalidLifecycle("'ObjectSizeGreaterThan' should be between 0 and 1099511627776000.")
 			}
-			if lt < 0 || lt > 1099511627776000 {
-				return invalid("'ObjectSizeLessThan' should be between 1 and 1099511627776000.")
+			if lt < 0 || hasLt && lt == 0 || lt > 1099511627776001 {
+				return invalidLifecycle("'ObjectSizeLessThan' should be between 1 and 1099511627776000.")
 			}
 			if lt != 0 && lt <= gt {
-				return invalid("'ObjectSizeLessThan' has to be a value greater than 'ObjectSizeGreaterThan'.")
+				return invalidLifecycle("'ObjectSizeLessThan' has to be a value greater than 'ObjectSizeGreaterThan'.")
 			}
-			if rule.Expiration != nil && rule.Expiration.ExpiredObjectDeleteMarker {
+			if rule.AbortIncompleteMultipartUpload != nil {
 				if len(tags) > 0 {
-					return invalid("ExpiredObjectDeleteMarker cannot be specified with Tags.")
+					return invalidLifecycle("AbortIncompleteMultipartUpload cannot be specified with Tags.")
 				}
-				if gt != 0 || lt != 0 {
-					return invalid("ExpiredObjectDeleteMarker cannot be specified with Object Size.")
+				if hasGt || hasLt {
+					return invalidLifecycle("AbortIncompleteMultipartUpload cannot be specified with Object Size.")
+				}
+			}
+			if rule.Expiration != nil && (rule.Expiration.MarkerSet || rule.Expiration.ExpiredObjectDeleteMarker) {
+				if len(tags) > 0 {
+					return invalidLifecycle("ExpiredObjectDeleteMarker cannot be specified with Tags.")
+				}
+				if hasGt || hasLt {
+					return invalidLifecycle("ExpiredObjectDeleteMarker cannot be specified with Object Size.")
 				}
 			}
 		}
 		if e := rule.Expiration; e != nil {
-			if e.Date == "" && !e.ExpiredObjectDeleteMarker && e.Days <= 0 {
-				return arg("Days", strconv.Itoa(e.Days), "'Days' for Expiration action must be a positive integer")
-			}
-			if d, err := time.Parse(time.RFC3339, e.Date); err == nil && !d.Equal(d.Truncate(24*time.Hour)) {
-				return arg("Date", d.UTC().Format(s3Timestamp), "'Date' must be at midnight GMT")
+			if e.Date == "" && !e.MarkerSet && !e.ExpiredObjectDeleteMarker && e.Days <= 0 {
+				return lifecycleArgument("Days", strconv.Itoa(e.Days), "'Days' for Expiration action must be a positive integer")
 			}
 		}
 		if e := rule.NoncurrentVersionExpiration; e != nil {
 			if e.NoncurrentDays <= 0 {
-				return arg("NoncurrentDays", strconv.Itoa(e.NoncurrentDays), "'NoncurrentDays' for NoncurrentVersionExpiration action must be a positive integer")
+				return lifecycleArgument("NoncurrentDays", strconv.Itoa(e.NoncurrentDays), "'NoncurrentDays' for NoncurrentVersionExpiration action must be a positive integer")
 			}
-			if n := e.NewerNoncurrentVersions; n < 0 || n > 100 {
-				return arg("NewerNoncurrentVersions", strconv.Itoa(n), "'NewerNoncurrentVersions' for NoncurrentVersionExpiration action must be a positive integer and not exceed 100")
+			if err := validateNewer(rule, "NoncurrentVersionExpiration", e.NewerNoncurrentVersions, e.NewerSet); err != nil {
+				return err
 			}
 		}
 	}
-	return true
+	return nil
+}
+
+func validateNewer(rule backend.LifecycleRule, action string, n int, set bool) *configurationError {
+	if !set && n == 0 {
+		return nil
+	}
+	if n < 1 || n > 100 {
+		return lifecycleArgument("NewerNoncurrentVersions", strconv.Itoa(n), "'NewerNoncurrentVersions' for "+action+" action must be a positive integer and not exceed 100")
+	}
+	if rule.Filter == nil {
+		return invalidLifecycle("NewerNoncurrentVersions element can only be used in Lifecycle V2.")
+	}
+	return nil
 }
 
 // The transition schedule is ordered by storage class, independently of XML order.
@@ -109,7 +158,7 @@ type lifecycleTier struct {
 }
 
 var lifecycleTiers = map[string]lifecycleTier{
-	"STANDARD_IA": {1, 30}, "ONEZONE_IA": {2, 30}, "INTELLIGENT_TIERING": {3, 0},
+	"STANDARD_IA": {1, 30}, "INTELLIGENT_TIERING": {2, 0}, "ONEZONE_IA": {3, 30},
 	"GLACIER_IR": {4, 90}, "GLACIER": {5, 90}, "DEEP_ARCHIVE": {6, 180},
 }
 
@@ -118,13 +167,13 @@ func lifecycleScope(rule backend.LifecycleRule) string {
 	if f == nil {
 		return "prefix '" + rule.Prefix + "'"
 	}
-	prefix := f.Prefix
+	prefix, gt, lt, hasGt := f.Prefix, f.ObjectSizeGreaterThan, f.ObjectSizeLessThan, f.GreaterThanSet
 	var tags []backend.Tag
 	if f.Tag != nil {
 		tags = append(tags, *f.Tag)
 	}
 	if f.And != nil {
-		prefix = f.And.Prefix
+		prefix, gt, lt, hasGt = f.And.Prefix, f.And.ObjectSizeGreaterThan, f.And.ObjectSizeLessThan, f.And.GreaterThanSet
 		tags = f.And.Tags
 	}
 	var terms []string
@@ -134,87 +183,149 @@ func lifecycleScope(rule backend.LifecycleRule) string {
 	for _, tag := range tags {
 		terms = append(terms, "tag: key="+tag.Key+", value="+tag.Value)
 	}
+	if hasGt || gt != 0 {
+		terms = append(terms, "objectsizegreaterthan="+strconv.FormatInt(gt, 10))
+	}
+	if lt != 0 {
+		terms = append(terms, "objectsizelessthan="+strconv.FormatInt(lt, 10))
+	}
 	return "filter '(" + strings.Join(terms, " and ") + ")'"
 }
 
-func validateTransitionSchedule(w http.ResponseWriter, rule backend.LifecycleRule) bool {
-	malformed := func() bool { backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message); return false }
-	invalid := func(msg string) bool { backend.WriteError(w, 400, "InvalidRequest", msg); return false }
-	if rule.Status != "Enabled" && rule.Status != "Disabled" || rule.Prefix != "" && rule.Filter != nil {
-		return malformed()
+// S3 describes date argument errors using Pacific local time.
+var lifecyclePacific = func() *time.Location {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		return time.FixedZone("PST", -8*3600)
 	}
-	if f := rule.Filter; f != nil {
-		count := 0
-		for _, present := range []bool{f.Prefix != "", f.Tag != nil, f.And != nil, f.ObjectSizeGreaterThan != 0, f.ObjectSizeLessThan != 0} {
-			if present {
-				count++
-			}
-		}
-		if count > 1 {
-			return malformed()
-		}
-		if a := f.And; a != nil && a.Prefix == "" && len(a.Tags) == 0 && a.ObjectSizeGreaterThan == 0 && a.ObjectSizeLessThan == 0 {
-			return malformed()
-		}
-		if rule.AbortIncompleteMultipartUpload != nil && (f.Tag != nil || f.And != nil && len(f.And.Tags) > 0) {
-			return invalid("AbortIncompleteMultipartUpload cannot be specified with Tags.")
-		}
+	return loc
+}()
+
+func lifecycleDate(value string) (time.Time, *configurationError) {
+	if value == "" {
+		return time.Time{}, nil
 	}
+	d, err := parseLifecycleExpirationDate(value)
+	if err != nil {
+		return time.Time{}, malformedConfig
+	}
+	if !d.Equal(d.Truncate(24 * time.Hour)) {
+		return time.Time{}, lifecycleArgument("Date", d.In(lifecyclePacific).Format("Mon Jan 02 15:04:05 MST 2006"), "'Date' must be at midnight GMT")
+	}
+	return d, nil
+}
+
+type scheduledTransition struct {
+	class string
+	days  int
+	date  time.Time
+}
+
+func validateTransitionSchedule(rule backend.LifecycleRule) *configurationError {
+	var expiry time.Time
 	e := rule.Expiration
-	if e != nil && (e.Date != "" && e.Days != 0 || e.ExpiredObjectDeleteMarker && (e.Date != "" || e.Days != 0)) {
-		return malformed()
+	if e != nil {
+		var err *configurationError
+		expiry, err = lifecycleDate(e.Date)
+		if err != nil {
+			return err
+		}
+		if e.Date != "" && e.Days != 0 || e.ExpiredObjectDeleteMarker && (e.Date != "" || e.Days != 0) {
+			return malformedConfig
+		}
 	}
-	if a := rule.AbortIncompleteMultipartUpload; a != nil && a.DaysAfterInitiation <= 0 {
-		backend.WriteInvalidArgument(w, "DaysAfterInitiation", new(strconv.Itoa(a.DaysAfterInitiation)), "'DaysAfterInitiation' for AbortIncompleteMultipartUpload action must be a positive integer")
-		return false
-	}
-	if len(rule.Transition) == 0 {
-		return true
+	if len(rule.Transition)+len(rule.NoncurrentVersionTransition) == 0 {
+		return nil
 	}
 	scope := lifecycleScope(rule)
-	ordered := slices.Clone(rule.Transition)
-	slices.SortFunc(ordered, func(a, b backend.LifecycleTransition) int {
-		return lifecycleTiers[a.StorageClass].rank - lifecycleTiers[b.StorageClass].rank
-	})
-	for _, t := range ordered {
-		if _, ok := lifecycleTiers[t.StorageClass]; !ok || t.Date != "" && t.Days != 0 {
-			return malformed()
+	current := make([]scheduledTransition, 0, len(rule.Transition))
+	for _, t := range rule.Transition {
+		d, err := lifecycleDate(t.Date)
+		if err != nil {
+			return err
 		}
-		if (t.Date == "") != (ordered[0].Date == "") {
-			return invalid("Found mixed 'Date' and 'Days' based Transition actions in lifecycle rule for " + scope)
+		if t.Date != "" && t.Days != 0 {
+			return malformedConfig
+		}
+		if t.Date == "" && !t.DaysSet && t.Days == 0 {
+			return malformedConfig
+		}
+		current = append(current, scheduledTransition{t.StorageClass, t.Days, d})
+	}
+	if err := validateTierOrder(current, scope, false); err != nil {
+		return err
+	}
+	if len(current) > 0 && e != nil && !(e.MarkerSet || e.ExpiredObjectDeleteMarker) {
+		last := current[len(current)-1]
+		if expiry.IsZero() != last.date.IsZero() {
+			return invalidLifecycle("Found mixed 'Date' and 'Days' based Expiration and Transition actions in lifecycle rule for " + scope)
+		}
+		if !expiry.IsZero() && !expiry.After(last.date) {
+			return lifecycleArgument("Date", strconv.FormatInt(expiry.UnixMilli(), 10), "'Date' in the Expiration action for "+scope+" must be later than 'Date' in the Transition action")
+		}
+		if e.Days > 0 && e.Days <= last.days {
+			return lifecycleArgument("Days", strconv.Itoa(e.Days), "'Days' in the Expiration action for "+scope+" must be greater than 'Days' in the Transition action")
 		}
 	}
-	if e != nil && !e.ExpiredObjectDeleteMarker && (e.Date == "") != (ordered[0].Date == "") {
-		return invalid("Found mixed 'Date' and 'Days' based Expiration and Transition actions in lifecycle rule for " + scope)
+	noncurrent := make([]scheduledTransition, 0, len(rule.NoncurrentVersionTransition))
+	for _, t := range rule.NoncurrentVersionTransition {
+		if err := validateNewer(rule, "NoncurrentVersionTransition", t.NewerNoncurrentVersions, t.NewerSet); err != nil {
+			return err
+		}
+		if t.NoncurrentDays == 0 && !t.DaysSet {
+			return lifecycleArgument("NoncurrentDays", "", "Missing NoncurrentDays")
+		}
+		noncurrent = append(noncurrent, scheduledTransition{class: t.StorageClass, days: t.NoncurrentDays})
 	}
+	return validateTierOrder(noncurrent, scope, true)
+}
+
+func validateTierOrder(ordered []scheduledTransition, scope string, noncurrent bool) *configurationError {
+	action, unit := "Transition", "Days"
+	if noncurrent {
+		action, unit = "NoncurrentVersionTransition", "NoncurrentDays"
+	}
+	slices.SortFunc(ordered, func(a, b scheduledTransition) int { return lifecycleTiers[a.class].rank - lifecycleTiers[b.class].rank })
 	for i, t := range ordered {
+		if _, ok := lifecycleTiers[t.class]; !ok {
+			if t.class != "STANDARD" && t.class != "" {
+				return malformedConfig
+			}
+			return lifecycleArgument("StorageClass", t.class, "Invalid target Storage class for "+action+" action")
+		}
+		if t.days < 0 {
+			return lifecycleArgument(unit, strconv.Itoa(t.days), "'"+unit+"' in "+action+" action must be nonnegative")
+		}
 		if i == 0 {
 			continue
 		}
 		prev := ordered[i-1]
-		if t.StorageClass == prev.StorageClass {
-			return invalid("'StorageClass' must be different for 'Transition' actions in same 'Rule' with " + scope)
+		if t.date.IsZero() != prev.date.IsZero() {
+			return invalidLifecycle("Found mixed 'Date' and 'Days' based Transition actions in lifecycle rule for " + scope)
 		}
-		if t.Date != "" {
+		if t.class == prev.class {
+			return invalidLifecycle("'StorageClass' must be different for '" + action + "' actions in same 'Rule' with " + scope)
+		}
+		gap := t.days - prev.days
+		value := strconv.Itoa(t.days)
+		if !t.date.IsZero() {
+			unit = "Date"
+			gap = int((t.date.Unix() - prev.date.Unix()) / 86400)
+			value = t.date.In(lifecyclePacific).Format("2006-01-02T15:04:05.000Z")
+		} else if gap < 0 && !noncurrent {
+			value = strconv.Itoa(prev.days)
+		}
+		minimum := lifecycleTiers[prev.class].minimumDays
+		if gap > 0 && (!t.date.IsZero() || gap >= minimum) {
 			continue
 		}
-		gap := t.Days - prev.Days
-		minimum := lifecycleTiers[prev.StorageClass].minimumDays
-		if gap > 0 && gap >= minimum {
-			continue
-		}
-		msg := "'Days' in the 'Transition' action for StorageClass '" + t.StorageClass + "' for " + scope
+		msg := "'" + unit + "' in the '" + action + "' action for StorageClass '" + t.class + "' for " + scope
 		if gap <= 0 {
-			msg += " must be greater than 'Days' in the 'Transition' action for StorageClass '" + prev.StorageClass + "' for " + scope
+			msg += " must be greater than '" + unit + "' in the '" + action + "' action for StorageClass '" + prev.class + "' for " + scope
 		} else {
-			msg += " must be " + strconv.Itoa(minimum) + " days more than '" + scope + "' in the 'Transition' action for StorageClass '" + prev.StorageClass + "'"
+			msg += " must be " + strconv.Itoa(minimum) + " days more than '" + scope + "' in the '" + action + "' action for StorageClass '" + prev.class + "'"
 		}
-		backend.WriteInvalidArgument(w, "Days", new(strconv.Itoa(t.Days)), msg)
-		return false
+		return lifecycleArgument(unit, value, msg)
 	}
-	if e != nil && e.Days > 0 && e.Days <= ordered[len(ordered)-1].Days {
-		backend.WriteInvalidArgument(w, "Days", new(strconv.Itoa(e.Days)), "'Days' in the Expiration action for "+scope+" must be greater than 'Days' in the Transition action")
-		return false
-	}
-	return true
+	return nil
 }

@@ -350,6 +350,7 @@ func (h *Handler) handleCreateMultipartUpload(
 		return
 	}
 
+	h.setUploadAbortHeaders(w, bucketName, upload)
 	resp := backend.InitiateMultipartUploadResult{
 		Xmlns:             backend.S3Xmlns,
 		Bucket:            bucketName,
@@ -633,6 +634,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 	}
 	location := scheme + "://" + r.Host + "/" + bucketName + "/" + url.QueryEscape(key)
 
+	h.setLifecycleExpirationHeader(w, bucketName, key, obj)
 	resp := backend.CompleteMultipartUploadResult{
 		Xmlns:             backend.S3Xmlns,
 		Location:          location,
@@ -867,6 +869,7 @@ func (h *Handler) handleListParts(
 	if maxParts == 0 {
 		result = &backend.ListPartsInternalResult{}
 	}
+	h.setUploadAbortHeaders(w, bucketName, upload)
 	resp := backend.ListPartsResult{
 		Xmlns:                backend.S3Xmlns,
 		Bucket:               bucketName,
@@ -1333,4 +1336,15 @@ func applyCompleteChecksums(
 		}
 	}
 	return nil
+}
+
+func (h *Handler) setUploadAbortHeaders(w http.ResponseWriter, bucketName string, upload *backend.MultipartUpload) {
+	cfg, err := h.backend.GetBucketLifecycleConfiguration(bucketName)
+	if err != nil {
+		return
+	}
+	if id, deadline := cfg.UploadAbort(upload, 24*time.Hour); id != "" {
+		w.Header().Set("x-amz-abort-date", deadline.Format(http.TimeFormat))
+		w.Header().Set("x-amz-abort-rule-id", id)
+	}
 }

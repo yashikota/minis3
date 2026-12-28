@@ -1403,8 +1403,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wPutLoggingNoKey, http.StatusNotFound)
-		requireS3ErrorCode(t, wPutLoggingNoKey, "NoSuchKey")
+		requireStatus(t, wPutLoggingNoKey, http.StatusBadRequest)
+		requireS3ErrorCode(t, wPutLoggingNoKey, "InvalidTargetBucketForLogging")
 
 		h.hooks.putBucketLogging = func(*Handler, string, *backend.BucketLoggingStatus) error {
 			return errors.New("put logging boom")

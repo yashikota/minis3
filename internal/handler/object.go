@@ -246,85 +246,24 @@ func findLifecycleExpirationForObject(
 	if config == nil || obj == nil {
 		return "", time.Time{}, false
 	}
+	var best time.Time
+	var id string
 	for _, rule := range config.Rules {
 		if rule.Status != backend.LifecycleStatusEnabled || rule.Expiration == nil {
 			continue
 		}
-		if !lifecycleRuleMatchesObjectForHeader(rule, key, obj) {
+		if !backend.LifecycleRuleMatchesObject(rule, key, obj) {
 			continue
 		}
 		expiryDate, ok := lifecycleExpiryDate(rule.Expiration, obj.LastModified)
 		if !ok {
 			continue
 		}
-		return rule.ID, expiryDate, true
-	}
-	return "", time.Time{}, false
-}
-
-func lifecycleRuleMatchesObjectForHeader(
-	rule backend.LifecycleRule,
-	key string,
-	obj *backend.Object,
-) bool {
-	if obj == nil {
-		return false
-	}
-	if rule.Prefix != "" && !strings.HasPrefix(key, rule.Prefix) {
-		return false
-	}
-	if rule.Filter == nil {
-		return true
-	}
-	if rule.Filter.Prefix != "" && !strings.HasPrefix(key, rule.Filter.Prefix) {
-		return false
-	}
-	if !lifecycleObjectSizeMatchForHeader(
-		obj.Size,
-		rule.Filter.ObjectSizeGreaterThan,
-		rule.Filter.ObjectSizeLessThan,
-	) {
-		return false
-	}
-	if rule.Filter.Tag != nil && !lifecycleObjectHasTagForHeader(obj, *rule.Filter.Tag) {
-		return false
-	}
-	if rule.Filter.And != nil {
-		if rule.Filter.And.Prefix != "" && !strings.HasPrefix(key, rule.Filter.And.Prefix) {
-			return false
-		}
-		if !lifecycleObjectSizeMatchForHeader(
-			obj.Size,
-			rule.Filter.And.ObjectSizeGreaterThan,
-			rule.Filter.And.ObjectSizeLessThan,
-		) {
-			return false
-		}
-		for _, tag := range rule.Filter.And.Tags {
-			if !lifecycleObjectHasTagForHeader(obj, tag) {
-				return false
-			}
+		if best.IsZero() || expiryDate.Before(best) {
+			id, best = rule.ID, expiryDate
 		}
 	}
-	return true
-}
-
-func lifecycleObjectHasTagForHeader(obj *backend.Object, tag backend.Tag) bool {
-	if obj == nil || obj.Tags == nil || tag.Key == "" {
-		return false
-	}
-	value, ok := obj.Tags[tag.Key]
-	return ok && value == tag.Value
-}
-
-func lifecycleObjectSizeMatchForHeader(size int64, greaterThan, lessThan int64) bool {
-	if greaterThan > 0 && size <= greaterThan {
-		return false
-	}
-	if lessThan > 0 && size >= lessThan {
-		return false
-	}
-	return true
+	return id, best, !best.IsZero()
 }
 
 func lifecycleExpiryDate(
@@ -335,9 +274,7 @@ func lifecycleExpiryDate(
 		return time.Time{}, false
 	}
 	if expiration.Days > 0 {
-		// Add one second so second-level header formatting still yields
-		// at least N full days from caller timestamps with sub-second precision.
-		return base.UTC().AddDate(0, 0, expiration.Days).Add(time.Second), true
+		return backend.LifecycleDeadline(base, expiration.Days, 24*time.Hour), true
 	}
 	if expiration.Date != "" {
 		d, err := parseLifecycleExpirationDate(expiration.Date)
@@ -2046,6 +1983,7 @@ func (h *Handler) handleCopyObject(
 	// Return SSE headers
 	setStorageAndEncryptionHeaders(w, obj)
 
+	h.setLifecycleExpirationHeader(w, dstBucket, dstKey, obj)
 	resp := backend.CopyObjectResult{
 		GetObjectAttributesChecksum: objectChecksum(obj),
 		ETag:                        obj.ETag,
