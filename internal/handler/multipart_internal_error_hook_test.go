@@ -287,9 +287,7 @@ func TestMultipartAdditionalBranchesWithHooks(t *testing.T) {
 		}
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,

@@ -253,3 +253,35 @@ func TestMultipartUploadDirectoryPrefix(t *testing.T) {
 		t.Fatalf("after abort: %+v %v", result, err)
 	}
 }
+
+func TestUploadPartCopyUsesCheckedSource(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const bucket = "mp-snapshot"
+	mustPublicWriteBucket(t, b, bucket, "minis3-access-key")
+	mustPutObject(t, b, bucket, "source", "original")
+	src, err := b.GetObject(bucket, "source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := b.CreateMultipartUpload(bucket, "destination", backend.CreateMultipartUploadOptions{ChecksumAlgorithm: "SHA256"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPart := h.hooks.copyPart
+	h.hooks.copyPart = func(h *Handler, source *backend.Object, bucket, key, id string, number int, start, end int64) (*backend.PartInfo, error) {
+		mustPutObject(t, b, bucket, "source", "replaced")
+		return copyPart(h, source, bucket, key, id, number, start, end)
+	}
+	headers := map[string]string{"Authorization": authHeader("minis3-access-key"), "x-amz-copy-source": "/mp-snapshot/source", "x-amz-copy-source-if-match": src.ETag, "x-amz-copy-source-range": "bytes=1-4"}
+	w := doRequest(h, newRequest("PUT", "http://example.test/mp-snapshot/destination?partNumber=1&uploadId="+u.UploadId, "", headers))
+	requireStatus(t, w, 200)
+	uploaded, _ := b.GetUpload(u.UploadId)
+	digest, _ := backend.ComputeChecksumBase64("SHA256", []byte("rigi"))
+	if part := uploaded.Parts[1]; part == nil || string(part.Data) != "rigi" || part.ChecksumSHA256 != digest {
+		t.Fatalf("copied wrong source: %+v", part)
+	}
+	if b.UploadSettings(bucket, "source", u.UploadId) != nil {
+		t.Fatal("settings leaked across object keys")
+	}
+}

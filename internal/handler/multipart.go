@@ -365,8 +365,8 @@ func (h *Handler) handleUploadPart(
 	}
 
 	// Validate SSE-C headers against the upload's SSE-C config
-	upload, _ := h.backend.GetUpload(uploadId)
-	if upload == nil || upload.Bucket != bucketName || upload.Key != key {
+	upload := h.backend.UploadSettings(bucketName, key, uploadId)
+	if upload == nil {
 		h.writeMissingUpload(w, bucketName)
 		return
 	}
@@ -458,7 +458,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 
 	var completeReq backend.CompleteMultipartUploadRequest
 	if err := xml.Unmarshal(body, &completeReq); err != nil || len(completeReq.Parts) == 0 {
-		if u, ok := h.backend.GetUpload(uploadId); !ok || u.Bucket != bucketName || u.Key != key {
+		if h.backend.UploadSettings(bucketName, key, uploadId) == nil {
 			h.writeMissingUpload(w, bucketName)
 			return
 		}
@@ -876,7 +876,7 @@ func (h *Handler) handleUploadPartCopy(
 		return
 	}
 
-	upload, _ := h.backend.GetUpload(uploadId)
+	upload := h.backend.UploadSettings(bucketName, key, uploadId)
 	if !validatePartEncryption(w, r, upload) {
 		return
 	}
@@ -931,9 +931,7 @@ func (h *Handler) handleUploadPartCopy(
 	}
 	part, err := h.hooks.copyPart(
 		h,
-		decodedCopySource.bucket,
-		decodedCopySource.key,
-		decodedCopySource.versionId,
+		srcObj,
 		bucketName,
 		key,
 		uploadId,
@@ -1044,6 +1042,9 @@ func (h *Handler) loadCopySourceObjectForUploadPart(
 				return nil, "NoSuchVersion", "The specified version does not exist.", http.StatusNotFound
 			}
 			return nil, "NoSuchKey", "The specified key does not exist.", http.StatusNotFound
+		}
+		if obj.IsDeleteMarker {
+			return nil, "InvalidRequest", "The source of a copy request may not specifically refer to a delete marker by version id.", http.StatusBadRequest
 		}
 		return obj, "", "", 0
 	}

@@ -7,7 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
+
 	"sort"
 	"strings"
 	"time"
@@ -161,6 +161,11 @@ func (b *Backend) UploadPart(
 		return nil, ErrInvalidRequest
 	}
 
+	return upload.storePart(partNumber, data), nil
+}
+
+// Both uploads and server-side copies publish identical part metadata.
+func (upload *MultipartUpload) storePart(partNumber int, data []byte) *PartInfo {
 	// Calculate ETag (MD5 hash)
 	md5Hash := md5.New()
 	_, _ = md5Hash.Write(data)
@@ -176,7 +181,7 @@ func (b *Backend) UploadPart(
 	setPartChecksum(part, upload.ChecksumAlgorithm, data)
 
 	upload.Parts[partNumber] = part
-	return snapshot(part), nil
+	return snapshot(part)
 }
 
 // UnmarshalXML distinguishes a missing part number (invalid document)
@@ -828,45 +833,41 @@ func (b *Backend) CopyPart(
 		}
 	}
 
-	// Get the data range
-	var data []byte
-	if rangeStart < 0 {
-		data = srcObj.Data
-	} else {
-		// Validate range
-		if rangeStart >= srcObj.Size {
-			return nil, ErrInvalidRange
-		}
-		if rangeEnd >= srcObj.Size {
-			return nil, ErrInvalidRange
-		}
-		if rangeEnd < 0 {
-			rangeEnd = srcObj.Size - 1
-		}
-		if rangeStart > rangeEnd {
-			return nil, ErrInvalidRange
-		}
-		data = srcObj.Data[rangeStart : rangeEnd+1]
+	data, err := srcObj.CopyRange(rangeStart, rangeEnd)
+	if err != nil {
+		return nil, err
 	}
+	return upload.storePart(partNumber, data), nil
+}
 
-	// Calculate ETag
-	md5Hash := md5.New()
-	_, _ = io.Copy(md5Hash, bytes.NewReader(data))
-	etag := fmt.Sprintf("\"%x\"", md5Hash.Sum(nil))
-
-	part := &PartInfo{
-		PartNumber:   partNumber,
-		ETag:         etag,
-		Size:         int64(len(data)),
-		Data:         data,
-		LastModified: time.Now().UTC().Format(time.RFC3339),
+// CopyRange returns the inclusive range of this immutable object snapshot.
+// A negative start means that no copy range was requested.
+func (o *Object) CopyRange(start, end int64) ([]byte, error) {
+	if start < 0 {
+		return o.Data, nil
 	}
-	// Copied parts carry the upload's checksum like uploaded parts do, so
-	// ListParts and composite checksums see every part.
-	setPartChecksum(part, upload.ChecksumAlgorithm, data)
+	if end < 0 {
+		end = o.Size - 1
+	}
+	if start > end || end >= o.Size || end >= int64(len(o.Data)) {
+		return nil, ErrInvalidRange
+	}
+	return o.Data[start : end+1], nil
+}
 
-	upload.Parts[partNumber] = part
-	return snapshot(part), nil
+// UploadSettings returns creation parameters without copying existing parts
+// on every write. Scope the lookup to the destination before disclosing SSE
+// and checksum settings.
+func (b *Backend) UploadSettings(bucket, key, id string) *MultipartUpload {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	upload := b.uploads[id]
+	if upload == nil || upload.Bucket != bucket || upload.Key != key {
+		return nil
+	}
+	settings := *upload
+	settings.Parts = nil
+	return snapshot(&settings)
 }
 
 // GetUpload returns a multipart upload by its upload ID.
