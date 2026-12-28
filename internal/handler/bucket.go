@@ -2092,12 +2092,16 @@ func (h *Handler) handlePutBucketPolicy(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrMalformedPolicy) {
-			message := "This policy contains invalid Json."
+			resp := backend.ErrorResponse{
+				Code:    "MalformedPolicy",
+				Message: "This policy contains invalid Json.",
+			}
 			var validationErr *backend.PolicyValidationError
 			if errors.As(err, &validationErr) {
-				message = validationErr.Message
+				resp.Message = validationErr.Message
+				resp.Detail = validationErr.Detail
 			}
-			backend.WriteError(w, http.StatusBadRequest, "MalformedPolicy", message)
+			backend.WriteDetailedError(w, 400, resp)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -2777,7 +2781,7 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		backend.WriteDetailedError(w, 400, *err)
 		return
 	}
-	if !validateLifecycleRequest(w, r, &config) {
+	if !h.validateLifecycleRequest(w, r, &config) {
 		return
 	}
 	if err := h.hooks.putBucketLifecycleConfiguration(h, bucketName, &config); err != nil {

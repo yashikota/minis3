@@ -540,6 +540,16 @@ func (b *Backend) GetBucketPolicy(bucketName string) (string, error) {
 
 // PutBucketPolicy sets the bucket policy.
 func (b *Backend) PutBucketPolicy(bucketName, policy string, denySelfAccess bool) error {
+	return b.putBucketPolicy(bucketName, policy, denySelfAccess, false)
+}
+
+// PutS3BucketPolicy enforces S3 resource and principal constraints while
+// publishing the document atomically with respect to bucket and role changes.
+func (b *Backend) PutS3BucketPolicy(bucketName, policy string, denySelfAccess bool) error {
+	return b.putBucketPolicy(bucketName, policy, denySelfAccess, true)
+}
+
+func (b *Backend) putBucketPolicy(bucketName, policy string, denySelfAccess, strict bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -548,7 +558,11 @@ func (b *Backend) PutBucketPolicy(bucketName, policy string, denySelfAccess bool
 		return ErrBucketNotFound
 	}
 
-	if err := ValidateBucketPolicy(policy, bucketName); err != nil {
+	var roles map[string]*IAMRole
+	if strict {
+		roles = b.iamRoles
+	}
+	if err := validateBucketPolicy(policy, bucketName, roles); err != nil {
 		return err
 	}
 

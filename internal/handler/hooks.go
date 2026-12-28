@@ -182,7 +182,10 @@ func defaultHooks() handlerHooks {
 			return h.backend.GetBucketPolicy(bucketName)
 		},
 		putBucketPolicy: func(h *Handler, bucketName, policy string, denySelfAccess bool) error {
-			return h.backend.PutBucketPolicy(bucketName, policy, denySelfAccess)
+			if h.options.Ceph {
+				return h.backend.PutBucketPolicy(bucketName, policy, denySelfAccess)
+			}
+			return h.backend.PutS3BucketPolicy(bucketName, policy, denySelfAccess)
 		},
 		deleteBucketPolicy: func(h *Handler, bucketName string) error {
 			return h.backend.DeleteBucketPolicy(bucketName)

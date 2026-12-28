@@ -267,7 +267,7 @@ func TestValidateLifecycleConfiguration(t *testing.T) {
 }
 
 func validateLifecycleConfiguration(c *backend.LifecycleConfiguration) (string, string, bool) {
-	if err := lifecycleValidationError(c); err != nil {
+	if err := (&Handler{}).lifecycleValidationError(c); err != nil {
 		return err.Code, err.Message, false
 	}
 	return "", "", true

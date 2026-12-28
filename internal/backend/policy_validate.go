@@ -14,7 +14,7 @@ const MaxBucketPolicySize = 20 * 1024
 // PolicyValidationError describes why PutBucketPolicy rejected a policy.
 // It matches ErrMalformedPolicy with errors.Is.
 type PolicyValidationError struct {
-	Message string
+	Message, Detail string
 }
 
 func (e *PolicyValidationError) Error() string { return e.Message }
@@ -49,6 +49,15 @@ var (
 // silently: unknown elements, unknown condition operators, malformed values,
 // unknown s3 actions, and statements missing a required element.
 func ValidateBucketPolicy(policy, bucketName string) error {
+	return validateBucketPolicy(policy, bucketName, nil)
+}
+
+// A non-nil directory selects the S3 API's resource and principal checks.
+// The caller holds the backend lock while validating the role references.
+func validateBucketPolicy(policy, bucketName string, roles map[string]*IAMRole) error {
+	if roles != nil && !strings.HasPrefix(strings.TrimSpace(policy), "{") {
+		return policyError("Policies must be valid JSON and the first byte must be '{'")
+	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, []byte(policy)); err != nil {
 		return policyError("This policy contains invalid Json")
@@ -100,12 +109,20 @@ func ValidateBucketPolicy(policy, bucketName string) error {
 		return policyError("Statement must be an object or an array of objects")
 	}
 	if len(statements) == 0 {
+		if roles != nil {
+			return policyError("Could not parse the policy: Statement is empty!")
+		}
 		return policyError("Missing required field Statement")
 	}
-	for _, raw := range statements {
+	for i, raw := range statements {
 		stmt, ok := raw.(map[string]any)
 		if !ok {
 			return policyError("Statement must be an object or an array of objects")
+		}
+		if roles != nil {
+			if err := validateS3Statement(stmt, i, roles); err != nil {
+				return err
+			}
 		}
 		if err := validatePolicyStatement(stmt, bucketName); err != nil {
 			return err
@@ -157,7 +174,7 @@ func validatePolicyStatement(stmt map[string]any, bucketName string) error {
 	}
 	for _, action := range actions {
 		if err := validatePolicyAction(action); err != nil {
-			return err
+			return &PolicyValidationError{Message: err.Error(), Detail: action}
 		}
 	}
 
@@ -178,7 +195,7 @@ func validatePolicyStatement(stmt map[string]any, bucketName string) error {
 		}
 		for _, resource := range resources {
 			if err := validatePolicyResource(resource, bucketName); err != nil {
-				return err
+				return &PolicyValidationError{Message: err.Error(), Detail: resource}
 			}
 		}
 	}
