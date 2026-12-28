@@ -1488,7 +1488,8 @@ func (b *Backend) DeletePublicAccessBlock(bucketName string) error {
 func (b *Backend) RecordBucketConfigurationWrite(name string, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if bucket := b.buckets[name]; bucket != nil && now.After(bucket.CreationDate) && now.After(bucket.ConfigurationModified) {
+	if bucket := b.buckets[name]; bucket != nil && now.After(bucket.CreationDate) &&
+		now.After(bucket.ConfigurationModified) {
 		bucket.ConfigurationModified = now
 	}
 }
