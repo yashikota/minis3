@@ -2242,16 +2242,19 @@ func (h *Handler) handlePutBucketRequestPayment(
 		)
 		return
 	}
-	var cfg backend.RequestPaymentConfiguration
-	if err := xml.Unmarshal(body, &cfg); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if !checkContentMD5(w, r, body) {
 		return
 	}
+	var doc struct {
+		XMLName xml.Name `xml:"RequestPaymentConfiguration"`
+		Payer   []string
+		Unknown []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Payer) != 1 || len(doc.Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	cfg := backend.RequestPaymentConfiguration{Payer: doc.Payer[0]}
 	if err := h.hooks.putBucketRequestPayment(h, bucketName, &cfg); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
