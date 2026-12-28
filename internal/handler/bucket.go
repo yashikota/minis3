@@ -446,11 +446,6 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 var unsupportedBucketSubresources = []string{
 	"select",
 	"select-type",
-	"metadataAnnotationTable",
-	"metadataConfiguration",
-	"metadataInventoryTable",
-	"metadataJournalTable",
-	"metadataTable",
 	"session",
 }
 

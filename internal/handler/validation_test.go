@@ -24,7 +24,7 @@ func TestUnsupportedSubresourcesDoNotTouchData(t *testing.T) {
 		{http.MethodPut, "/sub-bkt/k?renameObject", http.StatusNotImplemented},
 		{http.MethodPut, "/sub-bkt/k?encryption", http.StatusNotImplemented},
 		{http.MethodGet, "/sub-bkt/k?part", http.StatusNotImplemented},
-		{http.MethodDelete, "/sub-bkt?metadataTable", http.StatusNotImplemented},
+		{http.MethodDelete, "/sub-bkt?metadataTable", http.StatusMethodNotAllowed},
 		{http.MethodPut, "/sub-new?abac", http.StatusNotFound},
 		{http.MethodDelete, "/sub-bkt?versioning", http.StatusMethodNotAllowed},
 		{http.MethodPut, "/sub-new?versions", http.StatusMethodNotAllowed},
