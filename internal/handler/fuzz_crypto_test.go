@@ -1,6 +1,9 @@
 package handler
 
-import "testing"
+import (
+	"net/http/httptest"
+	"testing"
+)
 
 func FuzzGetSignatureKey(f *testing.F) {
 	f.Add("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "20130524", "us-east-1", "s3")
@@ -52,7 +55,7 @@ func FuzzVerifyPostPolicySignature(f *testing.F) {
 	f.Add("AKID", "invalid", "notbase64")
 
 	f.Fuzz(func(t *testing.T, accessKey, signature, policy string) {
-		_ = verifyPostPolicySignature(accessKey, signature, policy)
+		_ = verifyPostPolicySignature(httptest.NewRequest("POST", "/", nil), accessKey, signature, policy)
 	})
 }
 
