@@ -1106,7 +1106,7 @@ func (h *Handler) handlePostObjectFormUpload(
 	}
 	writeRequest := r.Clone(r.Context())
 	writeRequest.Header = make(http.Header)
-	for _, field := range []string{"x-amz-storage-class", encryptionHeader, encryptionHeader + "-aws-kms-key-id", encryptionHeader + "-context", encryptionHeader + "-bucket-key-enabled"} {
+	for _, field := range []string{"x-amz-storage-class", encryptionHeader, encryptionHeader + "-aws-kms-key-id", encryptionHeader + "-context", encryptionHeader + "-bucket-key-enabled", encryptionHeader + "-customer-algorithm", encryptionHeader + "-customer-key", encryptionHeader + "-customer-key-md5"} {
 		if v, ok := formFields[field]; ok {
 			writeRequest.Header.Set(field, v)
 		}
@@ -1115,6 +1115,11 @@ func (h *Handler) handlePostObjectFormUpload(
 	if !valid {
 		return
 	}
+	if !h.allowCustomerEncryption(w, writeRequest, bucketName, key) {
+		return
+	}
+	opts.SSECustomerAlgorithm = common.SSECustomerAlgorithm
+	opts.SSECustomerKeyMD5 = common.SSECustomerKeyMD5
 	opts.StorageClass = common.StorageClass
 	opts.ServerSideEncryption = common.ServerSideEncryption
 	opts.SSEKMSKeyId = common.SSEKMSKeyId
@@ -1125,7 +1130,7 @@ func (h *Handler) handlePostObjectFormUpload(
 		key,
 		&opts.ServerSideEncryption,
 		&opts.SSEKMSKeyId,
-		"",
+		opts.SSECustomerAlgorithm,
 		&opts.KMSSettings,
 	) {
 		return

@@ -143,12 +143,14 @@ func validateMultipartSSECustomerHeaders(
 	return "", ""
 }
 
-func validatePartEncryption(
+func (h *Handler) validatePartEncryption(
 	w http.ResponseWriter,
 	r *http.Request,
 	u *backend.MultipartUpload,
 ) bool {
-	if v := r.Header.Get(encryptionHeader); v != "" {
+	// RGW keeps the encryption settings from initiation even when a client
+	// repeats the SSE headers for individual parts.
+	if v := r.Header.Get(encryptionHeader); v != "" && !h.options.Ceph {
 		backend.WriteInvalidArgument(
 			w,
 			encryptionHeader,
@@ -425,7 +427,7 @@ func (h *Handler) handleUploadPart(
 		h.writeMissingUpload(w, bucketName)
 		return
 	}
-	if !validatePartEncryption(w, r, upload) {
+	if !h.validatePartEncryption(w, r, upload) {
 		return
 	}
 
@@ -998,7 +1000,7 @@ func (h *Handler) handleUploadPartCopy(
 	}
 
 	upload := h.backend.UploadSettings(bucketName, key, uploadId)
-	if !validatePartEncryption(w, r, upload) {
+	if !h.validatePartEncryption(w, r, upload) {
 		return
 	}
 
