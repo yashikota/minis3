@@ -3,13 +3,11 @@ package handler
 import (
 	"crypto/hmac"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -358,51 +356,27 @@ func validatePostObjectChecksums(
 	body []byte,
 	opts *backend.PutObjectOptions,
 ) bool {
-	if checksum := formFields["x-amz-checksum-crc32"]; checksum != "" {
-		sum := crc32.ChecksumIEEE(body)
-		computed := base64.StdEncoding.EncodeToString([]byte{
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		})
-		if computed != checksum {
+	for _, check := range checksumHeaders {
+		value := formFields[check.header]
+		if value == "" {
+			continue
+		}
+		computed, ok := backend.ComputeChecksumBase64(check.algorithm, body)
+		if !ok || computed != value {
 			return false
 		}
-		opts.ChecksumAlgorithm = "CRC32"
-		opts.ChecksumCRC32 = checksum
+		opts.ChecksumAlgorithm = check.algorithm
 	}
-
-	if checksum := formFields["x-amz-checksum-crc32c"]; checksum != "" {
-		table := crc32.MakeTable(crc32.Castagnoli)
-		sum := crc32.Checksum(body, table)
-		computed := base64.StdEncoding.EncodeToString([]byte{
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		})
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "CRC32C"
-		opts.ChecksumCRC32C = checksum
-	}
-
-	if checksum := formFields["x-amz-checksum-sha1"]; checksum != "" {
-		sum := sha1.Sum(body)
-		computed := base64.StdEncoding.EncodeToString(sum[:])
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "SHA1"
-		opts.ChecksumSHA1 = checksum
-	}
-
-	if checksum := formFields["x-amz-checksum-sha256"]; checksum != "" {
-		sum := sha256.Sum256(body)
-		computed := base64.StdEncoding.EncodeToString(sum[:])
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "SHA256"
-		opts.ChecksumSHA256 = checksum
-	}
-
+	opts.ChecksumCRC32 = formFields["x-amz-checksum-crc32"]
+	opts.ChecksumCRC32C = formFields["x-amz-checksum-crc32c"]
+	opts.ChecksumCRC64NVME = formFields["x-amz-checksum-crc64nvme"]
+	opts.ChecksumSHA1 = formFields["x-amz-checksum-sha1"]
+	opts.ChecksumSHA256 = formFields["x-amz-checksum-sha256"]
+	opts.ChecksumSHA512 = formFields["x-amz-checksum-sha512"]
+	opts.ChecksumMD5 = formFields["x-amz-checksum-md5"]
+	opts.ChecksumXXHASH3 = formFields["x-amz-checksum-xxhash3"]
+	opts.ChecksumXXHASH64 = formFields["x-amz-checksum-xxhash64"]
+	opts.ChecksumXXHASH128 = formFields["x-amz-checksum-xxhash128"]
 	return true
 }
 
