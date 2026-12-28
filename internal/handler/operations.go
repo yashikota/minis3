@@ -363,7 +363,11 @@ func (h *Handler) authorizeCopySource(r *http.Request, bucketName, key, versionI
 }
 
 // authorizeBypass separates an ordinary write from a rejected bypass request.
-func (h *Handler) authorizeBypass(w http.ResponseWriter, r *http.Request, bucket, key string) (bypass, allowed bool) {
+func (h *Handler) authorizeBypass(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) (bypass, allowed bool) {
 	if !strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true") {
 		return false, true
 	}
