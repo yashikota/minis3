@@ -21,7 +21,10 @@ SKIPPED_IDS = ("5-gib",)
 SERVER_MEMORY_BYTES = 4 << 30
 # Negative-delivery checks can include several consecutive 60s waits.
 BEHAVIORAL_BUDGET_SECONDS = 240
-TEST_TIMEOUT_SECONDS = 300
+# The upstream runner gives real-time tests 600 seconds by default. Its outer
+# watchdog must also allow time for cleanup and writing the report.
+REAL_TIME_BUDGET_SECONDS = 600
+RUNNER_OVERHEAD_SECONDS = 60
 # Exit codes of `fidelity-tests-runner run`.
 VERDICTS = {0: "passed", 11: "failed", 12: "error"}
 
@@ -38,6 +41,12 @@ def wait_for(port):
         except OSError:
             time.sleep(0.02)
     raise RuntimeError(f"minis3 did not listen on port {port}")
+
+
+def test_timeout_seconds(row):
+    real_time = row["kind"] == "behavioral" and "timing:real-time" in row["labels"]
+    budget = REAL_TIME_BUDGET_SECONDS if real_time else BEHAVIORAL_BUDGET_SECONDS
+    return budget + RUNNER_OVERHEAD_SECONDS
 
 
 def behavioral_args(row):
@@ -89,7 +98,7 @@ def run_test(args, row, ports):
                     ],
                     cwd=args.suite,
                     capture_output=True,
-                    timeout=TEST_TIMEOUT_SECONDS,
+                    timeout=test_timeout_seconds(row),
                 ).returncode
             except subprocess.TimeoutExpired:
                 return "timeout", report
