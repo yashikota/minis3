@@ -184,8 +184,8 @@ func TestBucketOperationHandlers(t *testing.T) {
 			h,
 			newRequest(http.MethodPut, "http://example.test/bucket?versioning", payload, nil),
 		)
-		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidArgument")
+		requireStatus(t, w, http.StatusForbidden)
+		requireS3ErrorCode(t, w, "AccessDenied")
 	})
 
 	t.Run("validate mfa header", func(t *testing.T) {

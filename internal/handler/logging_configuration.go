@@ -52,6 +52,9 @@ func (h *Handler) validateLoggingDestination(
 		}
 	}
 	target, ok := h.backend.GetBucket(logging.TargetBucket)
+	if h.options.Ceph {
+		return h.configureRGWLogging(w, source, target, logging)
+	}
 	if !ok || strings.HasSuffix(target.Name, "--x-s3") ||
 		bucketRegion(source.Location) != bucketRegion(target.Location) {
 		missingLoggingTarget(w, logging.TargetBucket)
@@ -126,4 +129,49 @@ func permitsLogDelivery(target *backend.Bucket) bool {
 		}
 	}
 	return false
+}
+
+// RGW validates delivery access at setup as well as at delivery and persists
+// the defaults for its logging extensions.
+func (h *Handler) configureRGWLogging(
+	w http.ResponseWriter,
+	source, target *backend.Bucket,
+	logging *backend.LoggingEnabled,
+) bool {
+	if target == nil {
+		backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+		return false
+	}
+	if target.Name == source.Name || target.LoggingConfiguration != nil ||
+		target.EncryptionConfiguration != nil ||
+		target.RequestPaymentPayer == backend.RequestPayerRequester {
+		backend.WriteError(w, 400, "InvalidArgument", "Invalid bucket logging configuration.")
+		return false
+	}
+	switch logging.LoggingType {
+	case "":
+		logging.LoggingType = backend.BucketLoggingTypeStandard
+	case backend.BucketLoggingTypeStandard, backend.BucketLoggingTypeJournal:
+	default:
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return false
+	}
+	if allowed, _ := h.bucketLoggingTargetAllowed(
+		source.Name,
+		target.Name,
+		logging.TargetPrefix,
+	); !allowed {
+		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
+		return false
+	}
+	if logging.TargetObjectKeyFormat == nil {
+		logging.TargetObjectKeyFormat = &backend.TargetObjectKeyFormat{
+			SimplePrefix: &backend.SimplePrefix{},
+		}
+	}
+	if logging.ObjectRollTime <= 0 {
+		logging.ObjectRollTime = backend.DefaultObjectRollTime
+	}
+	logging.TargetGrants = nil
+	return true
 }

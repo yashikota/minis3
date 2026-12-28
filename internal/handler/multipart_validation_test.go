@@ -461,3 +461,37 @@ func TestMultipartWholeChecksumHeaderType(t *testing.T) {
 		t.Fatalf("object checksum %q, want %q", got, part.ChecksumCRC32C)
 	}
 }
+
+func TestRGWMultipartCompletion(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	h.options = Options{Ceph: true, LegacyBucketDefaults: true}
+	mustPublicWriteBucket(t, b, "mp-rgw", "minis3-access-key")
+	allowSSECForTest(t, b, "mp-rgw")
+	customer := map[string]string{
+		encryptionHeader + "-customer-algorithm": "AES256",
+		encryptionHeader + "-customer-key":       "pO3upElrwuEXSoFwCfnZPdSsmt/xWeFa0N9KgDijwVs=",
+		encryptionHeader + "-customer-key-md5":   "DWygnHRtgiJ77HCm+1rvHw==",
+	}
+	for _, tc := range []struct {
+		key                        string
+		init, part, invalid, valid map[string]string
+		code                       string
+	}{
+		{"encrypted", customer, customer, nil, customer, "InvalidRequest"},
+		{"crc", map[string]string{"x-amz-checksum-algorithm": "CRC32", "x-amz-checksum-type": "FULL_OBJECT"}, nil, map[string]string{"x-amz-checksum-crc32": "bad"}, map[string]string{"x-amz-checksum-crc32": "NhCmhg=="}, "BadDigest"},
+	} {
+		id := createMultipartUpload(t, h, "mp-rgw", tc.key, tc.init)
+		target := "https://example.test/mp-rgw/" + tc.key + "?uploadId=" + id
+		part := doRequest(h, newRequest(http.MethodPut, target+"&partNumber=1", "hello", tc.part))
+		requireStatus(t, part, 200)
+		body := fmt.Sprintf(
+			`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>`,
+			part.Header().Get("ETag"),
+		)
+		invalid := doRequest(h, newRequest(http.MethodPost, target, body, tc.invalid))
+		requireStatus(t, invalid, 400)
+		requireS3ErrorCode(t, invalid, tc.code)
+		requireStatus(t, doRequest(h, newRequest(http.MethodPost, target, body, tc.valid)), 200)
+	}
+}

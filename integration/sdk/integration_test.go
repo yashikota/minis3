@@ -925,13 +925,14 @@ func TestBucketOperations(t *testing.T) {
 	// 7. Test: CreateBucket with LocationConstraint
 	t.Run("CreateBucketWithLocationConstraint", func(t *testing.T) {
 		bucketName := "test-location-constraint"
+		regional := func(o *s3.Options) { o.Region = string(types.BucketLocationConstraintApNortheast1) }
 		t.Cleanup(func() {
 			client.DeleteBucket(context.TODO(), &s3.DeleteBucketInput{
 				Bucket: aws.String(bucketName),
-			})
+			}, regional)
 		})
 
-		// Create bucket with LocationConstraint (should be accepted but ignored in mock)
+		// Create bucket with LocationConstraint
 		_, err := client.CreateBucket(context.TODO(), &s3.CreateBucketInput{
 			Bucket: aws.String(bucketName),
 			CreateBucketConfiguration: &types.CreateBucketConfiguration{
@@ -942,12 +943,15 @@ func TestBucketOperations(t *testing.T) {
 			t.Fatalf("CreateBucket with LocationConstraint failed: %v", err)
 		}
 
-		// Verify bucket was created
-		_, err = client.HeadBucket(context.TODO(), &s3.HeadBucketInput{
+		// Sign the read in the region selected at creation.
+		head, err := client.HeadBucket(context.TODO(), &s3.HeadBucketInput{
 			Bucket: aws.String(bucketName),
-		})
+		}, regional)
 		if err != nil {
 			t.Fatalf("HeadBucket failed: %v", err)
+		}
+		if aws.ToString(head.BucketRegion) != "ap-northeast-1" {
+			t.Fatalf("unexpected bucket region %q", aws.ToString(head.BucketRegion))
 		}
 	})
 
@@ -2358,17 +2362,32 @@ func TestConditionalHeaders(t *testing.T) {
 	})
 
 	t.Run("IfModifiedSince_NotModified", func(t *testing.T) {
-		// Use a future time - object should not have been modified since then
-		futureTime := lastModified.Add(1 * 24 * 60 * 60 * 1e9) // Add 1 day
-		_, err := client.GetObject(context.TODO(), &s3.GetObjectInput{
-			Bucket:          aws.String(bucketName),
-			Key:             aws.String(key),
-			IfModifiedSince: aws.Time(futureTime),
+		_, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+			Bucket: aws.String(bucketName), Key: aws.String(key), IfModifiedSince: &lastModified,
 		})
-		if err == nil {
-			t.Fatal("Expected 304 Not Modified for If-Modified-Since with future time")
+		var response interface{ HTTPStatusCode() int }
+		if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusNotModified {
+			t.Fatalf("expected 304 at Last-Modified, got %v", err)
 		}
-		t.Logf("Got expected condition response for If-Modified-Since: %v", err)
+	})
+
+	t.Run("IfModifiedSince_FutureDateIgnored", func(t *testing.T) {
+		// S3 ignores future dates, as recorded by txt-conditional-date-headers-and-precedence.
+		resp, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+			Bucket: aws.String(
+				bucketName,
+			),
+			Key:             aws.String(key),
+			IfModifiedSince: aws.Time(lastModified.Add(24 * time.Hour)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		got, err := io.ReadAll(resp.Body)
+		if err != nil || string(got) != content {
+			t.Fatalf("expected original content, got %q, %v", got, err)
+		}
 	})
 
 	t.Run("IfUnmodifiedSince_Success", func(t *testing.T) {

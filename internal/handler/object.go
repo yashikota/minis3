@@ -775,6 +775,9 @@ func (h *Handler) objectForRead(
 		case v != "":
 			backend.WriteError(w, 404, "NoSuchVersion", "The specified version does not exist.")
 		default:
+			if h.options.Ceph && r.Method == http.MethodHead {
+				w.Header().Set("x-amz-delete-marker", "false")
+			}
 			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 		}
 		return nil
@@ -2476,6 +2479,10 @@ func (h *Handler) handlePutObjectTagging(
 	}
 	if err := xml.Unmarshal(body, &tagging); err != nil || tagging.TagSet == nil {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	if h.options.Ceph && len(tagging.TagSet.Tags) > maxTagsPerObject {
+		backend.WriteError(w, 400, "InvalidTag", "Object tags cannot be greater than 10")
 		return
 	}
 	tags, valid := validateXMLTags(w, tagging.TagSet.Tags, false, true)

@@ -3,13 +3,11 @@ package handler
 import (
 	"crypto/hmac"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -150,42 +148,43 @@ func startsWithPostPolicyValue(fieldName, actual, expected string) bool {
 	return strings.HasPrefix(actual, expected)
 }
 
-func validatePostPolicy(
+func checkPostPolicy(
 	policyB64, bucketName, key, contentType string,
 	formFields map[string]string,
 	objectSize int64,
-) (int, bool) {
+) *postError {
+	invalid := invalidPost("Invalid policy document")
 	policyBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(policyB64))
 	if err != nil {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	var policy map[string]any
 	if err := json.Unmarshal(policyBytes, &policy); err != nil {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	expirationRaw, hasExpiration := policy["expiration"]
 	conditionsRaw, hasConditions := policy["conditions"]
 	if !hasExpiration || !hasConditions {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	expirationStr, ok := expirationRaw.(string)
 	if !ok {
-		return http.StatusBadRequest, false
+		return invalid
 	}
-	expiration, err := time.Parse("2006-01-02T15:04:05Z", expirationStr)
+	expiration, err := time.Parse(time.RFC3339, expirationStr)
 	if err != nil {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 	if time.Now().UTC().After(expiration) {
-		return http.StatusForbidden, false
+		return deniedPolicy("Policy expired.")
 	}
 
 	conditions, ok := conditionsRaw.([]any)
 	if !ok || len(conditions) == 0 {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	hasBucketCondition := false
@@ -194,12 +193,12 @@ func validatePostPolicy(
 		switch condition := conditionRaw.(type) {
 		case map[string]any:
 			if len(condition) == 0 {
-				return http.StatusBadRequest, false
+				return invalid
 			}
 			for condKey, condExpectedRaw := range condition {
 				condExpected, ok := condExpectedRaw.(string)
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				fieldName := normalizePostPolicyFieldName(condKey)
 				conditionFields[fieldName] = struct{}{}
@@ -214,29 +213,29 @@ func validatePostPolicy(
 					hasBucketCondition = true
 				}
 				if actual != condExpected {
-					return http.StatusForbidden, false
+					return failedCondition("eq", "$"+fieldName, condExpected)
 				}
 			}
 		case []any:
 			if len(condition) == 0 {
-				return http.StatusBadRequest, false
+				return invalid
 			}
 			opRaw, ok := condition[0].(string)
 			if !ok {
-				return http.StatusBadRequest, false
+				return invalid
 			}
 			switch strings.ToLower(opRaw) {
 			case "eq", "starts-with":
 				if len(condition) != 3 {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				fieldRaw, ok := condition[1].(string)
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				expected, ok := condition[2].(string)
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				fieldName := normalizePostPolicyFieldName(fieldRaw)
 				conditionFields[fieldName] = struct{}{}
@@ -252,36 +251,55 @@ func validatePostPolicy(
 				)
 				if strings.EqualFold(opRaw, "eq") {
 					if actual != expected {
-						return http.StatusForbidden, false
+						return failedCondition(opRaw, fieldRaw, expected)
 					}
 				} else if !startsWithPostPolicyValue(fieldName, actual, expected) {
-					return http.StatusForbidden, false
+					return failedCondition(opRaw, fieldRaw, expected)
 				}
 			case "content-length-range":
 				if len(condition) != 3 {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				minSize, ok := parsePolicyInt64(condition[1])
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				maxSize, ok := parsePolicyInt64(condition[2])
 				if !ok || maxSize < minSize {
-					return http.StatusBadRequest, false
+					return invalid
 				}
-				if objectSize < minSize || objectSize > maxSize {
-					return http.StatusBadRequest, false
+				if objectSize < minSize {
+					return &postError{
+						400,
+						backend.ErrorResponse{
+							Code:           "EntityTooSmall",
+							Message:        "Your proposed upload is smaller than the minimum allowed size",
+							ProposedSize:   &objectSize,
+							MinSizeAllowed: int(minSize),
+						},
+					}
+				}
+				if objectSize > maxSize {
+					return &postError{
+						400,
+						backend.ErrorResponse{
+							Code:           "EntityTooLarge",
+							Message:        "Your proposed upload exceeds the maximum allowed size",
+							ProposedSize:   &objectSize,
+							MaxSizeAllowed: int(maxSize),
+						},
+					}
 				}
 			default:
-				return http.StatusBadRequest, false
+				return invalid
 			}
 		default:
-			return http.StatusBadRequest, false
+			return invalid
 		}
 	}
 
 	if !hasBucketCondition {
-		return http.StatusForbidden, false
+		return deniedPolicy("Missing bucket condition")
 	}
 
 	for formField := range formFields {
@@ -290,11 +308,11 @@ func validatePostPolicy(
 			continue
 		}
 		if _, ok := conditionFields[fieldName]; !ok {
-			return http.StatusForbidden, false
+			return deniedPolicy("Extra input fields: " + fieldName)
 		}
 	}
 
-	return 0, true
+	return nil
 }
 
 func extractPostFormMetadata(formFields map[string]string) map[string]string {
@@ -338,60 +356,35 @@ func validatePostObjectChecksums(
 	body []byte,
 	opts *backend.PutObjectOptions,
 ) bool {
-	if checksum := formFields["x-amz-checksum-crc32"]; checksum != "" {
-		sum := crc32.ChecksumIEEE(body)
-		computed := base64.StdEncoding.EncodeToString([]byte{
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		})
-		if computed != checksum {
+	for _, check := range checksumHeaders {
+		value := formFields[check.header]
+		if value == "" {
+			continue
+		}
+		computed, ok := backend.ComputeChecksumBase64(check.algorithm, body)
+		if !ok || computed != value {
 			return false
 		}
-		opts.ChecksumAlgorithm = "CRC32"
-		opts.ChecksumCRC32 = checksum
+		opts.ChecksumAlgorithm = check.algorithm
 	}
-
-	if checksum := formFields["x-amz-checksum-crc32c"]; checksum != "" {
-		table := crc32.MakeTable(crc32.Castagnoli)
-		sum := crc32.Checksum(body, table)
-		computed := base64.StdEncoding.EncodeToString([]byte{
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		})
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "CRC32C"
-		opts.ChecksumCRC32C = checksum
-	}
-
-	if checksum := formFields["x-amz-checksum-sha1"]; checksum != "" {
-		sum := sha1.Sum(body)
-		computed := base64.StdEncoding.EncodeToString(sum[:])
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "SHA1"
-		opts.ChecksumSHA1 = checksum
-	}
-
-	if checksum := formFields["x-amz-checksum-sha256"]; checksum != "" {
-		sum := sha256.Sum256(body)
-		computed := base64.StdEncoding.EncodeToString(sum[:])
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "SHA256"
-		opts.ChecksumSHA256 = checksum
-	}
-
+	opts.ChecksumCRC32 = formFields["x-amz-checksum-crc32"]
+	opts.ChecksumCRC32C = formFields["x-amz-checksum-crc32c"]
+	opts.ChecksumCRC64NVME = formFields["x-amz-checksum-crc64nvme"]
+	opts.ChecksumSHA1 = formFields["x-amz-checksum-sha1"]
+	opts.ChecksumSHA256 = formFields["x-amz-checksum-sha256"]
+	opts.ChecksumSHA512 = formFields["x-amz-checksum-sha512"]
+	opts.ChecksumMD5 = formFields["x-amz-checksum-md5"]
+	opts.ChecksumXXHASH3 = formFields["x-amz-checksum-xxhash3"]
+	opts.ChecksumXXHASH64 = formFields["x-amz-checksum-xxhash64"]
+	opts.ChecksumXXHASH128 = formFields["x-amz-checksum-xxhash128"]
 	return true
 }
 
-func verifyPostPolicySignature(accessKey, signature, policy string) bool {
+func verifyPostPolicySignature(r *http.Request, accessKey, signature, policy string) bool {
 	if accessKey == "" {
 		return true
 	}
-	credentials := DefaultCredentials()
-	secretKey, ok := credentials[accessKey]
+	secretKey, ok := lookupCredential(r, accessKey)
 	if !ok {
 		return false
 	}
@@ -409,6 +402,14 @@ func verifyPostPolicySignature(accessKey, signature, policy string) bool {
 
 // S3 list results use form encoding but preserve path separators.
 func s3URLEncode(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%2F", "/") }
+
+func (h *Handler) listEncode(value string) string {
+	encoded := s3URLEncode(value)
+	if h.options.Ceph {
+		return strings.ReplaceAll(encoded, "+", "%20")
+	}
+	return encoded
+}
 
 // parseOptionalObjectAttributes parses the x-amz-optional-object-attributes header
 // and returns a map of requested attribute names.
@@ -465,6 +466,20 @@ func writeNotImplemented(w http.ResponseWriter) {
 
 // handleBucket handles bucket-level operations.
 func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketName string) {
+	if r.Method == http.MethodPut && !r.URL.Query().Has("metadataConfiguration") {
+		if algorithm := r.Header.Get(
+			"x-amz-sdk-checksum-algorithm",
+		); algorithm != "" &&
+			!knownChecksum(algorithm) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Value for x-amz-sdk-checksum-algorithm header is invalid.",
+			)
+			return
+		}
+	}
 	if !h.options.Ceph && rejectBucketDeleteSubresource(w, r) {
 		return
 	}
@@ -994,11 +1009,32 @@ func (h *Handler) handlePostObjectFormUpload(
 		return
 	}
 
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:    "MethodNotAllowed",
+				Message: "The specified method is not allowed against this resource.",
+				Method:  "POST",
+			},
+		)
+		return
+	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid multipart form")
 		return
 	}
 
+	if len(r.MultipartForm.File["file"]) != 1 {
+		backend.WriteError(
+			w,
+			400,
+			"InvalidArgument",
+			"POST requires exactly one file upload per request.",
+		)
+		return
+	}
 	formFields := h.parseMultipartFormFields(r)
 
 	file, fileHeader, err := r.FormFile("file")
@@ -1028,44 +1064,20 @@ func (h *Handler) handlePostObjectFormUpload(
 		contentType = fileHeader.Header.Get("Content-Type")
 	}
 
-	accessKey := strings.TrimSpace(getMultipartFormValue(formFields, "AWSAccessKeyId"))
-	signature := strings.TrimSpace(getMultipartFormValue(formFields, "signature"))
-	policy := strings.TrimSpace(getMultipartFormValue(formFields, "policy"))
-	if accessKey != "" || signature != "" || policy != "" {
-		if accessKey == "" || signature == "" || policy == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Missing required POST policy fields",
-			)
-			return
-		}
-		if !verifyPostPolicySignature(accessKey, signature, policy) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-		statusCode, ok := validatePostPolicy(
-			policy,
+	accessKey, failure := verifyPostForm(r, formFields)
+	if failure == nil && accessKey != "" {
+		failure = checkPostPolicy(
+			formFields["policy"],
 			bucketName,
 			key,
 			contentType,
 			formFields,
 			int64(len(body)),
 		)
-		if !ok {
-			if statusCode == http.StatusForbidden {
-				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			} else {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Invalid policy document",
-				)
-			}
-			return
-		}
+	}
+	if failure != nil {
+		backend.WriteDetailedError(w, failure.status, failure.detail)
+		return
 	}
 
 	opts := backend.PutObjectOptions{
@@ -1088,8 +1100,36 @@ func (h *Handler) handlePostObjectFormUpload(
 		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 		return
 	}
-	if code, msg := validateStorageClass(formFields["x-amz-storage-class"]); code != "" {
-		backend.WriteError(w, http.StatusBadRequest, code, msg)
+	writeRequest := r.Clone(r.Context())
+	writeRequest.Header = make(http.Header)
+	for field, v := range formFields {
+		if field == "x-amz-storage-class" || field == encryptionHeader ||
+			strings.HasPrefix(field, encryptionHeader+"-") {
+			writeRequest.Header.Set(field, v)
+		}
+	}
+	common, valid := parseStorageHeaders(w, writeRequest)
+	if !valid {
+		return
+	}
+	if !h.allowCustomerEncryption(w, writeRequest, bucketName, key) {
+		return
+	}
+	opts.SSECustomerAlgorithm = common.SSECustomerAlgorithm
+	opts.SSECustomerKeyMD5 = common.SSECustomerKeyMD5
+	opts.StorageClass = common.StorageClass
+	opts.ServerSideEncryption = common.ServerSideEncryption
+	opts.SSEKMSKeyId = common.SSEKMSKeyId
+	if !h.resolveObjectKMS(
+		w,
+		writeRequest,
+		bucketName,
+		key,
+		&opts.ServerSideEncryption,
+		&opts.SSEKMSKeyId,
+		opts.SSECustomerAlgorithm,
+		&opts.KMSSettings,
+	) {
 		return
 	}
 	if !validatePostObjectChecksums(formFields, body, &opts) {
@@ -1316,9 +1356,9 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
-		resp.Delimiter = s3URLEncode(delimiter)
-		resp.Prefix = s3URLEncode(prefix)
-		resp.StartAfter = s3URLEncode(startAfter)
+		resp.Delimiter = h.listEncode(delimiter)
+		resp.Prefix = h.listEncode(prefix)
+		resp.StartAfter = h.listEncode(startAfter)
 	}
 
 	for _, obj := range result.Objects {
@@ -1328,7 +1368,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		}
 		key := obj.Key
 		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
@@ -1352,7 +1392,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
 		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
@@ -1421,16 +1461,18 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
-		resp.Delimiter = s3URLEncode(delimiter)
-		resp.Prefix = s3URLEncode(prefix)
-		resp.Marker = s3URLEncode(marker)
-		resp.NextMarker = s3URLEncode(resp.NextMarker)
+		resp.Delimiter = h.listEncode(delimiter)
+		if !h.options.Ceph {
+			resp.Prefix = h.listEncode(prefix)
+		}
+		resp.Marker = h.listEncode(marker)
+		resp.NextMarker = h.listEncode(resp.NextMarker)
 	}
 
 	for _, obj := range result.Objects {
 		key := obj.Key
 		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
@@ -1454,7 +1496,7 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
 		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
@@ -1625,8 +1667,7 @@ func (h *Handler) handleGetBucketVersioning(
 		resp.Status = status.String()
 	}
 
-	// Only include MfaDelete if it's enabled
-	if mfaDelete == backend.MFADeleteEnabled {
+	if mfaDelete != backend.MFADeleteDisabled {
 		resp.MFADelete = mfaDelete.String()
 	}
 
@@ -1658,50 +1699,52 @@ func (h *Handler) handlePutBucketVersioning(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
+	var doc struct {
+		XMLName   xml.Name `xml:"VersioningConfiguration"`
+		Status    []string
+		MfaDelete []string
+		Unknown   []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Status) > 1 || len(doc.MfaDelete) > 1 ||
+		len(doc.Unknown) > 0 ||
+		len(doc.Status) == 1 && doc.Status[0] != "Enabled" && doc.Status[0] != "Suspended" ||
+		len(doc.MfaDelete) == 1 && doc.MfaDelete[0] != "Enabled" && doc.MfaDelete[0] != "Disabled" {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
 	var config backend.VersioningConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
+	if len(doc.Status) == 1 {
+		config.Status = doc.Status[0]
 	}
-
-	// Validate Status field
-	if config.Status != "" && config.Status != "Enabled" && config.Status != "Suspended" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
+	if len(doc.MfaDelete) == 1 {
+		config.MFADelete = doc.MfaDelete[0]
 	}
-
-	if config.MFADelete != "" && config.MFADelete != "Enabled" &&
-		config.MFADelete != "Disabled" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
-	}
-
 	status := backend.ParseVersioningStatus(config.Status)
 	_, currentMFADelete, _ := h.backend.GetBucketVersioning(bucketName)
 	mfaDelete := currentMFADelete
 	if config.MFADelete != "" {
 		mfaDelete = backend.ParseMFADeleteStatus(config.MFADelete)
+		if config.MFADelete == "Disabled" {
+			mfaDelete = backend.MFADeleteExplicitlyDisabled
+		}
 	}
 
 	// AWS requires x-amz-mfa to change the MfaDelete state, and to change
 	// the versioning state while MFA Delete is enabled.
-	if mfaDelete != currentMFADelete || currentMFADelete == backend.MFADeleteEnabled {
+	if mfaDelete == backend.MFADeleteEnabled || currentMFADelete == backend.MFADeleteEnabled {
 		mfaHeader := r.Header.Get("x-amz-mfa")
+		if mfaHeader == "" && config.MFADelete != "" {
+			backend.WriteError(
+				w,
+				403,
+				"AccessDenied",
+				"Mfa Authentication must be used for this request",
+			)
+			return
+		}
 		if err := validateMFAHeader(mfaHeader); err != nil {
 			backend.WriteError(
 				w,
@@ -1904,20 +1947,20 @@ func (h *Handler) handlePutBucketTagging(
 		return
 	}
 	var tagging struct {
-		XMLName xml.Name    `xml:"Tagging"`
-		TagSet  []bucketTag `xml:"TagSet>Tag"`
+		XMLName xml.Name `xml:"Tagging"`
+		TagSet  []struct {
+			Tag     []bucketTag
+			Unknown []struct{} `xml:",any"`
+		}
+		Unknown []struct{} `xml:",any"`
 	}
-	if err := xml.Unmarshal(body, &tagging); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if xml.Unmarshal(body, &tagging) != nil || len(tagging.TagSet) != 1 ||
+		len(tagging.Unknown) > 0 ||
+		len(tagging.TagSet[0].Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-
-	tags, valid := bucketTags(w, tagging.TagSet, false)
+	tags, valid := bucketTags(w, tagging.TagSet[0].Tag, false)
 	if !valid {
 		return
 	}
@@ -2049,12 +2092,16 @@ func (h *Handler) handlePutBucketPolicy(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrMalformedPolicy) {
-			message := "This policy contains invalid Json."
+			resp := backend.ErrorResponse{
+				Code:    "MalformedPolicy",
+				Message: "This policy contains invalid Json.",
+			}
 			var validationErr *backend.PolicyValidationError
 			if errors.As(err, &validationErr) {
-				message = validationErr.Message
+				resp.Message = validationErr.Message
+				resp.Detail = validationErr.Detail
 			}
-			backend.WriteError(w, http.StatusBadRequest, "MalformedPolicy", message)
+			backend.WriteDetailedError(w, 400, resp)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -2222,22 +2269,27 @@ func (h *Handler) handlePutBucketOwnershipControls(
 		)
 		return
 	}
+	if len(body) == 0 {
+		backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
+		return
+	}
 	var doc struct {
 		XMLName xml.Name `xml:"OwnershipControls"`
-		Rules   []struct {
-			Values  []string   `xml:"ObjectOwnership"`
-			Unknown []struct{} `xml:",any"`
-		} `xml:"Rule"`
+		Rule    []struct {
+			ObjectOwnership []string
+			Unknown         []struct{} `xml:",any"`
+		}
 		Unknown []struct{} `xml:",any"`
 	}
-	if xml.Unmarshal(body, &doc) != nil || len(doc.Unknown) > 0 || len(doc.Rules) != 1 ||
-		len(doc.Rules[0].Values) != 1 ||
-		len(doc.Rules[0].Unknown) > 0 {
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Rule) != 1 ||
+		len(doc.Rule[0].ObjectOwnership) != 1 ||
+		len(doc.Rule[0].Unknown) > 0 ||
+		len(doc.Unknown) > 0 {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
 	controls := backend.OwnershipControls{
-		Rules: []backend.OwnershipControlsRule{{ObjectOwnership: doc.Rules[0].Values[0]}},
+		Rules: []backend.OwnershipControlsRule{{ObjectOwnership: doc.Rule[0].ObjectOwnership[0]}},
 	}
 	if err := h.hooks.putBucketOwnershipControls(h, bucketName, &controls); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -2729,7 +2781,7 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		backend.WriteDetailedError(w, 400, *err)
 		return
 	}
-	if !validateLifecycleRequest(w, r, &config) {
+	if !h.validateLifecycleRequest(w, r, &config) {
 		return
 	}
 	if err := h.hooks.putBucketLifecycleConfiguration(h, bucketName, &config); err != nil {
@@ -3212,38 +3264,16 @@ func (h *Handler) handlePutPublicAccessBlock(
 		return
 	}
 
-	var config struct {
-		XMLName                                                                     xml.Name `xml:"PublicAccessBlockConfiguration"`
-		BlockPublicAcls, IgnorePublicAcls, BlockPublicPolicy, RestrictPublicBuckets *bool
-	}
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if len(body) == 0 {
+		backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
 		return
 	}
-
-	if config.BlockPublicAcls == nil && config.IgnorePublicAcls == nil &&
-		config.BlockPublicPolicy == nil &&
-		config.RestrictPublicBuckets == nil {
-		if _, exists := h.backend.GetBucket(bucketName); !exists {
-			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
-		} else {
-			backend.WriteError(w, 400, "InvalidRequest", "Must specify at least one configuration.")
-		}
+	config, ok := decodePublicAccessBlock(body)
+	if !ok {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-	enabled := func(v *bool) bool { return v != nil && *v }
-	settings := backend.PublicAccessBlockConfiguration{
-		BlockPublicAcls:       enabled(config.BlockPublicAcls),
-		IgnorePublicAcls:      enabled(config.IgnorePublicAcls),
-		BlockPublicPolicy:     enabled(config.BlockPublicPolicy),
-		RestrictPublicBuckets: enabled(config.RestrictPublicBuckets),
-	}
-	if err := h.hooks.putPublicAccessBlock(h, bucketName, &settings); err != nil {
+	if err := h.hooks.putPublicAccessBlock(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,

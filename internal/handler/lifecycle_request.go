@@ -13,7 +13,7 @@ import (
 
 const transitionSizeHeader = "x-amz-transition-default-minimum-object-size"
 
-func validateLifecycleRequest(
+func (h *Handler) validateLifecycleRequest(
 	w http.ResponseWriter,
 	r *http.Request,
 	c *backend.LifecycleConfiguration,
@@ -31,7 +31,12 @@ func validateLifecycleRequest(
 			strings.TrimSpace("Invalid TransitionDefaultMinimumObjectSize found: " + raw),
 		)
 	}
-	if err := lifecycleValidationError(c); err != nil {
+	// RGW uses its zone placement tiers, without AWS minimum object sizes
+	// or minimum residence times between transitions.
+	if h.options.Ceph {
+		c.TransitionDefaultMinimumObjectSize = ""
+	}
+	if err := h.lifecycleValidationError(c); err != nil {
 		backend.WriteDetailedError(w, 400, *err)
 		return false
 	}
@@ -51,7 +56,7 @@ func lifecycleArgument(k, v, msg string) *configurationError {
 	}
 }
 
-func lifecycleValidationError(c *backend.LifecycleConfiguration) *configurationError {
+func (h *Handler) lifecycleValidationError(c *backend.LifecycleConfiguration) *configurationError {
 	if c == nil || len(c.Rules) == 0 || len(c.Rules) > 1000 {
 		return malformedConfig
 	}
@@ -79,7 +84,7 @@ func lifecycleValidationError(c *backend.LifecycleConfiguration) *configurationE
 			)
 		}
 		ids[rule.ID] = true
-		if err := validateTransitionSchedule(rule); err != nil {
+		if err := h.validateTransitionSchedule(rule); err != nil {
 			return err
 		}
 		if len(rule.Prefix) > 1024 {
@@ -287,7 +292,7 @@ type scheduledTransition struct {
 	date  time.Time
 }
 
-func validateTransitionSchedule(rule backend.LifecycleRule) *configurationError {
+func (h *Handler) validateTransitionSchedule(rule backend.LifecycleRule) *configurationError {
 	var expiry time.Time
 	e := rule.Expiration
 	if e != nil {
@@ -320,7 +325,7 @@ func validateTransitionSchedule(rule backend.LifecycleRule) *configurationError 
 		}
 		current = append(current, scheduledTransition{t.StorageClass, t.Days, d})
 	}
-	if err := validateTierOrder(current, scope, false); err != nil {
+	if err := h.validateTierOrder(current, scope, false); err != nil {
 		return err
 	}
 	if len(current) > 0 && e != nil && (!e.MarkerSet && !e.ExpiredObjectDeleteMarker) {
@@ -363,10 +368,10 @@ func validateTransitionSchedule(rule backend.LifecycleRule) *configurationError 
 			scheduledTransition{class: t.StorageClass, days: t.NoncurrentDays},
 		)
 	}
-	return validateTierOrder(noncurrent, scope, true)
+	return h.validateTierOrder(noncurrent, scope, true)
 }
 
-func validateTierOrder(
+func (h *Handler) validateTierOrder(
 	ordered []scheduledTransition,
 	scope string,
 	noncurrent bool,
@@ -421,7 +426,7 @@ func validateTierOrder(
 			value = strconv.Itoa(prev.days)
 		}
 		minimum := lifecycleTiers[prev.class].minimumDays
-		if gap > 0 && (!t.date.IsZero() || gap >= minimum) {
+		if gap > 0 && (h.options.Ceph || !t.date.IsZero() || gap >= minimum) {
 			continue
 		}
 		msg := "'" + unit + "' in the '" + action + "' action for StorageClass '" + t.class + "' for " + scope

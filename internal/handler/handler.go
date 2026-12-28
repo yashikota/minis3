@@ -175,7 +175,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		requestMethod := r.Header.Get("Access-Control-Request-Method")
 		requestHeaders := r.Header.Get("Access-Control-Request-Headers")
-		if origin == "" {
+		if origin == "" || h.options.Ceph && requestMethod == "" {
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
@@ -292,9 +292,24 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	// Verify presigned URL if applicable
 	if isPresignedURL(r) {
+		// Keep literal dot segments, but reject paths that would escape the URL root.
+		depth := 0
+		for part := range strings.SplitSeq(r.URL.Path, "/") {
+			switch part {
+			case "", ".":
+			case "..":
+				depth--
+				if depth < 0 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			default:
+				depth++
+			}
+		}
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
 			if pe, ok := err.(*presignedError); ok {
-				backend.WriteError(w, http.StatusForbidden, pe.code, pe.message)
+				pe.write(w)
 			} else {
 				backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 			}
@@ -303,7 +318,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.hooks.verifyAuthorizationHeader(r); err != nil {
 		if pe, ok := err.(*presignedError); ok {
-			backend.WriteError(w, http.StatusForbidden, pe.code, pe.message)
+			pe.write(w)
 		} else {
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 		}
@@ -330,13 +345,16 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	accessKey := extractAccessKey(r)
 	bucketName, key := extractBucketAndKey(path)
 	bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
+	if !h.validBucketScope(w, r, bucketName) {
+		return
+	}
 	if expected := r.Header.Get(
 		"x-amz-expected-bucket-owner",
 	); !h.ownerMatches(
 		bucketName,
 		expected,
 	) {
-		if !validExpectedOwner(expected) {
+		if !h.options.Ceph && !validExpectedOwner(expected) {
 			backend.WriteError(
 				w,
 				400,
@@ -369,6 +387,12 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if key == "" {
 		h.handleBucket(w, r, bucketName)
+		if rw, ok := w.(*recordingResponseWriter); ok && rw.status >= 200 && rw.status < 300 &&
+			(r.Method == http.MethodPut || r.Method == http.MethodDelete) &&
+			op.Name != "CreateBucket" &&
+			op.Name != "DeleteBucket" {
+			h.backend.RecordBucketConfigurationWrite(bucketName, time.Now().UTC())
+		}
 	} else {
 		h.handleObject(w, r, bucketName, key)
 	}
@@ -1856,7 +1880,7 @@ func (h *Handler) ownerMatches(bucket, expected string) bool {
 	}
 	b, ok := h.backend.GetBucket(bucket)
 	if !ok {
-		return expected == backend.DefaultAccountID || expected == backend.DefaultOwner().ID
+		return true // Resolve missing buckets before comparing ownership.
 	}
 	owner := backend.OwnerForAccessKey(b.OwnerAccessKey)
 	account := h.backend.PrincipalForAccessKey(b.OwnerAccessKey)
@@ -1871,6 +1895,10 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 	r := rw.request
 	if r == nil {
 		return
+	}
+	if e.Code == "MethodNotAllowed" && rw.Header().Get("x-amz-delete-marker") == "true" {
+		e.Method = r.Method
+		e.ResourceType = "DeleteMarker"
 	}
 	bucket, key := extractBucketAndKey(r.URL.Path)
 	if strings.HasSuffix(bucket, "--x-s3") {
