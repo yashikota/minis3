@@ -777,6 +777,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 			return
 		}
+		if h.options.Ceph {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+			return
+		}
 		if q.Has("versionId") {
 			backend.WriteInvalidArgument(w, "versionId", new(q.Get("versionId")), "This operation does not accept a version-id.")
 			return
@@ -993,6 +997,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		if code, msg := verifyChecksums(r.Header, trailer, data); code != "" {
+			if h.options.Ceph && code == "InvalidRequest" {
+				code = "BadDigest"
+				msg = "The " + algorithm + " you specified did not match the calculated checksum."
+			}
 			backend.WriteError(w, http.StatusBadRequest, code, msg)
 			return
 		}
@@ -1265,6 +1273,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			var found bool
 			data, size, part, found = getPartData(obj, partNumber)
 			if !found {
+				if h.options.Ceph {
+					backend.WriteError(w, 400, "InvalidPart", "The specified part could not be found.")
+					return
+				}
 				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
 					Code: "InvalidPartNumber", Message: "The requested partnumber is not satisfiable",
 					PartNumberRequested: partNumber, ActualPartCount: max(1, len(obj.Parts)),
@@ -1307,7 +1319,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		if checksumMode != "" {
 			switch {
-			case part != nil && obj.ChecksumType == "COMPOSITE":
+			case part != nil && (obj.ChecksumType == "COMPOSITE" || h.options.Ceph && part.Size != obj.Size):
 				setPartChecksumResponseHeaders(w, obj.ChecksumType, part)
 			case part != nil && part.Size == obj.Size, part == nil && (!partial || query.Has("partNumber")):
 				setChecksumResponseHeaders(w, obj)
@@ -2399,7 +2411,7 @@ func (h *Handler) handleGetObjectAttributes(
 	}
 
 	if requestedAttrs["Checksum"] {
-		checksum := objectChecksumWithSuffix(obj, strings.HasSuffix(bucketName, "--x-s3"))
+		checksum := objectChecksumWithSuffix(obj, h.options.Ceph || strings.HasSuffix(bucketName, "--x-s3"))
 		resp.Checksum = &checksum
 	}
 
@@ -2441,7 +2453,7 @@ func (h *Handler) handleGetObjectAttributes(
 				ChecksumSHA1: part.ChecksumSHA1, ChecksumSHA256: part.ChecksumSHA256, ChecksumSHA512: part.ChecksumSHA512, ChecksumMD5: part.ChecksumMD5,
 				ChecksumXXHASH3: part.ChecksumXXHASH3, ChecksumXXHASH64: part.ChecksumXXHASH64, ChecksumXXHASH128: part.ChecksumXXHASH128,
 			}
-			if attrs == (backend.GetObjectAttributesPartItem{}) {
+			if !h.options.Ceph && attrs == (backend.GetObjectAttributesPartItem{}) {
 				continue
 			}
 			attrs.PartNumber = part.PartNumber
