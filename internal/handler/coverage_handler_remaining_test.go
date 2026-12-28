@@ -795,6 +795,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		t.Fatalf("PutObjectACL failed: %v", err)
 	}
 	mustPublicWriteBucket(t, b, "dst-remain", "dst-owner")
+	allowSSECForTest(t, b, "dst-remain")
 
 	t.Run("validateSSEHeaders rejection", func(t *testing.T) {
 		uploadID := createMultipartUpload(
@@ -831,8 +832,8 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 			map[string]string{
 				"Authorization": authHeader("dst-owner"),
 				"x-amz-server-side-encryption-customer-algorithm": "AES256",
-				"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-				"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+				"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+				"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 			},
 		)
 		w := doRequest(
@@ -907,9 +908,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		origCopyPart := h.hooks.copyPart
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,
@@ -951,9 +950,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		origCopyPart := h.hooks.copyPart
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,
@@ -995,9 +992,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		origCopyPart := h.hooks.copyPart
 		h.hooks.copyPart = func(
 			*Handler,
-			string,
-			string,
-			string,
+			*backend.Object,
 			string,
 			string,
 			string,
@@ -1085,7 +1080,7 @@ func TestObjectRemainingBranches(t *testing.T) {
 			wInvalid,
 			httptest.NewRequest(http.MethodGet, "http://example.test/obj-remain/ignored", nil),
 			"obj-remain",
-			"bad\x00key",
+			"bad\xffkey",
 		)
 		requireStatus(t, wInvalid, http.StatusBadRequest)
 		requireS3ErrorCode(t, wInvalid, "InvalidURI")
@@ -1191,7 +1186,7 @@ func TestObjectRemainingBranches(t *testing.T) {
 		requireS3ErrorCode(t, wReadErr, "InternalError")
 
 		origRestore := h.hooks.restoreObject
-		h.hooks.restoreObject = func(*Handler, string, string, string, int) (*backend.RestoreObjectResult, error) {
+		h.hooks.restoreObject = func(*Handler, string, string, string, backend.RestoreRequest) (*backend.RestoreObjectResult, error) {
 			return nil, errors.New("restore boom")
 		}
 		t.Cleanup(func() {

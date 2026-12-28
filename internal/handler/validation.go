@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,8 +13,8 @@ import (
 // unsupportedObjectSubresources lists object-level subresources that minis3
 // does not implement. They must fail with 501 NotImplemented: falling through
 // would run PutObject, GetObject or DeleteObject on the object itself, so that
-// e.g. PutObjectAnnotation would overwrite the object's data.
-var unsupportedObjectSubresources = []string{"annotation", "encryption", "renameObject", "part"}
+// e.g. RenameObject would overwrite the object's data.
+var unsupportedObjectSubresources = []string{"encryption", "renameObject", "part"}
 
 func isUnsupportedObjectSubresource(q url.Values) bool {
 	for _, key := range unsupportedObjectSubresources {
@@ -31,11 +32,54 @@ var checksumHeaders = []struct{ header, algorithm string }{
 	{"x-amz-checksum-crc64nvme", "CRC64NVME"},
 	{"x-amz-checksum-sha1", "SHA1"},
 	{"x-amz-checksum-sha256", "SHA256"},
+	{"x-amz-checksum-md5", "MD5"},
+	{"x-amz-checksum-xxhash3", "XXHASH3"},
+	{"x-amz-checksum-xxhash64", "XXHASH64"},
+	{"x-amz-checksum-xxhash128", "XXHASH128"},
+	{"x-amz-checksum-sha512", "SHA512"},
+}
+
+func validDigestEncoding(algorithm, value string) bool {
+	digest, err := base64.StdEncoding.DecodeString(value)
+	sample, ok := backend.ComputeChecksumBase64(algorithm, nil)
+	expected, _ := base64.StdEncoding.DecodeString(sample)
+	return ok && err == nil && len(digest) == len(expected)
+}
+
+// Validate digest syntax before other write headers. A well-formed digest
+// that disagrees with the payload is checked only after reading the body.
+func validateDigestHeaders(w http.ResponseWriter, r *http.Request) bool {
+	if _, present := r.Header["Content-Md5"]; present {
+		v := r.Header.Get("Content-MD5")
+		if !validDigestEncoding("MD5", strings.TrimSpace(v)) {
+			backend.WriteDetailedError(
+				w,
+				400,
+				backend.ErrorResponse{
+					Code:       "InvalidDigest",
+					Message:    "The Content-MD5 you specified was invalid.",
+					ContentMD5: &v,
+				},
+			)
+			return false
+		}
+	}
+	for _, c := range checksumHeaders {
+		if v := r.Header.Get(c.header); v != "" && !validDigestEncoding(c.algorithm, v) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Value for "+c.header+" header is invalid.",
+			)
+			return false
+		}
+	}
+	return true
 }
 
 // verifyChecksums checks every x-amz-checksum-* value sent as a request header
-// or aws-chunked trailer against data. It returns BadDigest and a message, also
-// for a malformed value, or empty strings when all values match.
+// or aws-chunked trailer against data. Malformed digests are invalid requests.
 func verifyChecksums(header, trailer http.Header, data []byte) (string, string) {
 	for _, c := range checksumHeaders {
 		for _, h := range []http.Header{header, trailer} {
@@ -45,6 +89,11 @@ func verifyChecksums(header, trailer http.Header, data []byte) (string, string) 
 			}
 			computed, _ := backend.ComputeChecksumBase64(c.algorithm, data)
 			if computed != value {
+				decoded, err := base64.StdEncoding.DecodeString(value)
+				expected, _ := base64.StdEncoding.DecodeString(computed)
+				if err != nil || len(decoded) != len(expected) {
+					return "InvalidRequest", "Value for " + c.header + " header is invalid."
+				}
 				return "BadDigest", "The " + c.algorithm +
 					" you specified did not match the calculated checksum."
 			}
@@ -62,12 +111,7 @@ var validStorageClasses = map[string]bool{
 	"INTELLIGENT_TIERING": true,
 	"GLACIER":             true,
 	"DEEP_ARCHIVE":        true,
-	"OUTPOSTS":            true,
 	"GLACIER_IR":          true,
-	"SNOW":                true,
-	"EXPRESS_ONEZONE":     true,
-	"FSX_OPENZFS":         true,
-	"FSX_ONTAP":           true,
 }
 
 // validateStorageClass checks an x-amz-storage-class value; empty means the
@@ -82,35 +126,41 @@ func validateStorageClass(value string) (string, string) {
 const taggingHeaderEncodingMessage = "The header 'x-amz-tagging' shall be encoded as UTF-8 " +
 	"then URLEncoded URL query parameters without tag name duplicates."
 
-// validateTaggingHeader checks the x-amz-tagging header: URL query encoding
-// without duplicate keys, the tag limits and the characters S3 allows in tags.
-func validateTaggingHeader(header string) (string, string) {
+// Inline tags use URL query encoding but duplicates are a protocol error.
+// Once decoded, apply the same character and size rules as PutObjectTagging.
+func (h *Handler) checkInlineTags(
+	w http.ResponseWriter,
+	header string,
+	tags map[string]string,
+) bool {
 	if header == "" {
-		return "", ""
+		return true
 	}
-	for _, pair := range strings.Split(header, "&") {
-		if strings.Count(pair, "=") > 1 {
-			return "InvalidArgument", taggingHeaderEncodingMessage
+	pairs := 0
+	for pair := range strings.SplitSeq(header, "&") {
+		if pair == "" {
+			continue
+		}
+		pairs++
+		if pair == "=" || strings.Count(pair, "=") > 1 {
+			backend.WriteInvalidArgument(w, "x-amz-tagging", &header, taggingHeaderEncodingMessage)
+			return false
 		}
 	}
-	values, err := url.ParseQuery(header)
-	if err != nil {
-		return "InvalidArgument", taggingHeaderEncodingMessage
+	if pairs != len(tags) {
+		backend.WriteInvalidArgument(w, "x-amz-tagging", &header, taggingHeaderEncodingMessage)
+		return false
 	}
-	tags := make(map[string]string, len(values))
-	for k, v := range values {
-		if len(v) > 1 {
-			return "InvalidArgument", taggingHeaderEncodingMessage
-		}
-		if k == "" || !isTagText(k) {
-			return "InvalidTag", "The TagKey you have provided is invalid"
-		}
-		if !isTagText(v[0]) {
-			return "InvalidTag", "The TagValue you have provided is invalid"
-		}
-		tags[k] = v[0]
+	if h.options.Ceph && len(tags) > maxTagsPerObject {
+		backend.WriteError(w, 400, "InvalidTag", "Object tags cannot be greater than 10")
+		return false
 	}
-	return validateTags(tags)
+	entries := make([]bucketTag, 0, len(tags))
+	for key, value := range tags {
+		entries = append(entries, bucketTag{Key: &key, Value: &value})
+	}
+	_, ok := validateXMLTags(w, entries, false, true)
+	return ok
 }
 
 // isTagText reports whether s holds only letters, digits, spaces and

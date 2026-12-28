@@ -73,6 +73,24 @@ func TestListObjectVersionsKeyMarkerPaging(t *testing.T) {
 		return got
 	}
 
+	t.Run("deleting the first page preserves the remaining versions", func(t *testing.T) {
+		b, bucket, _, ids := setup(t)
+		marker := ids["key-a"][0]
+		if _, err := b.DeleteObjectVersion(bucket, "key-a", marker, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.PutObject(bucket, "key-a", []byte("new"), PutObjectOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		page, err := b.ListObjectVersions(bucket, "", "", "key-a", marker, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Versions) != 1 || page.Versions[0].VersionId != ids["key-a"][1] {
+			t.Fatalf("expected the older version, got %v", flatten(page))
+		}
+	})
+
 	t.Run("keyMarker alone advances to second page", func(t *testing.T) {
 		b, bucket, _, _ := setup(t)
 		// First page with maxKeys=1.

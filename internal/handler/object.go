@@ -2,48 +2,42 @@ package handler
 
 import (
 	"context"
-	"crypto/md5"
-	"crypto/sha1"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash/crc32"
-	"hash/crc64"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
+	"unicode/utf8"
 
 	"github.com/yashikota/minis3/internal/backend"
 )
 
-// Inverted NVME polynomial value used by Go's crc64 implementation.
-const crc64NVME = 0x9a6c9329ac4bc9b5
-
 // extractMetadata extracts x-amz-meta-* headers from the request.
 // AWS S3 lowercases all metadata keys, so we do the same for compatibility.
-// Non-ASCII values may be URL-encoded by AWS SDK, so we decode them.
+// Normalize RFC 2047 words to a mail-safe representation. Ordinary ASCII
+// values (including percent escapes) are not URL query parameters.
 func extractMetadata(r *http.Request) map[string]string {
 	metadata := make(map[string]string)
 	for key, values := range r.Header {
-		lowerKey := strings.ToLower(key)
-		if strings.HasPrefix(lowerKey, "x-amz-meta-") && len(values) > 0 {
-			// Extract the key portion after "x-amz-meta-" and lowercase it
-			// This matches AWS S3 behavior which lowercases all metadata keys
-			metaKey := strings.ToLower(key[len("X-Amz-Meta-"):])
-			value := values[0]
-			// Decode only percent-encoded values to avoid converting literal '+' into spaces.
-			// AWS SDKs may encode non-ASCII metadata values like "Hello+World%C3%A9".
-			if strings.Contains(value, "%") {
-				if decoded, err := url.QueryUnescape(value); err == nil {
-					value = decoded
+		metaKey, ok := strings.CutPrefix(strings.ToLower(key), "x-amz-meta-")
+		if ok && len(values) > 0 {
+			value := strings.Join(values, ",")
+			// RFC 2047 encoding preserves raw Latin-1 metadata in the stored
+			// representation and on subsequent HEAD and GET responses.
+			if strings.IndexFunc(value, func(r rune) bool { return r > 127 }) >= 0 {
+				runes := make([]rune, len(value))
+				for i, c := range []byte(value) {
+					runes[i] = rune(c)
 				}
+				value = encodeMetadataWord(string(runes), mime.QEncoding)
+			} else if decoded, err := new(mime.WordDecoder).DecodeHeader(value); err == nil && decoded != value {
+				value = encodeMetadataWord(decoded, mime.BEncoding)
 			}
 			metadata[metaKey] = value
 		}
@@ -52,6 +46,15 @@ func extractMetadata(r *http.Request) map[string]string {
 		return nil
 	}
 	return metadata
+}
+
+func encodeMetadataWord(text string, encoding mime.WordEncoder) string {
+	encoded := encoding.Encode("UTF-8", text)
+	return strings.ReplaceAll(
+		encoded,
+		"=?UTF-8?"+string(encoding)+"?",
+		"=?UTF-8?"+strings.ToUpper(string(encoding))+"?",
+	)
 }
 
 // setMetadataHeaders sets x-amz-meta-* response headers without Go's canonicalization.
@@ -118,32 +121,16 @@ const (
 	maxTagValLength  = 256
 )
 
-// validateTags checks that tags meet S3 limits: max 10 tags, key <=128 chars, value <=256 chars.
-func validateTags(tags map[string]string) (string, string) {
-	if len(tags) > maxTagsPerObject {
-		return "InvalidTag", "Object tags cannot be greater than 10"
-	}
-	for k, v := range tags {
-		if len(k) > maxTagKeyLength {
-			return "InvalidTag", "The TagKey you have provided is too long"
-		}
-		if len(v) > maxTagValLength {
-			return "InvalidTag", "The TagValue you have provided is too long"
-		}
-	}
-	return "", ""
-}
-
 // validateTagSet checks a TagSet (from XML) for S3 limits.
 func validateTagSet(tagSet []backend.Tag) (string, string) {
 	if len(tagSet) > maxTagsPerObject {
 		return "InvalidTag", "Object tags cannot be greater than 10"
 	}
 	for _, tag := range tagSet {
-		if len(tag.Key) > maxTagKeyLength {
+		if tagLength(tag.Key) > maxTagKeyLength {
 			return "InvalidTag", "The TagKey you have provided is too long"
 		}
-		if len(tag.Value) > maxTagValLength {
+		if tagLength(tag.Value) > maxTagValLength {
 			return "InvalidTag", "The TagValue you have provided is too long"
 		}
 	}
@@ -155,9 +142,14 @@ func setObjectLockHeaders(w http.ResponseWriter, obj *backend.Object) {
 	if obj.RetentionMode != "" {
 		w.Header().Set("x-amz-object-lock-mode", obj.RetentionMode)
 	}
-	if obj.RetainUntilDate != nil {
-		w.Header().
-			Set("x-amz-object-lock-retain-until-date", obj.RetainUntilDate.Format(time.RFC3339))
+	setEventHoldHeaders(w.Header(), obj.EventHold)
+	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
+		date := until.UTC().Truncate(time.Millisecond)
+		layout := time.RFC3339
+		if date.Nanosecond() != 0 {
+			layout = s3Timestamp
+		}
+		w.Header().Set("x-amz-object-lock-retain-until-date", date.Format(layout))
 	}
 	if obj.LegalHoldStatus != "" {
 		w.Header().Set("x-amz-object-lock-legal-hold", obj.LegalHoldStatus)
@@ -168,6 +160,16 @@ func setObjectLockHeaders(w http.ResponseWriter, obj *backend.Object) {
 func setStorageAndEncryptionHeaders(w http.ResponseWriter, obj *backend.Object) {
 	if obj.StorageClass != "" && obj.StorageClass != "STANDARD" {
 		w.Header().Set("x-amz-storage-class", obj.StorageClass)
+	}
+	setEncryptionHeaders(w, obj)
+}
+
+func setEncryptionHeaders(w http.ResponseWriter, obj *backend.Object) {
+	if obj.BucketKeyEnabled {
+		w.Header().Set(encryptionHeader+"-bucket-key-enabled", "true")
+	}
+	if obj.SSEKMSEncryptionContext != "" {
+		w.Header().Set(encryptionHeader+"-context", obj.SSEKMSEncryptionContext)
 	}
 	if obj.ServerSideEncryption != "" {
 		w.Header().Set("x-amz-server-side-encryption", obj.ServerSideEncryption)
@@ -190,7 +192,8 @@ func isArchivedStorageClass(sc string) bool {
 
 // isObjectRestored returns true if the object has been restored and the restore has not expired.
 func isObjectRestored(obj *backend.Object) bool {
-	return obj.RestoreExpiryDate != nil && obj.RestoreExpiryDate.After(time.Now().UTC())
+	return !obj.RestoreOngoing && obj.RestoreExpiryDate != nil &&
+		obj.RestoreExpiryDate.After(time.Now().UTC())
 }
 
 // setRestoreHeader sets the x-amz-restore header for objects with restore information.
@@ -212,6 +215,10 @@ func (h *Handler) setLifecycleExpirationHeader(
 	obj *backend.Object,
 ) {
 	if obj == nil {
+		return
+	}
+	if strings.HasSuffix(bucketName, "--x-s3") {
+		w.Header().Set("x-amz-expiration", "NotImplemented")
 		return
 	}
 	config, err := h.backend.GetBucketLifecycleConfiguration(bucketName)
@@ -241,85 +248,24 @@ func findLifecycleExpirationForObject(
 	if config == nil || obj == nil {
 		return "", time.Time{}, false
 	}
+	var best time.Time
+	var id string
 	for _, rule := range config.Rules {
 		if rule.Status != backend.LifecycleStatusEnabled || rule.Expiration == nil {
 			continue
 		}
-		if !lifecycleRuleMatchesObjectForHeader(rule, key, obj) {
+		if !backend.LifecycleRuleMatchesObject(rule, key, obj) {
 			continue
 		}
 		expiryDate, ok := lifecycleExpiryDate(rule.Expiration, obj.LastModified)
 		if !ok {
 			continue
 		}
-		return rule.ID, expiryDate, true
-	}
-	return "", time.Time{}, false
-}
-
-func lifecycleRuleMatchesObjectForHeader(
-	rule backend.LifecycleRule,
-	key string,
-	obj *backend.Object,
-) bool {
-	if obj == nil {
-		return false
-	}
-	if rule.Prefix != "" && !strings.HasPrefix(key, rule.Prefix) {
-		return false
-	}
-	if rule.Filter == nil {
-		return true
-	}
-	if rule.Filter.Prefix != "" && !strings.HasPrefix(key, rule.Filter.Prefix) {
-		return false
-	}
-	if !lifecycleObjectSizeMatchForHeader(
-		obj.Size,
-		rule.Filter.ObjectSizeGreaterThan,
-		rule.Filter.ObjectSizeLessThan,
-	) {
-		return false
-	}
-	if rule.Filter.Tag != nil && !lifecycleObjectHasTagForHeader(obj, *rule.Filter.Tag) {
-		return false
-	}
-	if rule.Filter.And != nil {
-		if rule.Filter.And.Prefix != "" && !strings.HasPrefix(key, rule.Filter.And.Prefix) {
-			return false
-		}
-		if !lifecycleObjectSizeMatchForHeader(
-			obj.Size,
-			rule.Filter.And.ObjectSizeGreaterThan,
-			rule.Filter.And.ObjectSizeLessThan,
-		) {
-			return false
-		}
-		for _, tag := range rule.Filter.And.Tags {
-			if !lifecycleObjectHasTagForHeader(obj, tag) {
-				return false
-			}
+		if best.IsZero() || expiryDate.Before(best) {
+			id, best = rule.ID, expiryDate
 		}
 	}
-	return true
-}
-
-func lifecycleObjectHasTagForHeader(obj *backend.Object, tag backend.Tag) bool {
-	if obj == nil || obj.Tags == nil || tag.Key == "" {
-		return false
-	}
-	value, ok := obj.Tags[tag.Key]
-	return ok && value == tag.Value
-}
-
-func lifecycleObjectSizeMatchForHeader(size int64, greaterThan, lessThan int64) bool {
-	if greaterThan > 0 && size <= greaterThan {
-		return false
-	}
-	if lessThan > 0 && size >= lessThan {
-		return false
-	}
-	return true
+	return id, best, !best.IsZero()
 }
 
 func lifecycleExpiryDate(
@@ -330,9 +276,7 @@ func lifecycleExpiryDate(
 		return time.Time{}, false
 	}
 	if expiration.Days > 0 {
-		// Add one second so second-level header formatting still yields
-		// at least N full days from caller timestamps with sub-second precision.
-		return base.UTC().AddDate(0, 0, expiration.Days).Add(time.Second), true
+		return backend.LifecycleDeadline(base, expiration.Days, 24*time.Hour), true
 	}
 	if expiration.Date != "" {
 		d, err := parseLifecycleExpirationDate(expiration.Date)
@@ -350,79 +294,49 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 	sse := r.Header.Get("x-amz-server-side-encryption")
 	sseKmsKeyId := r.Header.Get("x-amz-server-side-encryption-aws-kms-key-id")
 	sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm")
-	sseCKey := r.Header.Get("x-amz-server-side-encryption-customer-key")
-	sseCKeyMD5 := r.Header.Get("x-amz-server-side-encryption-customer-key-md5")
-
-	// Validate SSE algorithm value
-	if sse != "" && sse != "AES256" && sse != "aws:kms" && sse != "aws:kms:dsse" {
-		return "InvalidArgument", "Invalid x-amz-server-side-encryption header value."
-	}
-
 	// SSE-C and SSE-S3/SSE-KMS are mutually exclusive
 	if sseCA != "" && sse != "" {
-		return "InvalidArgument", "Server Side Encryption with Customer provided key and target encryption are mutually exclusive."
+		return "InvalidArgument", "Server Side Encryption with Customer provided key is incompatible with the encryption method specified"
 	}
 
-	// KMS key ID without aws:kms declaration
-	if sseKmsKeyId != "" && sse != "aws:kms" && sse != "aws:kms:dsse" {
-		return "InvalidArgument", "SSE-KMS key ID is not applicable without aws:kms encryption."
+	if sseCA != "" && sseKmsKeyId != "" {
+		return "InvalidArgument", "Multiple server side encryption methods are specified, only one method is allowed"
 	}
+	// KMS key ID without aws:kms declaration
+	if (sseKmsKeyId != "" || r.Header.Get(encryptionHeader+"-context") != "") && sse != "aws:kms" &&
+		sse != "aws:kms:dsse" {
+		return "InvalidArgument", "Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"
+	}
+	// Validate SSE algorithm value
+	if sse != "" && sse != "AES256" && sse != "aws:kms" && sse != "aws:kms:dsse" {
+		return "InvalidArgument", "The encryption method specified is not supported"
+	}
+
 	// AWS allows omitting the KMS key ID when aws:kms/aws:kms:dsse is specified
 	// (the default KMS key is used), so an empty key ID is valid here.
 
-	// SSE-C header completeness: all or none
-	hasAlgo := sseCA != ""
-	hasKey := sseCKey != ""
-	hasMD5 := sseCKeyMD5 != ""
-	if hasAlgo || hasKey || hasMD5 {
-		if !hasAlgo || !hasKey || !hasMD5 {
-			return "InvalidArgument", "All SSE-C headers must be provided together."
-		}
-
-		// Validate SSE-C key MD5
-		keyBytes, err := base64.StdEncoding.DecodeString(sseCKey)
-		if err != nil {
-			return "InvalidArgument", "The SSE-C key is not valid base64."
-		}
-		computedMD5 := md5.Sum(keyBytes)
-		expectedMD5 := base64.StdEncoding.EncodeToString(computedMD5[:])
-		if expectedMD5 != sseCKeyMD5 {
-			return "InvalidArgument", "The calculated MD5 hash of the key did not match the hash that was provided."
-		}
-	}
-
-	return "", ""
+	return validateCustomerKey(r.Header, encryptionHeader+"-customer")
 }
 
 // validateSSECAccess checks if the request provides correct SSE-C headers to access an SSE-C encrypted object.
-// Returns true if access should be denied (caller should return 400).
-func validateSSECAccess(w http.ResponseWriter, r *http.Request, obj *backend.Object) bool {
-	if obj.SSECustomerAlgorithm == "" {
-		return false // not SSE-C encrypted
-	}
-	// Object was encrypted with SSE-C - require SSE-C headers on access
-	reqAlgo := r.Header.Get("x-amz-server-side-encryption-customer-algorithm")
-	reqKeyMD5 := r.Header.Get("x-amz-server-side-encryption-customer-key-md5")
-	if reqAlgo == "" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest",
-			"The object was stored using a form of Server Side Encryption. "+
-				"The correct parameters must be provided to retrieve the object.")
-		return true
-	}
-	// Verify key MD5 matches
-	if reqKeyMD5 != obj.SSECustomerKeyMD5 {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest",
-			"The provided encryption parameters did not match the ones used originally.")
-		return true
-	}
-	return false
+// Returns true after writing an error response.
+func (h *Handler) validateSSECAccess(
+	w http.ResponseWriter,
+	r *http.Request,
+	obj *backend.Object,
+) bool {
+	return checkCustomerKey(
+		w,
+		r.Header,
+		obj,
+		encryptionHeader+"-customer",
+		r.Method,
+		h.options.Ceph,
+	)
 }
 
 // setChecksumResponseHeaders sets checksum-related response headers based on object's checksum data.
 func setChecksumResponseHeaders(w http.ResponseWriter, obj *backend.Object) {
-	if obj.ChecksumAlgorithm != "" {
-		w.Header().Set("x-amz-checksum-algorithm", obj.ChecksumAlgorithm)
-	}
 	if obj.ChecksumType != "" {
 		w.Header().Set("x-amz-checksum-type", obj.ChecksumType)
 	}
@@ -434,6 +348,21 @@ func setChecksumResponseHeaders(w http.ResponseWriter, obj *backend.Object) {
 	}
 	if obj.ChecksumSHA1 != "" {
 		w.Header().Set("x-amz-checksum-sha1", obj.ChecksumSHA1)
+	}
+	if obj.ChecksumMD5 != "" {
+		w.Header().Set("x-amz-checksum-md5", obj.ChecksumMD5)
+	}
+	if obj.ChecksumXXHASH3 != "" {
+		w.Header().Set("x-amz-checksum-xxhash3", obj.ChecksumXXHASH3)
+	}
+	if obj.ChecksumXXHASH64 != "" {
+		w.Header().Set("x-amz-checksum-xxhash64", obj.ChecksumXXHASH64)
+	}
+	if obj.ChecksumXXHASH128 != "" {
+		w.Header().Set("x-amz-checksum-xxhash128", obj.ChecksumXXHASH128)
+	}
+	if obj.ChecksumSHA512 != "" {
+		w.Header().Set("x-amz-checksum-sha512", obj.ChecksumSHA512)
 	}
 	if obj.ChecksumSHA256 != "" {
 		w.Header().Set("x-amz-checksum-sha256", obj.ChecksumSHA256)
@@ -466,6 +395,21 @@ func setPartChecksumResponseHeaders(
 	if part.ChecksumSHA1 != "" {
 		w.Header().Set("x-amz-checksum-sha1", part.ChecksumSHA1)
 	}
+	if part.ChecksumMD5 != "" {
+		w.Header().Set("x-amz-checksum-md5", part.ChecksumMD5)
+	}
+	if part.ChecksumXXHASH3 != "" {
+		w.Header().Set("x-amz-checksum-xxhash3", part.ChecksumXXHASH3)
+	}
+	if part.ChecksumXXHASH64 != "" {
+		w.Header().Set("x-amz-checksum-xxhash64", part.ChecksumXXHASH64)
+	}
+	if part.ChecksumXXHASH128 != "" {
+		w.Header().Set("x-amz-checksum-xxhash128", part.ChecksumXXHASH128)
+	}
+	if part.ChecksumSHA512 != "" {
+		w.Header().Set("x-amz-checksum-sha512", part.ChecksumSHA512)
+	}
 	if part.ChecksumSHA256 != "" {
 		w.Header().Set("x-amz-checksum-sha256", part.ChecksumSHA256)
 	}
@@ -474,50 +418,49 @@ func setPartChecksumResponseHeaders(
 // inferChecksumAlgorithmFromTrailer infers the checksum algorithm from the x-amz-trailer header value.
 // The trailer header contains the name of the trailing header, e.g. "x-amz-checksum-crc32c".
 func inferChecksumAlgorithmFromTrailer(trailer string) string {
-	trailer = strings.ToLower(strings.TrimSpace(trailer))
-	switch {
-	case strings.Contains(trailer, "checksum-crc32c"):
-		return "CRC32C"
-	case strings.Contains(trailer, "checksum-crc32"):
-		return "CRC32"
-	case strings.Contains(trailer, "checksum-crc64nvme"):
-		return "CRC64NVME"
-	case strings.Contains(trailer, "checksum-sha1"):
-		return "SHA1"
-	case strings.Contains(trailer, "checksum-sha256"):
-		return "SHA256"
-	default:
-		return ""
+	for _, name := range strings.Split(trailer, ",") {
+		for _, c := range checksumHeaders {
+			if strings.EqualFold(strings.TrimSpace(name), c.header) {
+				return c.algorithm
+			}
+		}
 	}
+	return ""
 }
 
-// getPartData returns the data slice and size for a specific part number of a multipart object.
+// getPartData returns the body and size for a specific part number of a multipart object.
 // Returns (data, size, partInfo, found). If the object has no parts or the part number is invalid, found is false.
 func getPartData(
 	obj *backend.Object,
 	partNumber int,
-) ([]byte, int64, *backend.ObjectPart, bool) {
+) (backend.Body, int64, *backend.ObjectPart, bool) {
 	if len(obj.Parts) == 0 {
 		// Non-multipart object: PartNumber=1 returns entire object
 		if partNumber == 1 {
-			return obj.Data, obj.Size, nil, true
+			return obj.Body(), obj.Size, nil, true
 		}
-		return nil, 0, nil, false
+		return backend.Body{}, 0, nil, false
 	}
 
 	var offset int64
 	for _, p := range obj.Parts {
 		if p.PartNumber == partNumber {
 			end := offset + p.Size
-			if end > int64(len(obj.Data)) {
-				end = int64(len(obj.Data))
-			}
 			partCopy := p
-			return obj.Data[offset:end], p.Size, &partCopy, true
+			return obj.Body().Slice(offset, end), p.Size, &partCopy, true
 		}
 		offset += p.Size
 	}
-	return nil, 0, nil, false
+	return backend.Body{}, 0, nil, false
+}
+
+// Expires is HTTP metadata, independent of lifecycle expiration. Preserve
+// unparseable values such as "0" across reads and copies.
+func expiresHeader(value string) string {
+	if date := parseExpires(value); date != nil {
+		return date.UTC().Format(http.TimeFormat)
+	}
+	return value
 }
 
 // parseExpires parses the Expires header value.
@@ -577,17 +520,20 @@ func evaluateConditionalHeaders(r *http.Request, obj *backend.Object) Conditiona
 // evaluateCopySourceConditionals evaluates copy source conditional headers.
 // Unlike GET/HEAD, CopyObject returns 412 Precondition Failed for all failures (never 304).
 func evaluateCopySourceConditionals(r *http.Request, srcObj *backend.Object) ConditionalResult {
-	failed, _ := evaluatePreconditions(
-		srcObj,
-		r.Header.Get("x-amz-copy-source-if-match"),
-		r.Header.Get("x-amz-copy-source-if-unmodified-since"),
-		r.Header.Get("x-amz-copy-source-if-none-match"),
-		r.Header.Get("x-amz-copy-source-if-modified-since"),
-	)
-	if !failed {
-		return ConditionalResult{false, 0}
+	if copySourceCondition(r, srcObj) != "" {
+		return ConditionalResult{true, http.StatusPreconditionFailed}
 	}
-	return ConditionalResult{true, http.StatusPreconditionFailed}
+	return ConditionalResult{}
+}
+
+func copySourceCondition(r *http.Request, srcObj *backend.Object) string {
+	const prefix = "x-amz-copy-source-"
+	conditions := requestPreconditions(r.Header, prefix)
+
+	if failed := failedPrecondition(srcObj, conditions); failed != "" {
+		return prefix + failed
+	}
+	return ""
 }
 
 // evaluatePreconditions applies RFC 9110 section 13.2.2 precedence, which
@@ -608,7 +554,7 @@ func evaluatePreconditions(
 	lastModified := obj.LastModified.Truncate(time.Second)
 
 	if ifMatch != "" {
-		if !matchesETag(ifMatch, obj.ETag) {
+		if !matchesETag(strings.TrimPrefix(ifMatch, "W/"), obj.ETag) {
 			return true, http.StatusPreconditionFailed
 		}
 	} else if ifUnmodifiedSince != "" {
@@ -619,12 +565,12 @@ func evaluatePreconditions(
 	}
 
 	if ifNoneMatch != "" {
-		if matchesETag(ifNoneMatch, obj.ETag) {
+		if matchesETag(strings.TrimPrefix(ifNoneMatch, "W/"), obj.ETag) {
 			return true, http.StatusNotModified
 		}
 	} else if ifModifiedSince != "" {
 		t, err := time.Parse(http.TimeFormat, ifModifiedSince)
-		if err == nil && !lastModified.After(t) {
+		if err == nil && !t.After(time.Now()) && !lastModified.After(t) {
 			return true, http.StatusNotModified
 		}
 	}
@@ -641,24 +587,29 @@ func parseTimestampFlexible(value string) (*time.Time, error) {
 	return nil, fmt.Errorf("invalid timestamp")
 }
 
+type deleteConditionError struct {
+	status        int
+	code, message string
+}
+
+func (e *deleteConditionError) Error() string { return e.message }
+
 func evaluateDeletePreconditions(
 	r *http.Request,
 	obj *backend.Object,
 ) (int, string, string) {
-	// DeleteObject is idempotent when the target does not exist, so preconditions
-	// are ignored in that case.
+	if err := backend.CheckDeleteETag(
+		strings.Join(r.Header.Values("If-Match"), ","),
+		obj,
+	); err != nil {
+		if errors.Is(err, backend.ErrObjectNotFound) {
+			return http.StatusNotFound, "NoSuchKey", "The specified key does not exist."
+		}
+		return http.StatusPreconditionFailed, "PreconditionFailed",
+			"At least one of the pre-conditions you specified did not hold"
+	}
 	if obj == nil {
 		return 0, "", ""
-	}
-
-	ifMatch := r.Header.Get("If-Match")
-	if ifMatch != "" {
-		if strings.TrimSpace(ifMatch) != "*" {
-			if obj.IsDeleteMarker || !matchesETag(ifMatch, obj.ETag) {
-				return http.StatusPreconditionFailed, "PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold."
-			}
-		}
 	}
 	if v := strings.TrimSpace(r.Header.Get("x-amz-if-match-last-modified-time")); v != "" {
 		t, err := parseTimestampFlexible(v)
@@ -667,7 +618,7 @@ func evaluateDeletePreconditions(
 		}
 		if !obj.LastModified.UTC().Truncate(time.Second).Equal(t.UTC().Truncate(time.Second)) {
 			return http.StatusPreconditionFailed, "PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold."
+				"At least one of the pre-conditions you specified did not hold"
 		}
 	}
 	if v := strings.TrimSpace(r.Header.Get("x-amz-if-match-size")); v != "" {
@@ -677,7 +628,7 @@ func evaluateDeletePreconditions(
 		}
 		if obj.Size != size {
 			return http.StatusPreconditionFailed, "PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold."
+				"At least one of the pre-conditions you specified did not hold"
 		}
 	}
 	return 0, "", ""
@@ -685,78 +636,65 @@ func evaluateDeletePreconditions(
 
 func computePartChecksums(data []byte, algorithm string) backend.GetObjectAttributesPartItem {
 	item := backend.GetObjectAttributesPartItem{}
+	value, _ := backend.ComputeChecksumBase64(algorithm, data)
 	switch strings.ToUpper(algorithm) {
 	case "CRC32":
-		h := crc32.NewIEEE()
-		_, _ = h.Write(data)
-		item.ChecksumCRC32 = base64.StdEncoding.EncodeToString(h.Sum(nil))
+		item.ChecksumCRC32 = value
 	case "CRC32C":
-		h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-		_, _ = h.Write(data)
-		item.ChecksumCRC32C = base64.StdEncoding.EncodeToString(h.Sum(nil))
+		item.ChecksumCRC32C = value
 	case "CRC64NVME":
-		table := crc64.MakeTable(crc64NVME)
-		sum := crc64.Checksum(data, table)
-		buf := []byte{
-			byte(sum >> 56), byte(sum >> 48), byte(sum >> 40), byte(sum >> 32),
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		}
-		item.ChecksumCRC64NVME = base64.StdEncoding.EncodeToString(buf)
+		item.ChecksumCRC64NVME = value
 	case "SHA1":
-		sum := sha1.Sum(data)
-		item.ChecksumSHA1 = base64.StdEncoding.EncodeToString(sum[:])
+		item.ChecksumSHA1 = value
 	case "SHA256":
-		sum := sha256.Sum256(data)
-		item.ChecksumSHA256 = base64.StdEncoding.EncodeToString(sum[:])
+		item.ChecksumSHA256 = value
+	case "MD5":
+		item.ChecksumMD5 = value
+	case "XXHASH3":
+		item.ChecksumXXHASH3 = value
+	case "XXHASH64":
+		item.ChecksumXXHASH64 = value
+	case "XXHASH128":
+		item.ChecksumXXHASH128 = value
+	case "SHA512":
+		item.ChecksumSHA512 = value
 	}
 	return item
 }
 
 // matchesETag checks if the given header value matches the object's ETag.
 // Supports wildcard "*" and comma-separated ETags.
-func matchesETag(header, etag string) bool {
-	// Handle wildcard
-	if header == "*" {
-		return true
-	}
+func matchesETag(header, etag string) bool { return backend.MatchesETag(header, etag) }
 
-	// Normalize the object's ETag (ensure it has quotes)
-	normalizedETag := etag
-	if !strings.HasPrefix(etag, "\"") {
-		normalizedETag = "\"" + etag + "\""
-	}
-
-	// Handle comma-separated ETags
-	for _, candidate := range strings.Split(header, ",") {
-		candidate = strings.TrimSpace(candidate)
-		// Remove quotes for comparison if present, then compare
-		candidateNormalized := candidate
-		if !strings.HasPrefix(candidate, "\"") {
-			candidateNormalized = "\"" + candidate + "\""
-		}
-		if candidateNormalized == normalizedETag || candidate == etag {
-			return true
-		}
-	}
-
-	return false
+var responseOverrideHeaders = map[string]string{
+	"response-content-type":        "Content-Type",
+	"response-content-disposition": "Content-Disposition",
+	"response-content-language":    "Content-Language",
+	"response-expires":             "Expires",
+	"response-cache-control":       "Cache-Control",
+	"response-content-encoding":    "Content-Encoding",
 }
 
-// applyResponseOverrides applies response header overrides from query parameters.
-// Supported: response-content-type, response-content-disposition, response-content-language,
-// response-expires, response-cache-control, response-content-encoding.
-func applyResponseOverrides(w http.ResponseWriter, r *http.Request) {
-	overrides := map[string]string{
-		"response-content-type":        "Content-Type",
-		"response-content-disposition": "Content-Disposition",
-		"response-content-language":    "Content-Language",
-		"response-expires":             "Expires",
-		"response-cache-control":       "Cache-Control",
-		"response-content-encoding":    "Content-Encoding",
+func validResponseOverrides(w http.ResponseWriter, query url.Values) bool {
+	for name := range query {
+		if strings.HasPrefix(name, "response-") && responseOverrideHeaders[name] == "" {
+			backend.WriteInvalidArgument(
+				w,
+				name,
+				new(query.Get(name)),
+				name+" is not in the set of overridable response headers. Please refer to the S3 API documentation for a complete list of overridable response headers.",
+			)
+			return false
+		}
 	}
-	for param, header := range overrides {
-		if val := r.URL.Query().Get(param); val != "" {
-			w.Header().Set(header, val)
+	return true
+}
+
+func applyResponseOverrides(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	for param, header := range responseOverrideHeaders {
+		if query.Has(param) {
+			w.Header().Set(header, query.Get(param))
 		}
 	}
 }
@@ -814,8 +752,7 @@ func parseRangeHeader(rangeHeader string, size int64) (int64, int64, error) {
 	return first, min(last, size-1), nil
 }
 
-// parseRangeDigits parses a non-empty run of ASCII digits, saturating at
-// math.MaxInt64 so huge positions still compare as past the end.
+// parseRangeDigits rejects non-decimal and overflowing positions as malformed.
 func parseRangeDigits(s string) (int64, bool) {
 	if s == "" {
 		return 0, false
@@ -827,16 +764,117 @@ func parseRangeDigits(s string) (int64, bool) {
 		}
 		d := int64(c - '0')
 		if n > (math.MaxInt64-d)/10 {
-			n = math.MaxInt64
-			continue
+			return 0, false
 		}
 		n = n*10 + d
 	}
 	return n, true
 }
 
+// GET, HEAD and GetObjectAttributes share version lookup and delete-marker semantics.
+func (h *Handler) objectForRead(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) *backend.Object {
+	v := r.URL.Query().Get("versionId")
+	obj, err := h.backend.GetObjectVersion(bucket, key, v)
+	if !errors.Is(err, backend.ErrBucketNotFound) && !validRequestedVersion(w, r, v) {
+		return nil
+	}
+	if err != nil {
+		if h.validateSSECAccess(w, r, nil) {
+			return nil
+		}
+		switch {
+		case err == backend.ErrBucketNotFound:
+			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		case v == "" && !h.checkAccess(r, bucket, "s3:ListBucket", ""):
+			h.writeDeniedOperation(w, r, bucket, "s3:ListBucket", "")
+		case v != "":
+			backend.WriteError(w, 404, "NoSuchVersion", "The specified version does not exist.")
+		default:
+			if h.options.Ceph && r.Method == http.MethodHead {
+				w.Header().Set("x-amz-delete-marker", "false")
+			}
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+		}
+		return nil
+	}
+	if !obj.IsDeleteMarker {
+		return obj
+	}
+	writeMarkerError(w, r, obj, v)
+	return nil
+}
+
+func writeMarkerError(w http.ResponseWriter, r *http.Request, obj *backend.Object, v string) {
+	w.Header().Set("x-amz-delete-marker", "true")
+	w.Header().Set("x-amz-version-id", obj.VersionId)
+	w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
+	if v == "" {
+		backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+	} else {
+		w.Header().Set("Allow", "DELETE")
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				Method:       r.Method,
+				ResourceType: "DeleteMarker",
+			},
+		)
+	}
+}
+
+func validRequestedVersion(w http.ResponseWriter, r *http.Request, v string) bool {
+	if v == "" && r.URL.Query().Has("versionId") {
+		backend.WriteInvalidArgument(w, "versionId", &v, "Version id cannot be the empty string")
+		return false
+	}
+	if !backend.ValidVersionID(v) {
+		backend.WriteInvalidArgument(w, "versionId", &v, "Invalid version id specified")
+		return false
+	}
+	return true
+}
+
+func setReadMetadata(w http.ResponseWriter, obj *backend.Object, part bool) {
+	setMetadataHeaders(w, obj.Metadata)
+	if len(obj.Tags) > 0 {
+		w.Header().Set("x-amz-tagging-count", strconv.Itoa(len(obj.Tags)))
+	}
+	if len(obj.Parts) > 0 && part {
+		w.Header().Set("x-amz-mp-parts-count", strconv.Itoa(len(obj.Parts)))
+	}
+	if obj.CacheControl != "" {
+		w.Header().Set("Cache-Control", obj.CacheControl)
+	}
+	if obj.Expires != "" {
+		w.Header().Set("Expires", obj.Expires)
+	}
+}
+
 // handleObject handles object-level operations.
 func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketName, key string) {
+	query := r.URL.Query()
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		w.Header().Set("Server", "AmazonS3")
+	}
+
+	if query.Has("acl") && query.Has("tagging") {
+		backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
+			Code: "InvalidArgument", Message: "Conflicting query string parameters: acl, tagging",
+			ArgumentName: "ResourceType", ArgumentValue: new("acl"),
+		})
+		return
+	}
+	if strings.IndexByte(key, 0) >= 0 || escapesBucket(key) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	if containsUnreadableURIKeyRune(key) {
 		backend.WriteError(
 			w,
@@ -847,30 +885,81 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		return
 	}
 
-	// GetObjectTorrent is not implemented: minis3 cannot generate torrent
-	// files. Return 404 NoSuchKey (instead of 501) because the s3-tests
-	// suite explicitly accepts that as the "torrent not configured" signal
-	// (see test_get_object_torrent).
-	if r.URL.Query().Has("torrent") && r.Method == http.MethodGet {
-		backend.WriteError(
-			w,
-			http.StatusNotFound,
-			"NoSuchKey",
-			"The specified key does not exist.",
-		)
+	q := r.URL.Query()
+	if q.Has("partNumber") {
+		for _, param := range []string{"torrent", "tagging"} {
+			if q.Has(param) {
+				backend.WriteInvalidArgument(
+					w,
+					"ResourceType",
+					new("partNumber"),
+					"Conflicting query string parameters: partNumber, "+param,
+				)
+				return
+			}
+		}
+	}
+	if r.Method == http.MethodDelete && !h.options.Ceph {
+		for _, sub := range []struct{ name, resource string }{{"acl", "ACL"}, {"retention", "OBJECT_LOCK_RETENTION"}, {"legal-hold", "OBJECT_LOCK_LEGALHOLD"}, {"torrent", "TORRENT"}} {
+			if q.Has(sub.name) {
+				rejectObjectSubresource(w, r, sub.resource)
+				return
+			}
+		}
+	}
+	if q.Has("torrent") && r.Method == http.MethodGet {
+		if !q.Has("versionId") {
+			if _, ok := h.backend.GetBucket(bucketName); !ok {
+				backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+				return
+			}
+		}
+		if h.options.Ceph {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+			return
+		}
+		rejectObjectSubresource(w, r, "TORRENT")
 		return
 	}
 	if r.Method == http.MethodPost &&
 		(r.URL.Query().Has("select") || r.URL.Query().Has("select-type")) {
-		writeNotImplemented(w)
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				Method:       r.Method,
+				ResourceType: "OBJECT",
+			},
+		)
+		return
+	}
+	if query.Has("renameObject") && r.Method == http.MethodPut {
+		h.renameObject(w, r, bucketName, key)
+		return
+	}
+	if query.Has("part") && r.Method == http.MethodGet {
+		h.getUploadPart(w, r, bucketName, key)
+		return
+	}
+	if query.Has("encryption") && r.Method == http.MethodPut {
+		h.updateObjectEncryption(w, r, bucketName, key)
 		return
 	}
 	if isUnsupportedObjectSubresource(r.URL.Query()) {
 		writeNotImplemented(w)
 		return
 	}
+	if query.Has("annotation") {
+		h.handleAnnotation(w, r, bucketName, key)
+		return
+	}
 	// Handle Object Tagging operations
-	if r.URL.Query().Has("tagging") {
+	if q.Has("tagging") {
+		if !h.options.Ceph && !validRequestedVersion(w, r, q.Get("versionId")) {
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.handleGetObjectTagging(w, r, bucketName, key)
@@ -897,23 +986,48 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 	// Handle ACL operations
 	if r.URL.Query().Has("acl") {
+		if b, ok := h.backend.GetBucket(bucketName); ok && b.DirectoryZone != "" {
+			backend.WriteError(w, 501, "NotSupported", "This bucket does not support ACLs")
+			return
+		}
+		v := r.URL.Query().Get("versionId")
+		if !h.options.Ceph && !validRequestedVersion(w, r, v) {
+			return
+		}
+		if obj, err := h.backend.ObjectACLTarget(bucketName, key, v); err == nil {
+			if obj.IsDeleteMarker {
+				writeMarkerError(w, r, obj, v)
+				return
+			}
+			if obj.VersionId != backend.NullVersionId {
+				w.Header().Set("x-amz-version-id", obj.VersionId)
+			}
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.handleGetObjectACL(w, r, bucketName, key)
 		case http.MethodPut:
 			h.handlePutObjectACL(w, r, bucketName, key)
 		default:
-			backend.WriteError(
+			backend.WriteDetailedError(
 				w,
-				http.StatusMethodNotAllowed,
-				"MethodNotAllowed",
-				"The specified method is not allowed against this resource.",
+				405,
+				backend.ErrorResponse{
+					Code:         "MethodNotAllowed",
+					Message:      "The specified method is not allowed against this resource.",
+					Method:       r.Method,
+					ResourceType: "ACL",
+				},
 			)
 		}
 		return
 	}
 
 	// Handle Object Lock Retention operations
+	if !h.options.Ceph && (query.Has("retention") || query.Has("legal-hold")) &&
+		!validRequestedVersion(w, r, query.Get("versionId")) {
+		return
+	}
 	if r.URL.Query().Has("retention") {
 		switch r.Method {
 		case http.MethodGet:
@@ -950,7 +1064,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 
 	// Handle multipart upload operations
-	query := r.URL.Query()
 	if query.Has("uploadId") {
 		uploadId := query.Get("uploadId")
 		switch r.Method {
@@ -996,6 +1109,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 			return
 		}
+		if !h.options.Ceph && !validWriteCondition(w, r) {
+			return
+		}
 		copySource := r.Header.Get("x-amz-copy-source")
 		if copySource != "" {
 			h.handleCopyObject(w, r, bucketName, key, copySource)
@@ -1009,43 +1125,49 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if !h.checkAccessWithContext(r, bucketName, "s3:PutObject", key, backend.PolicyEvalContext{
 			RequestObjectTags: inlineTags,
 		}) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+			h.writeDeniedOperation(w, r, bucketName, "s3:PutObject", key)
 			return
 		}
 
-		var data []byte
-		var err error
-
-		// Check for AWS chunked encoding
+		if !validateRedirect(w, r.Header) {
+			return
+		}
+		opts := storageOptions(r.Header)
+		if !validObjectStorageClass(w, opts.StorageClass) ||
+			!h.options.Ceph && !validateDigestHeaders(w, r) ||
+			!h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), inlineTags) {
+			return
+		}
+		acl := h.newObjectACL(w, r, bucketName, key)
+		if acl == nil {
+			return
+		}
+		if !validBucketKey(w, r.Header) || !validWriteEncryption(w, r, opts) {
+			return
+		}
+		opts, valid := parseObjectLockHeaders(w, r.Header, opts)
+		if !valid || !h.allowCustomerEncryption(w, r, bucketName, key) {
+			return
+		}
 		contentEncoding := r.Header.Get("Content-Encoding")
-		var trailer http.Header
-		if isAWSChunkedEncoding(contentEncoding) {
-			data, trailer, err = decodeAWSChunkedBodyWithTrailer(r.Body)
-		} else {
-			data, err = h.hooks.readAll(r.Body)
-		}
-		if err != nil {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
+		data, trailer, ok := h.readUploadPayload(w, r)
+		if !ok {
 			return
 		}
-		defer func() { _ = r.Body.Close() }()
 
-		// AWS validates the Content-MD5 header when present: malformed
-		// values fail with 400 InvalidDigest, mismatches with 400 BadDigest.
-		// Presence (even with an empty value) is significant, so the header
-		// map is consulted directly instead of Header.Get.
-		if values, present := r.Header["Content-Md5"]; present {
-			headerValue := ""
-			if len(values) > 0 {
-				headerValue = values[0]
-			}
-			if code, msg := validateContentMD5(headerValue, data); code != "" {
-				backend.WriteError(w, http.StatusBadRequest, code, msg)
-				return
-			}
+		if !checkContentMD5Format(w, r, data, true) {
+			return
 		}
-
+		algorithm, code, msg := objectChecksumAlgorithm(r.Header, trailer)
+		if code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return
+		}
 		if code, msg := verifyChecksums(r.Header, trailer, data); code != "" {
+			if h.options.Ceph && code == "InvalidRequest" {
+				code = "BadDigest"
+				msg = "The " + algorithm + " you specified did not match the calculated checksum."
+			}
 			backend.WriteError(w, http.StatusBadRequest, code, msg)
 			return
 		}
@@ -1056,222 +1178,110 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			storedContentEncoding = stripAWSChunkedContentEncoding(contentEncoding)
 		}
 
-		existingObj, getObjErr := h.backend.GetObject(bucketName, key)
-		bucketExists := !errors.Is(getObjErr, backend.ErrBucketNotFound)
-		objectExists := getObjErr == nil && existingObj != nil && !existingObj.IsDeleteMarker
-		if ifMatch := r.Header.Get("If-Match"); ifMatch != "" && bucketExists {
-			if !objectExists {
+		if raw := r.Header.Get("x-amz-write-offset-bytes"); raw != "" {
+			offset, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || offset < 0 {
+				invalidObjectArgument(w, "x-amz-write-offset-bytes", "Invalid write offset.", &raw)
+				return
+			}
+			if !strings.HasSuffix(bucketName, "--x-s3") {
 				backend.WriteError(
 					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
+					400,
+					"InvalidRequest",
+					"Write offset is only supported for directory buckets.",
 				)
 				return
 			}
-			if !matchesETag(ifMatch, existingObj.ETag) {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
-				)
-				return
-			}
+			opts.WriteOffset = &offset
 		}
-		if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" && bucketExists {
-			if objectExists && matchesETag(ifNoneMatch, existingObj.ETag) {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
-				)
-				return
-			}
-		}
-
-		if errCode, errMsg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
-
-		opts := backend.PutObjectOptions{
-			ContentType:        r.Header.Get("Content-Type"),
-			Metadata:           extractMetadata(r),
-			CacheControl:       r.Header.Get("Cache-Control"),
-			Expires:            parseExpires(r.Header.Get("Expires")),
-			ContentEncoding:    storedContentEncoding,
-			ContentLanguage:    r.Header.Get("Content-Language"),
-			ContentDisposition: r.Header.Get("Content-Disposition"),
-			Tags:               inlineTags,
-		}
-
-		// Extract Object Lock headers
-		if lockMode := r.Header.Get("x-amz-object-lock-mode"); lockMode != "" {
-			opts.RetentionMode = lockMode
-		}
-		if retainUntil := r.Header.Get("x-amz-object-lock-retain-until-date"); retainUntil != "" {
-			t, err := backend.ParseRetainUntilDate(retainUntil)
-			if err != nil {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Invalid x-amz-object-lock-retain-until-date header. Expected RFC3339 format.",
-				)
-				return
-			}
-			t = t.UTC().Truncate(time.Second)
-			opts.RetainUntilDate = &t
-		}
-		if legalHold := r.Header.Get("x-amz-object-lock-legal-hold"); legalHold != "" {
-			opts.LegalHoldStatus = legalHold
-		}
-
-		// Extract Storage Class header
-		if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
-			if code, msg := validateStorageClass(storageClass); code != "" {
-				backend.WriteError(w, http.StatusBadRequest, code, msg)
-				return
-			}
-			opts.StorageClass = storageClass
-		}
-
-		// Validate Server-Side Encryption headers
-		if errCode, errMsg := validateSSEHeaders(r); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
-
-		// Extract Server-Side Encryption headers
-		if sse := r.Header.Get("x-amz-server-side-encryption"); sse != "" {
-			opts.ServerSideEncryption = sse
-		}
-		if sseKmsKeyId := r.Header.Get(
-			"x-amz-server-side-encryption-aws-kms-key-id",
-		); sseKmsKeyId != "" {
-			opts.SSEKMSKeyId = sseKmsKeyId
-		}
-		// SSE-C headers
-		if sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm"); sseCA != "" {
-			opts.SSECustomerAlgorithm = sseCA
-		}
-		if sseCKMD5 := r.Header.Get(
-			"x-amz-server-side-encryption-customer-key-md5",
-		); sseCKMD5 != "" {
-			opts.SSECustomerKeyMD5 = sseCKMD5
-		}
-
-		// Extract Website Redirect Location header
-		if redirect := r.Header.Get("x-amz-website-redirect-location"); redirect != "" {
-			opts.WebsiteRedirectLocation = redirect
-		}
-
-		// Extract Checksum Algorithm and checksum values
-		// AWS SDK v2 sends x-amz-sdk-checksum-algorithm (with "sdk"), S3 API uses x-amz-checksum-algorithm
-		checksumAlgo := r.Header.Get("x-amz-checksum-algorithm")
-		if checksumAlgo == "" {
-			checksumAlgo = r.Header.Get("x-amz-sdk-checksum-algorithm")
-		}
-		// Also infer from x-amz-trailer header (e.g. "x-amz-checksum-crc32c")
-		if checksumAlgo == "" {
-			if trailer := r.Header.Get("x-amz-trailer"); trailer != "" {
-				checksumAlgo = inferChecksumAlgorithmFromTrailer(trailer)
-			}
-		}
-		if checksumAlgo != "" {
-			opts.ChecksumAlgorithm = checksumAlgo
-		}
-		if v := r.Header.Get("x-amz-checksum-crc32"); v != "" {
-			opts.ChecksumCRC32 = v
-		}
-		if v := r.Header.Get("x-amz-checksum-crc32c"); v != "" {
-			opts.ChecksumCRC32C = v
-		}
-		if v := r.Header.Get("x-amz-checksum-crc64nvme"); v != "" {
-			opts.ChecksumCRC64NVME = v
-		}
-		if v := r.Header.Get("x-amz-checksum-sha1"); v != "" {
-			opts.ChecksumSHA1 = v
-		}
-		if v := r.Header.Get("x-amz-checksum-sha256"); v != "" {
-			opts.ChecksumSHA256 = v
-		}
-
-		requestOwner := h.requesterOwner(r)
-		bucketOwner := h.bucketOwner(bucketName)
-		bucketOwnership := backend.ObjectOwnershipObjectWriter
-		if bucket, ok := h.backend.GetBucket(bucketName); ok && bucket.ObjectOwnership != "" {
-			bucketOwnership = bucket.ObjectOwnership
-		}
-		grantHeadersPresent := r.Header.Get("x-amz-grant-full-control") != "" ||
-			r.Header.Get("x-amz-grant-read") != "" ||
-			r.Header.Get("x-amz-grant-write") != "" ||
-			r.Header.Get("x-amz-grant-read-acp") != "" ||
-			r.Header.Get("x-amz-grant-write-acp") != ""
-		if strings.EqualFold(bucketOwnership, backend.ObjectOwnershipBucketOwnerEnforced) &&
-			(grantHeadersPresent ||
-				(r.Header.Get("x-amz-acl") != "" &&
-					!strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)))) {
+		opts.IfMatch = r.Header.Get("If-Match")
+		opts.IfNoneMatch = r.Header.Get("If-None-Match")
+		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") &&
+			r.Header.Get("Content-MD5") == "" &&
+			!hasWriteChecksum(r.Header, trailer) {
 			backend.WriteError(
 				w,
-				http.StatusBadRequest,
-				"AccessControlListNotSupported",
-				"The bucket does not allow ACLs",
+				400,
+				"InvalidRequest",
+				"Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters",
 			)
 			return
 		}
-		switch bucketOwnership {
-		case backend.ObjectOwnershipBucketOwnerEnforced:
-			opts.Owner = bucketOwner
-		case backend.ObjectOwnershipBucketOwnerPreferred:
-			if strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)) {
-				opts.Owner = bucketOwner
-			} else {
-				opts.Owner = requestOwner
-			}
-		default:
-			opts.Owner = requestOwner
-		}
-		aclOwner := opts.Owner
-		if aclOwner == nil {
-			aclOwner = requestOwner
-		}
-		requestedACL := backend.NewDefaultACLForOwner(aclOwner)
-		headerACL, aclErr := aclFromGrantHeaders(r, requestOwner)
-		if aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
+		opts.ContentType = r.Header.Get("Content-Type")
+		opts.ContentTypeSet = r.Header.Values("Content-Type") != nil
+		opts.Metadata = extractMetadata(r)
+		if !validateMetadata(w, opts.Metadata) || !validSystemMetadata(w, r.Header) {
 			return
 		}
-		if headerACL != nil {
-			requestedACL = headerACL
-		} else if cannedACL := r.Header.Get("x-amz-acl"); cannedACL != "" {
-			if !backend.IsValidCannedACL(cannedACL) {
+		opts.CacheControl = r.Header.Get("Cache-Control")
+		opts.Expires = expiresHeader(r.Header.Get("Expires"))
+		opts.ContentEncoding = storedContentEncoding
+		opts.ContentLanguage = r.Header.Get("Content-Language")
+		opts.ContentDisposition = r.Header.Get("Content-Disposition")
+		opts.Tags = inlineTags
+		opts.ChecksumAlgorithm = algorithm
+
+		opts.Owner, opts.ACL = acl.Owner, acl
+		if !h.resolveObjectKMS(
+			w,
+			r,
+			bucketName,
+			key,
+			&opts.ServerSideEncryption,
+			&opts.SSEKMSKeyId,
+			opts.SSECustomerAlgorithm,
+			&opts.KMSSettings,
+		) {
+			return
+		}
+		obj, err := h.hooks.putObject(h, bucketName, key, data, opts)
+		if err != nil {
+			switch {
+			case errors.Is(err, backend.ErrInvalidWriteOffset):
 				backend.WriteError(
 					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Invalid canned ACL.",
+					400,
+					"InvalidWriteOffset",
+					"The write offset value that you specified does not match the current object size.",
+				)
+				return
+			case errors.Is(err, backend.ErrTooManyParts):
+				backend.WriteError(
+					w,
+					400,
+					"TooManyParts",
+					"You have attempted to add more parts than the maximum of 10000.",
+				)
+				return
+			case errors.Is(err, backend.ErrEncryptionMismatch):
+				backend.WriteError(
+					w,
+					400,
+					"EncryptionTypeMismatch",
+					"The existing object was created with a different encryption type. Subsequent write requests must include the appropriate encryption parameters in the request or while creating the session.",
 				)
 				return
 			}
-			requestedACL = backend.CannedACLToPolicyForOwner(cannedACL, aclOwner, bucketOwner)
-		}
-		config := h.getBucketPublicAccessBlock(bucketName)
-		if config != nil && config.BlockPublicAcls && isPublicACL(requestedACL) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-
-		obj, err := h.hooks.putObject(h, bucketName, key, data, opts)
-		if err != nil {
+			if errors.Is(err, backend.ErrObjectNotFound) {
+				backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+				return
+			}
+			if errors.Is(err, backend.ErrPreconditionFailed) {
+				backend.WriteError(
+					w,
+					412,
+					"PreconditionFailed",
+					"At least one of the pre-conditions you specified did not hold",
+				)
+				return
+			}
 			if errors.Is(err, backend.ErrInvalidRequest) {
 				backend.WriteError(
 					w,
 					http.StatusBadRequest,
 					"InvalidRequest",
-					"Bucket is missing Object Lock Configuration",
+					"Bucket is missing ObjectLockConfiguration",
 				)
 				return
 			}
@@ -1292,125 +1302,60 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			)
 			return
 		}
-		if !strings.EqualFold(bucketOwnership, backend.ObjectOwnershipBucketOwnerEnforced) {
-			if err := h.hooks.putObjectACL(
-				h,
-				bucketName,
-				key,
-				obj.VersionId,
-				requestedACL,
-			); err != nil {
-				if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-					backend.WriteError(
-						w,
-						http.StatusBadRequest,
-						"AccessControlListNotSupported",
-						"The bucket does not allow ACLs",
-					)
-				} else {
-					backend.WriteError(
-						w,
-						http.StatusInternalServerError,
-						"InternalError",
-						err.Error(),
-					)
-				}
-				return
-			}
+
+		if opts.WriteOffset != nil {
+			w.Header().Set("x-amz-object-size", strconv.FormatInt(obj.Size, 10))
 		}
 		w.Header().Set("ETag", obj.ETag)
 		// Add version ID header if versioning is enabled
 		if obj.VersionId != backend.NullVersionId {
 			w.Header().Set("x-amz-version-id", obj.VersionId)
 		}
-		// Return SSE headers
-		if obj.ServerSideEncryption != "" {
-			w.Header().Set("x-amz-server-side-encryption", obj.ServerSideEncryption)
-		}
-		if obj.SSEKMSKeyId != "" {
-			w.Header().Set("x-amz-server-side-encryption-aws-kms-key-id", obj.SSEKMSKeyId)
-		}
+		setEncryptionHeaders(w, obj)
 		h.setLifecycleExpirationHeader(w, bucketName, key, obj)
 		// Return checksum headers for PutObject response
 		setChecksumResponseHeaders(w, obj)
 		w.WriteHeader(http.StatusOK)
 
-	case http.MethodGet:
-		versionId := r.URL.Query().Get("versionId")
-
-		// Reject SSE write-headers on read operations
-		if r.Header.Get("x-amz-server-side-encryption") != "" {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-				"x-amz-server-side-encryption header is not applicable to GET requests.")
+	case http.MethodGet, http.MethodHead:
+		if !validResponseOverrides(w, query) {
 			return
 		}
-
-		var obj *backend.Object
-		var err error
-
-		if versionId != "" {
-			obj, err = h.backend.GetObjectVersion(bucketName, key, versionId)
-		} else {
-			obj, err = h.backend.GetObject(bucketName, key)
-		}
-
-		if err != nil {
-			if errors.Is(err, backend.ErrBucketNotFound) {
-				backend.WriteError(
+		var partNumber int
+		if query.Has("partNumber") {
+			value := query.Get("partNumber")
+			var err error
+			partNumber, err = strconv.Atoi(value)
+			if err != nil || partNumber < 1 || partNumber > 10000 {
+				backend.WriteInvalidArgument(
 					w,
-					http.StatusNotFound,
-					"NoSuchBucket",
-					"The specified bucket does not exist.",
-				)
-			} else if errors.Is(err, backend.ErrVersionNotFound) {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchVersion",
-					"The specified version does not exist.",
-				)
-			} else {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
-			}
-			return
-		}
-
-		// Check if this is a DeleteMarker
-		if obj.IsDeleteMarker {
-			w.Header().Set("x-amz-delete-marker", "true")
-			if obj.VersionId != backend.NullVersionId {
-				w.Header().Set("x-amz-version-id", obj.VersionId)
-			}
-			if versionId != "" {
-				// AWS: addressing a delete marker by version ID is 405
-				// MethodNotAllowed with its Last-Modified time.
-				w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-				backend.WriteError(
-					w,
-					http.StatusMethodNotAllowed,
-					"MethodNotAllowed",
-					"The specified method is not allowed against this resource.",
+					"partNumber",
+					&value,
+					"Part number must be an integer between 1 and 10000, inclusive",
 				)
 				return
 			}
-			// Return 404 NoSuchKey when latest version is a delete marker
-			backend.WriteError(
+		}
+		// Reject SSE write-headers on read operations
+		if r.Header.Get("x-amz-server-side-encryption") != "" {
+			invalidObjectArgument(
 				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
+				encryptionHeader,
+				"x-amz-server-side-encryption header is not supported for this operation.",
+				new(r.Header.Get(encryptionHeader)),
 			)
+			return
+		}
+
+		obj := h.objectForRead(w, r, bucketName, key)
+		if obj == nil {
 			return
 		}
 		// Archived objects require restore before GET.
 		// AWS returns 403 InvalidObjectState for GetObject on archived
 		// objects without a valid restore, regardless of read-through.
-		if isArchivedStorageClass(obj.StorageClass) && !isObjectRestored(obj) {
+		if r.Method == http.MethodGet && isArchivedStorageClass(obj.StorageClass) &&
+			!isObjectRestored(obj) {
 			if backend.CloudAllowReadThrough() {
 				restoreDays := backend.CloudReadThroughRestoreDays()
 				if restoreDays < 2 {
@@ -1422,67 +1367,158 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 					r.URL.Query().Get("versionId"),
 					restoreDays,
 				)
-				backend.WriteError(
-					w,
-					http.StatusForbidden,
-					"InvalidObjectState",
-					"The operation is not valid for the object's storage class",
-				)
+			}
+			backend.WriteDetailedError(w, http.StatusForbidden, backend.ErrorResponse{
+				Code: "InvalidObjectState", StorageClass: obj.StorageClass,
+				Message: "The operation is not valid for the object's storage class",
+			})
+			return
+		}
+
+		checksumMode := r.Header.Get("x-amz-checksum-mode")
+		if checksumMode != "" && !strings.EqualFold(checksumMode, "ENABLED") {
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			backend.WriteError(
 				w,
-				http.StatusForbidden,
-				"InvalidObjectState",
-				"The operation is not valid for the object's storage class",
+				http.StatusBadRequest,
+				"InvalidRequest",
+				"Value for x-amz-checksum-mode header is invalid.",
+			)
+			return
+		}
+		var part *backend.ObjectPart
+		var start int64
+		size := obj.Size
+		data := obj.Body()
+		partial := query.Has("partNumber")
+		rangeHeader := r.Header.Get("Range")
+		if partial && rangeHeader != "" {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Cannot specify both Range header and partNumber query parameter",
 			)
 			return
 		}
 
-		// Check PartNumber validity before SSE-C access (invalid part takes priority)
-		if partNumberStr := r.URL.Query().Get("partNumber"); partNumberStr != "" {
-			if r.Header.Get("Range") != "" {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidRequest",
-					"Cannot specify both Range header and partNumber query parameter.")
-				return
-			}
-			partNumber, parseErr := strconv.Atoi(partNumberStr)
-			if parseErr != nil || partNumber < 1 {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-					"Part number must be a positive integer.")
-				return
-			}
-			_, _, _, found := getPartData(obj, partNumber)
-			if !found {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidPart",
-					"The requested part number is not valid.")
-				return
-			}
-		}
-
-		// Validate SSE-C access
-		if validateSSECAccess(w, r, obj) {
+		if obj.SSEKMSKeyId != "" && r.URL.Query().Has("Signature") {
+			backend.WriteInvalidArgument(
+				w,
+				"Authorization",
+				nil,
+				"Requests specifying Server Side Encryption with AWS KMS managed keys require AWS Signature Version 4.",
+			)
 			return
 		}
+		if r.Method == http.MethodGet && obj.SSEKMSKeyId != "" {
+			if _, ok := h.usableKey(w, r, obj.SSEKMSKeyId); !ok {
+				return
+			}
+		}
+		var partFound bool
+		if partial {
+			data, size, part, partFound = getPartData(obj, partNumber)
+			// RGW rejects a missing part before checking the customer key.
+			// Its InvalidPart response carries no part count or object size.
+			if !partFound && h.options.Ceph {
+				backend.WriteError(w, 400, "InvalidPart", "The specified part could not be found.")
+				return
+			}
+		}
+		// HEAD with partNumber does not disclose an encrypted object's
+		// part inventory to a caller without the customer key.
+		if partial && r.Method == http.MethodHead && obj.SSECustomerAlgorithm != "" &&
+			!hasCustomerKeyHeaders(r.Header) {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+			return
+		}
+		// Authenticate before conditional and range responses can disclose
+		// metadata, object size, or part counts.
+		if obj.SSECustomerAlgorithm != "" && h.validateSSECAccess(w, r, obj) {
+			return
+		}
+
+		exposeVersion := h.exposeObjectVersion(bucketName, obj.VersionId)
 
 		// Evaluate conditional headers before returning content
 		condResult := evaluateConditionalHeaders(r, obj)
 		if condResult.ShouldReturn {
 			w.Header().Set("ETag", obj.ETag)
 			w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-			if obj.VersionId != backend.NullVersionId {
+			if exposeVersion {
 				w.Header().Set("x-amz-version-id", obj.VersionId)
 			}
 			if condResult.StatusCode == http.StatusPreconditionFailed {
-				backend.WriteError(
+				condition := "If-Match"
+				if r.Header.Get("If-Match") == "" {
+					condition = "If-Unmodified-Since"
+				}
+				backend.WriteDetailedError(
 					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
+					412,
+					backend.ErrorResponse{
+						Code:      "PreconditionFailed",
+						Condition: condition,
+						Message:   "At least one of the pre-conditions you specified did not hold",
+					},
 				)
 				return
 			}
+			setReadMetadata(w, obj, query.Has("partNumber"))
+			applyResponseOverrides(w, r)
 			w.WriteHeader(condResult.StatusCode)
+			return
+		}
+
+		if partial {
+			if !partFound {
+				backend.WriteDetailedError(
+					w,
+					http.StatusRequestedRangeNotSatisfiable,
+					backend.ErrorResponse{
+						Code:                "InvalidPartNumber",
+						Message:             "The requested partnumber is not satisfiable",
+						PartNumberRequested: partNumber,
+						ActualPartCount:     max(1, len(obj.Parts)),
+					},
+				)
+				return
+			}
+			// An empty object has no byte range to advertise for part 1.
+			partial = size > 0
+			for _, p := range obj.Parts {
+				if p.PartNumber == partNumber {
+					break
+				}
+				start += p.Size
+			}
+		} else if rangeHeader != "" && ifRangeMatches(r, obj) {
+			first, last, rangeErr := parseRangeHeader(rangeHeader, obj.Size)
+			if errors.Is(rangeErr, backend.ErrInvalidRange) {
+				backend.WriteDetailedError(
+					w,
+					http.StatusRequestedRangeNotSatisfiable,
+					backend.ErrorResponse{
+						Code: "InvalidRange", Message: "The requested range is not satisfiable",
+						RangeRequested: rangeHeader, ActualObjectSize: &obj.Size,
+					},
+				)
+				return
+			}
+			if rangeErr == nil {
+				start, size, partial = first, last-first+1, true
+				data = data.Slice(first, last+1)
+			}
+		}
+
+		// For plain objects, S3 evaluates conditions and ranges before
+		// reporting that customer key headers do not apply.
+		if obj.SSECustomerAlgorithm == "" && h.validateSSECAccess(w, r, obj) {
 			return
 		}
 
@@ -1491,21 +1527,17 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		w.Header().Set("Content-Type", obj.ContentType)
 		w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
 		w.Header().Set("Accept-Ranges", "bytes")
-		if obj.VersionId != backend.NullVersionId {
+		if exposeVersion {
 			w.Header().Set("x-amz-version-id", obj.VersionId)
 		}
-		// Return checksum headers only when ChecksumMode is ENABLED and not a Range request.
-		// S3 does not return object-level checksums for range (partial) responses.
-		checksumMode := r.Header.Get("x-amz-checksum-mode")
-		if strings.EqualFold(checksumMode, "ENABLED") && r.Header.Get("Range") == "" {
-			setChecksumResponseHeaders(w, obj)
-		}
-		// Set optional headers if present
-		if obj.CacheControl != "" {
-			w.Header().Set("Cache-Control", obj.CacheControl)
-		}
-		if obj.Expires != nil {
-			w.Header().Set("Expires", obj.Expires.Format(http.TimeFormat))
+		if checksumMode != "" {
+			switch {
+			case part != nil && (obj.ChecksumType == "COMPOSITE" || h.options.Ceph && part.Size != obj.Size):
+				setPartChecksumResponseHeaders(w, obj.ChecksumType, part)
+			case part != nil && part.Size == obj.Size,
+				part == nil && (!partial || query.Has("partNumber")):
+				setChecksumResponseHeaders(w, obj)
+			}
 		}
 		if obj.ContentEncoding != "" {
 			w.Header().Set("Content-Encoding", obj.ContentEncoding)
@@ -1516,14 +1548,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if obj.ContentDisposition != "" {
 			w.Header().Set("Content-Disposition", obj.ContentDisposition)
 		}
-		// Set custom metadata headers
-		setMetadataHeaders(w, obj.Metadata)
+		setReadMetadata(w, obj, query.Has("partNumber"))
 		// Set Object Lock headers
 		setObjectLockHeaders(w, obj)
 		// Set StorageClass and SSE headers
 		setStorageAndEncryptionHeaders(w, obj)
 		// Set x-amz-restore header for archived objects
 		setRestoreHeader(w, obj)
+		if obj.ReplicationStatus != "" {
+			w.Header().Set("x-amz-replication-status", obj.ReplicationStatus)
+		}
 		h.setLifecycleExpirationHeader(w, bucketName, key, obj)
 		// Set Website Redirect Location header
 		if obj.WebsiteRedirectLocation != "" {
@@ -1533,56 +1567,23 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		// Apply response header overrides from query parameters
 		applyResponseOverrides(w, r)
 
-		// Set tagging count header
-		if len(obj.Tags) > 0 {
-			w.Header().Set("x-amz-tagging-count", fmt.Sprintf("%d", len(obj.Tags)))
-		}
-
-		// Set parts count header for multipart objects
-		if len(obj.Parts) > 0 {
-			w.Header().Set("x-amz-mp-parts-count", fmt.Sprintf("%d", len(obj.Parts)))
-		}
-
-		// Handle PartNumber query parameter
-		if partNumberStr := r.URL.Query().Get("partNumber"); partNumberStr != "" {
-			partNumber, _ := strconv.Atoi(partNumberStr)
-			partData, partSize, partInfo, _ := getPartData(obj, partNumber)
-			setPartChecksumResponseHeaders(w, obj.ChecksumType, partInfo)
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", partSize))
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		if partial {
+			w.Header().
+				Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+size-1, obj.Size))
 			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(partData)
-			return
+		} else {
+			w.WriteHeader(http.StatusOK)
 		}
-
-		// Handle Range request
-		rangeHeader := r.Header.Get("Range")
-		start, end, rangeErr := parseRangeHeader(rangeHeader, obj.Size)
-		if rangeHeader != "" && !errors.Is(rangeErr, errRangeIgnored) && ifRangeMatches(r, obj) {
-			if rangeErr != nil {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", obj.Size))
-				backend.WriteError(
-					w,
-					http.StatusRequestedRangeNotSatisfiable,
-					"InvalidRange",
-					"The requested range is not satisfiable.",
-				)
-				return
-			}
-
-			contentLength := end - start + 1
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, obj.Size))
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", contentLength))
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(obj.Data[start : end+1])
-			return
+		if r.Method == http.MethodGet {
+			_, _ = data.WriteTo(w)
 		}
-
-		// Normal full object response
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
-		_, _ = w.Write(obj.Data)
 
 	case http.MethodDelete:
 		versionId := r.URL.Query().Get("versionId")
+		if !h.options.Ceph && !validRequestedVersion(w, r, versionId) {
+			return
+		}
 		if versionId != "" && !h.mfaDeleteSatisfied(r, bucketName) {
 			backend.WriteError(
 				w,
@@ -1592,34 +1593,47 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			)
 			return
 		}
-		var conditionalObj *backend.Object
-		if versionId != "" {
-			conditionalObj, _ = h.backend.GetObjectVersion(bucketName, key, versionId)
-		} else {
-			conditionalObj = h.backend.DeletePreconditionTarget(bucketName, key)
-		}
-		if status, code, msg := evaluateDeletePreconditions(r, conditionalObj); status != 0 {
-			backend.WriteError(w, status, code, msg)
+		if !h.validDeleteBypass(w, r, bucketName) || !h.validDeleteConditions(w, r, bucketName) {
 			return
 		}
-		bypassGovernance := h.bypassGovernanceAllowed(r, bucketName, key)
-		var result *backend.DeleteObjectVersionResult
-		var err error
-
-		if versionId != "" {
-			result, err = h.backend.DeleteObjectVersion(
-				bucketName,
-				key,
-				versionId,
-				bypassGovernance,
-			)
-		} else {
-			result, err = h.backend.DeleteObject(bucketName, key, bypassGovernance)
+		var check func(*backend.Object) error
+		if len(r.Header.Values("If-Match")) > 0 || r.Header.Get("x-amz-if-match-size") != "" ||
+			r.Header.Get("x-amz-if-match-last-modified-time") != "" {
+			check = func(obj *backend.Object) error {
+				if obj == nil && h.options.Ceph {
+					return nil
+				}
+				if obj == nil && strings.HasSuffix(bucketName, "--x-s3") {
+					return &deleteConditionError{
+						404,
+						"NoSuchKey",
+						"The specified key does not exist.",
+					}
+				}
+				if status, code, msg := evaluateDeletePreconditions(r, obj); status != 0 {
+					return &deleteConditionError{status, code, msg}
+				}
+				return nil
+			}
 		}
-
+		bypass, allowed := h.authorizeBypass(w, r, bucketName, key)
+		if !allowed {
+			return
+		}
+		result, err := h.backend.DeleteObjectChecked(
+			bucketName,
+			key,
+			versionId,
+			bypass,
+			check,
+		)
+		if failure, ok := err.(*deleteConditionError); ok {
+			backend.WriteError(w, failure.status, failure.code, failure.message)
+			return
+		}
 		if err != nil {
 			if errors.Is(err, backend.ErrObjectLocked) {
-				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+				backend.WriteError(w, http.StatusForbidden, "AccessDenied", objectLockedMessage)
 				return
 			}
 			if errors.Is(err, backend.ErrBucketNotFound) {
@@ -1651,7 +1665,8 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		// Set response headers based on result
 		if result != nil {
-			if result.VersionId != "" && result.VersionId != backend.NullVersionId {
+			if result.VersionId != "" &&
+				(result.IsDeleteMarker || result.VersionId != backend.NullVersionId || versionId != "") {
 				w.Header().Set("x-amz-version-id", result.VersionId)
 			}
 			if result.IsDeleteMarker {
@@ -1659,162 +1674,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
-
-	case http.MethodHead:
-		versionId := r.URL.Query().Get("versionId")
-
-		// Reject SSE write-headers on read operations
-		if r.Header.Get("x-amz-server-side-encryption") != "" {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-				"x-amz-server-side-encryption header is not applicable to HEAD requests.")
-			return
-		}
-
-		var obj *backend.Object
-		var err error
-
-		if versionId != "" {
-			obj, err = h.backend.GetObjectVersion(bucketName, key, versionId)
-		} else {
-			obj, err = h.backend.GetObject(bucketName, key)
-		}
-
-		if err != nil {
-			if errors.Is(err, backend.ErrObjectNotFound) {
-				w.Header().Set("x-amz-delete-marker", "false")
-			}
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-
-		// Check if this is a DeleteMarker
-		if obj.IsDeleteMarker {
-			w.Header().Set("x-amz-delete-marker", "true")
-			if obj.VersionId != backend.NullVersionId {
-				w.Header().Set("x-amz-version-id", obj.VersionId)
-			}
-			if versionId != "" {
-				// AWS: HEAD on a delete marker version is 405.
-				w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-				w.WriteHeader(http.StatusMethodNotAllowed)
-				return
-			}
-			// Return 404 when latest version is a delete marker
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		// HEAD does not trigger read-through restore; it reflects current archive state.
-
-		// Validate SSE-C access
-		if validateSSECAccess(w, r, obj) {
-			return
-		}
-
-		// Evaluate conditional headers before returning metadata
-		condResult := evaluateConditionalHeaders(r, obj)
-		if condResult.ShouldReturn {
-			w.Header().Set("ETag", obj.ETag)
-			w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-			if obj.VersionId != backend.NullVersionId {
-				w.Header().Set("x-amz-version-id", obj.VersionId)
-			}
-			if condResult.StatusCode == http.StatusPreconditionFailed {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
-				)
-				return
-			}
-			w.WriteHeader(condResult.StatusCode)
-			return
-		}
-
-		w.Header().Set("ETag", obj.ETag)
-		w.Header().Set("Content-Type", obj.ContentType)
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
-		w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-		w.Header().Set("Accept-Ranges", "bytes")
-		if obj.VersionId != backend.NullVersionId {
-			w.Header().Set("x-amz-version-id", obj.VersionId)
-		}
-		// Return checksum headers only when ChecksumMode is ENABLED
-		checksumMode := r.Header.Get("x-amz-checksum-mode")
-		if strings.EqualFold(checksumMode, "ENABLED") {
-			setChecksumResponseHeaders(w, obj)
-		}
-		// Set optional headers if present
-		if obj.CacheControl != "" {
-			w.Header().Set("Cache-Control", obj.CacheControl)
-		}
-		if obj.Expires != nil {
-			w.Header().Set("Expires", obj.Expires.Format(http.TimeFormat))
-		}
-		if obj.ContentEncoding != "" {
-			w.Header().Set("Content-Encoding", obj.ContentEncoding)
-		}
-		if obj.ContentLanguage != "" {
-			w.Header().Set("Content-Language", obj.ContentLanguage)
-		}
-		if obj.ContentDisposition != "" {
-			w.Header().Set("Content-Disposition", obj.ContentDisposition)
-		}
-		// Set custom metadata headers
-		setMetadataHeaders(w, obj.Metadata)
-		// Set Object Lock headers
-		setObjectLockHeaders(w, obj)
-		// Set StorageClass and SSE headers
-		setStorageAndEncryptionHeaders(w, obj)
-		// Set x-amz-restore header for archived objects
-		setRestoreHeader(w, obj)
-		h.setLifecycleExpirationHeader(w, bucketName, key, obj)
-		// Set Website Redirect Location header
-		if obj.WebsiteRedirectLocation != "" {
-			w.Header().Set("x-amz-website-redirect-location", obj.WebsiteRedirectLocation)
-		}
-
-		// Set tagging count header
-		if len(obj.Tags) > 0 {
-			w.Header().Set("x-amz-tagging-count", fmt.Sprintf("%d", len(obj.Tags)))
-		}
-
-		// Set parts count header for multipart objects
-		if len(obj.Parts) > 0 {
-			w.Header().Set("x-amz-mp-parts-count", fmt.Sprintf("%d", len(obj.Parts)))
-		}
-
-		// Handle PartNumber query parameter
-		if partNumberStr := r.URL.Query().Get("partNumber"); partNumberStr != "" {
-			partNumber, err := strconv.Atoi(partNumberStr)
-			if err != nil || partNumber < 1 {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Part number must be a positive integer.",
-				)
-				return
-			}
-			_, partSize, partInfo, found := getPartData(obj, partNumber)
-			if !found {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidPart",
-					"The requested part number is not valid.",
-				)
-				return
-			}
-			setPartChecksumResponseHeaders(w, obj.ChecksumType, partInfo)
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", partSize))
-			w.WriteHeader(http.StatusPartialContent)
-			return
-		}
-
-		// Apply response header overrides from query parameters
-		applyResponseOverrides(w, r)
-		w.WriteHeader(http.StatusOK)
 
 	default:
 		backend.WriteError(
@@ -1826,13 +1685,29 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 }
 
-func containsUnreadableURIKeyRune(key string) bool {
-	for _, r := range key {
-		if unicode.IsControl(r) {
-			return true
+// Relative components are literal parts of an S3 key, but the cumulative
+// number of parent segments must never exceed the number of child segments.
+func escapesBucket(key string) bool {
+	depth := 0
+	for part := range strings.SplitSeq(key, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if depth == 0 {
+				return true
+			}
+			depth--
+		default:
+			depth++
 		}
 	}
 	return false
+}
+
+func containsUnreadableURIKeyRune(key string) bool {
+	// Percent-encoded object keys can contain controls such as tab and LF.
+	// XML 1.0 applies its own character restrictions to DeleteObjects.
+	return strings.IndexByte(key, 0) >= 0 || !utf8.ValidString(key)
 }
 
 func (h *Handler) existingObjectTagsForPolicy(
@@ -1882,46 +1757,13 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	}
 	defer func() { _ = r.Body.Close() }()
 
-	var deleteReq backend.DeleteRequest
-	if err := xml.Unmarshal(body, &deleteReq); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
+	if !validateObjectPayload(w, r, body) {
 		return
 	}
 
-	if len(deleteReq.Objects) == 0 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
+	deleteReq, ok := h.decodeDeleteRequest(w, r, bucketName, body)
+	if !ok {
 		return
-	}
-	if len(deleteReq.Objects) > 1000 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
-		return
-	}
-	// An entry without a key rejects the whole request: nothing is deleted.
-	for _, obj := range deleteReq.Objects {
-		if obj.Key == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"UserKeyMustBeSpecified",
-				"User key must be specified.",
-			)
-			return
-		}
 	}
 	loggedKeys := make([]string, 0, len(deleteReq.Objects))
 	for _, obj := range deleteReq.Objects {
@@ -1949,7 +1791,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 
 	// Each key is authorized on its own, like a single DeleteObject; denied
 	// keys fail individually with AccessDenied.
-	var accessDenied []backend.ObjectIdentifier
+	var failures []backend.DeleteError
 	authorized := deleteReq.Objects[:0:0]
 	bypassGovernance := strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true")
 	for _, obj := range deleteReq.Objects {
@@ -1960,12 +1802,57 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		if !h.checkAccessWithContext(r, bucketName, action, obj.Key, backend.PolicyEvalContext{
 			ExistingObjectTags: h.existingObjectTagsForPolicy(bucketName, obj.Key, obj.VersionId),
 		}) {
-			accessDenied = append(accessDenied, obj)
+			failures = append(
+				failures,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "AccessDenied",
+					Message:   h.operationDenial(r, bucketName, action, obj.Key),
+				},
+			)
+			continue
+		}
+		if !h.options.Ceph && obj.ETag != "" && obj.VersionId != "" {
+			failures = append(failures, backend.DeleteError{
+				Key:       obj.Key,
+				VersionId: obj.VersionId,
+				Code:      "NotImplemented",
+				Message:   "A form field you provided implies functionality that is not implemented",
+			})
+			continue
+		}
+		if !h.options.Ceph && !backend.ValidVersionID(obj.VersionId) {
+			failures = append(
+				failures,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "NoSuchVersion",
+					Message:   "The specified version does not exist.",
+				},
+			)
+			continue
+		}
+		if bypassGovernance &&
+			!h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", obj.Key) {
+			failures = append(
+				failures,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "AccessDenied",
+					Message: h.operationDenial(
+						r,
+						bucketName,
+						"s3:BypassGovernanceRetention",
+						obj.Key,
+					),
+				},
+			)
 			continue
 		}
 		authorized = append(authorized, obj)
-		bypassGovernance = bypassGovernance &&
-			h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", obj.Key)
 	}
 	deleteReq.Objects = authorized
 
@@ -1983,14 +1870,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	resp := backend.DeleteResult{
 		Xmlns: backend.S3Xmlns,
 	}
-	for _, obj := range accessDenied {
-		resp.Errors = append(resp.Errors, backend.DeleteError{
-			Key:       obj.Key,
-			VersionId: obj.VersionId,
-			Code:      "AccessDenied",
-			Message:   "Access Denied",
-		})
-	}
+	resp.Errors = failures
 	for _, obj := range mfaDenied {
 		resp.Errors = append(resp.Errors, backend.DeleteError{
 			Key:       obj.Key,
@@ -2006,10 +1886,16 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 			errMsg := result.Error.Error()
 			if errors.Is(result.Error, backend.ErrObjectLocked) {
 				errCode = "AccessDenied"
-				errMsg = "Access Denied"
+				errMsg = objectLockedMessage
+			} else if errors.Is(result.Error, backend.ErrObjectNotFound) {
+				errCode = "NoSuchKey"
+				errMsg = "The specified key does not exist."
 			} else if errors.Is(result.Error, backend.ErrPreconditionFailed) {
 				errCode = "PreconditionFailed"
-				errMsg = "At least one of the pre-conditions you specified did not hold."
+				if strings.HasSuffix(bucketName, "--x-s3") {
+					errCode = "412 Precondition Failed"
+				}
+				errMsg = "At least one of the pre-conditions you specified did not hold"
 			}
 			resp.Errors = append(resp.Errors, backend.DeleteError{
 				Key:       result.Key,
@@ -2062,6 +1948,16 @@ func (h *Handler) isNoncurrentVersion(bucketName, key, versionId string) bool {
 	return current.VersionId != versionId
 }
 
+// GET and COPY expose the literal null version on suspended buckets so it
+// can be explicitly addressed, including by a subsequent DeleteObject.
+func (h *Handler) exposeObjectVersion(bucket, id string) bool {
+	if id != backend.NullVersionId {
+		return true
+	}
+	status, _, _ := h.backend.GetBucketVersioning(bucket)
+	return status != backend.VersioningUnset
+}
+
 // handleCopyObject handles copy object operations.
 func (h *Handler) handleCopyObject(
 	w http.ResponseWriter,
@@ -2080,7 +1976,12 @@ func (h *Handler) handleCopyObject(
 		}
 	}
 
-	decodedCopySource, err := url.PathUnescape(pathPart)
+	const copyHeader = "x-amz-copy-source"
+	if scheme, _, ok := strings.Cut(pathPart, "://"); ok && !strings.Contains(scheme, "/") {
+		backend.WriteInvalidArgument(w, copyHeader, new(copyHeader), "Invalid copy source URI.")
+		return
+	}
+	decodedCopySource, err := url.QueryUnescape(pathPart)
 	if err != nil {
 		backend.WriteError(
 			w,
@@ -2091,71 +1992,195 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 
+	if arn, k, found := strings.Cut(
+		strings.TrimPrefix(decodedCopySource, "/"),
+		"/object/",
+	); found &&
+		strings.HasPrefix(arn, "arn:aws:s3:") {
+		p, ok := h.backend.AccessPoint(arn)
+		if !ok {
+			backend.WriteError(
+				w,
+				404,
+				"NoSuchAccessPoint",
+				"The specified access point does not exist",
+			)
+			return
+		}
+		decodedCopySource = "/" + p.Bucket + "/" + k
+	}
 	srcBucket, srcKey := extractBucketAndKey(decodedCopySource)
 	if srcBucket == "" || srcKey == "" {
-		backend.WriteError(
+		backend.WriteInvalidArgument(
 			w,
-			http.StatusBadRequest,
-			"InvalidArgument",
-			"Invalid x-amz-copy-source header",
+			copyHeader,
+			new(copyHeader),
+			"Invalid copy source object key",
 		)
 		return
 	}
 
+	if !backend.ValidVersionID(srcVersionId) {
+		backend.WriteError(w, 400, "InvalidRequest", "Invalid Request")
+		return
+	}
 	if !h.authorizeCopySource(r, srcBucket, srcKey, srcVersionId) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		action := "s3:GetObject"
+		if srcVersionId != "" {
+			action = "s3:GetObjectVersion"
+		}
+		h.writeDeniedOperation(w, r, srcBucket, action, srcKey)
 		return
 	}
 	// Check bucket policy on destination bucket (PutObject)
 	if !h.checkAccess(r, dstBucket, "s3:PutObject", dstKey) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		h.writeDeniedOperation(w, r, dstBucket, "s3:PutObject", dstKey)
 		return
 	}
 
+	if value := r.Header.Get("Range"); value != "" {
+		backend.WriteInvalidArgument(w, "Range", &value, "RANGE is not supported in Copy!")
+		return
+	}
+	if value := r.Header.Get("x-amz-copy-source-range"); value != "" {
+		backend.WriteInvalidArgument(w, "x-amz-copy-source-range", &value, "Illegal copy header")
+		return
+	}
+	for _, field := range []string{"algorithm", "key", "key-md5"} {
+		name := "x-amz-copy-source-x-amz-server-side-encryption-customer-" + field
+		if v := r.Header.Get(name); v != "" {
+			backend.WriteInvalidArgument(w, name, &v, "Illegal copy header")
+			return
+		}
+	}
+	if !validateRedirect(w, r.Header) {
+		return
+	}
 	// Get metadata directive
 	metadataDirective := r.Header.Get("x-amz-metadata-directive")
 	if metadataDirective == "" {
 		metadataDirective = "COPY"
 	}
 	if metadataDirective != "COPY" && metadataDirective != "REPLACE" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-			"Unknown metadata directive.")
+		invalidObjectArgument(
+			w,
+			"x-amz-metadata-directive",
+			"Unknown metadata directive.",
+			&metadataDirective,
+		)
 		return
 	}
 
-	// Evaluate copy source conditional headers if any are present
-	if r.Header.Get("x-amz-copy-source-if-match") != "" ||
-		r.Header.Get("x-amz-copy-source-if-none-match") != "" ||
-		r.Header.Get("x-amz-copy-source-if-modified-since") != "" ||
-		r.Header.Get("x-amz-copy-source-if-unmodified-since") != "" {
-		var srcObj *backend.Object
-		var err error
-		if srcVersionId != "" {
-			srcObj, err = h.backend.GetObjectVersion(srcBucket, srcKey, srcVersionId)
-		} else {
-			srcObj, err = h.backend.GetObject(srcBucket, srcKey)
+	// Extract Website Redirect Location header for copy
+	websiteRedirect := r.Header.Get("x-amz-website-redirect-location")
+
+	// Get tagging directive
+	taggingDirective := r.Header.Get("x-amz-tagging-directive")
+	if taggingDirective == "" {
+		taggingDirective = "COPY"
+	}
+	if taggingDirective != "COPY" && taggingDirective != "REPLACE" {
+		invalidObjectArgument(
+			w,
+			"x-amz-tagging-directive",
+			"Unknown tagging directive.",
+			&taggingDirective,
+		)
+		return
+	}
+
+	if value := r.Header.Get(
+		"x-amz-object-annotation-directive",
+	); value != "" && value != "COPY" &&
+		value != "EXCLUDE" {
+		invalidObjectArgument(
+			w,
+			"x-amz-object-annotation-directive",
+			"The annotation directive is not valid. Valid values are COPY and EXCLUDE.",
+			&value,
+		)
+		return
+	}
+	// Build copy options
+	opts := backend.CopyObjectOptions{
+		ExcludeAnnotations: r.Header.Get("x-amz-object-annotation-directive") == "EXCLUDE",
+		MetadataDirective:  metadataDirective,
+		TaggingDirective:   taggingDirective,
+	}
+
+	// If tagging directive is REPLACE, extract new tags from request header
+	if taggingDirective == "REPLACE" {
+		opts.Tags = parseTaggingHeader(r.Header.Get("x-amz-tagging"))
+		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), opts.Tags) {
+			return
 		}
+	}
+
+	// Extract Checksum Algorithm
+	if checksumAlgo := r.Header.Get("x-amz-checksum-algorithm"); checksumAlgo != "" {
+		if !knownChecksum(checksumAlgo) {
+			backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", unsupportedChecksum)
+			return
+		}
+		opts.ChecksumAlgorithm = checksumAlgo
+	}
+
+	common, valid := parseObjectWriteHeaders(w, r)
+	if !valid || !h.allowCustomerEncryption(w, r, dstBucket, dstKey) {
+		return
+	}
+	if !h.resolveObjectKMS(
+		w,
+		r,
+		dstBucket,
+		dstKey,
+		&common.ServerSideEncryption,
+		&common.SSEKMSKeyId,
+		common.SSECustomerAlgorithm,
+		&common.KMSSettings,
+	) {
+		return
+	}
+	dst, _ := h.backend.GetBucket(dstBucket)
+	if dst != nil && !dst.ObjectLockEnabled &&
+		(common.LegalHoldStatus != "" || common.RetentionMode != "" || common.EventHold.Status != "") {
+		backend.WriteError(w, 400, "InvalidRequest", "Bucket is missing ObjectLockConfiguration")
+		return
+	}
+	// Validate source encryption before copying data to a new destination.
+	{
+		srcObj, err := h.backend.GetObjectVersion(srcBucket, srcKey, srcVersionId)
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotFound) {
-				backend.WriteError(
+				backend.WriteDetailedError(
 					w,
-					http.StatusNotFound,
-					"NoSuchBucket",
-					"The specified bucket does not exist.",
+					404,
+					backend.ErrorResponse{
+						Code:       "NoSuchBucket",
+						BucketName: srcBucket,
+						Message:    "The specified bucket does not exist.",
+					},
 				)
 			} else if errors.Is(err, backend.ErrVersionNotFound) {
-				backend.WriteError(
+				backend.WriteDetailedError(
 					w,
-					http.StatusNotFound,
-					"NoSuchVersion",
-					"The specified version does not exist.",
+					404,
+					backend.ErrorResponse{
+						Code:      "NoSuchVersion",
+						Key:       srcKey,
+						VersionId: srcVersionId,
+						Message:   "The specified version does not exist.",
+					},
 				)
 			} else {
-				backend.WriteError(
+				backend.WriteDetailedError(
 					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
+					404,
+					backend.ErrorResponse{
+						Code:    "NoSuchKey",
+						Key:     srcKey,
+						Message: "The specified key does not exist.",
+					},
 				)
 			}
 			return
@@ -2170,196 +2195,139 @@ func (h *Handler) handleCopyObject(
 				)
 				return
 			}
-			backend.WriteError(
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", srcObj.VersionId)
+			backend.WriteDetailedError(
 				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
+				404,
+				backend.ErrorResponse{
+					Code:    "NoSuchKey",
+					Key:     srcKey,
+					Message: "The specified key does not exist.",
+				},
 			)
 			return
 		}
 
-		condResult := evaluateCopySourceConditionals(r, srcObj)
-		if condResult.ShouldReturn {
-			backend.WriteError(
+		if isArchivedStorageClass(srcObj.StorageClass) && !isObjectRestored(srcObj) {
+			backend.WriteDetailedError(
 				w,
-				condResult.StatusCode,
-				"PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold",
+				403,
+				backend.ErrorResponse{
+					Code:         "InvalidObjectState",
+					StorageClass: srcObj.StorageClass,
+					Message:      "Operation is not valid for the source object's storage class",
+				},
 			)
 			return
 		}
-	}
+		// Check for self-copy without REPLACE. Copying an older version onto
+		// its own key is AWS's documented way to restore a previous version,
+		// so a copy source that names a non-current version is allowed.
+		if (dst == nil || dst.DefaultStorageClass == "") && srcBucket == dstBucket &&
+			srcKey == dstKey &&
+			metadataDirective != "REPLACE" &&
+			!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
+			websiteRedirect == "" &&
+			r.Header.Get("x-amz-storage-class") == "" &&
+			r.Header.Get(
+				"x-amz-server-side-encryption",
+			) == "" &&
+			r.Header.Get(encryptionHeader+"-customer-algorithm") == "" {
+			backend.WriteError(
+				w,
+				http.StatusBadRequest,
+				"InvalidRequest",
+				"This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.",
+			)
+			return
+		}
 
-	// Extract Website Redirect Location header for copy
-	websiteRedirect := r.Header.Get("x-amz-website-redirect-location")
-
-	// Check for self-copy without REPLACE. Copying an older version onto
-	// its own key is AWS's documented way to restore a previous version,
-	// so a copy source that names a non-current version is allowed.
-	if srcBucket == dstBucket && srcKey == dstKey && metadataDirective != "REPLACE" &&
-		!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
-		websiteRedirect == "" &&
-		r.Header.Get("x-amz-storage-class") == "" &&
-		r.Header.Get("x-amz-server-side-encryption") == "" {
-		backend.WriteError(
+		if dst != nil && dst.DirectoryZone != "" {
+			if len(srcObj.Tags) > 0 && taggingDirective == "COPY" {
+				backend.WriteError(
+					w,
+					501,
+					"NotImplemented",
+					"This bucket does not support copying source objects with Object Tags.",
+				)
+				return
+			}
+			if directive := r.Header.Get(
+				"x-amz-object-annotation-directive",
+			); directive == "COPY" ||
+				directive != "EXCLUDE" && len(srcObj.Annotations) > 0 {
+				backend.WriteError(
+					w,
+					501,
+					"NotImplemented",
+					"Annotations are not supported for S3 directory buckets.",
+				)
+				return
+			}
+		}
+		if denyCustomerKey(
 			w,
-			http.StatusBadRequest,
-			"InvalidRequest",
-			"This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.",
-		)
-		return
-	}
-
-	// Get tagging directive
-	taggingDirective := r.Header.Get("x-amz-tagging-directive")
-	if taggingDirective == "" {
-		taggingDirective = "COPY"
-	}
-	if taggingDirective != "COPY" && taggingDirective != "REPLACE" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-			"Unknown tagging directive.")
-		return
-	}
-
-	// Build copy options
-	opts := backend.CopyObjectOptions{
-		MetadataDirective: metadataDirective,
-		TaggingDirective:  taggingDirective,
+			r.Header,
+			srcObj,
+			"x-amz-copy-source-server-side-encryption-customer",
+		) {
+			return
+		}
+		if srcObj.SSEKMSKeyId != "" {
+			if _, ok := h.usableKey(w, r, srcObj.SSEKMSKeyId); !ok {
+				return
+			}
+		}
+		if condition := copySourceCondition(r, srcObj); condition != "" {
+			backend.WriteDetailedError(
+				w,
+				412,
+				backend.ErrorResponse{
+					Code:      "PreconditionFailed",
+					Condition: condition,
+					Message:   "At least one of the pre-conditions you specified did not hold",
+				},
+			)
+			return
+		}
 	}
 
 	// If REPLACE, extract new metadata from request headers
 	if metadataDirective == "REPLACE" {
 		opts.ContentType = r.Header.Get("Content-Type")
+		opts.ContentTypeSet = r.Header.Values("Content-Type") != nil
 		opts.Metadata = extractMetadata(r)
+		if !validateMetadata(w, opts.Metadata) {
+			return
+		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
-		opts.Expires = parseExpires(r.Header.Get("Expires"))
+		opts.Expires = expiresHeader(r.Header.Get("Expires"))
 		opts.ContentEncoding = r.Header.Get("Content-Encoding")
 		opts.ContentLanguage = r.Header.Get("Content-Language")
 		opts.ContentDisposition = r.Header.Get("Content-Disposition")
 	}
 
-	// If tagging directive is REPLACE, extract new tags from request header
-	if taggingDirective == "REPLACE" {
-		opts.Tags = parseTaggingHeader(r.Header.Get("x-amz-tagging"))
-		if errCode, errMsg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
-	}
+	opts.EventHold = common.EventHold
+	opts.RetentionMode = common.RetentionMode
+	opts.RetainUntilDate = common.RetainUntilDate
+	opts.LegalHoldStatus = common.LegalHoldStatus
+	opts.ServerSideEncryption = common.ServerSideEncryption
+	opts.SSEKMSKeyId = common.SSEKMSKeyId
+	opts.SSECustomerAlgorithm = common.SSECustomerAlgorithm
+	opts.SSECustomerKeyMD5 = common.SSECustomerKeyMD5
+	opts.StorageClass = common.StorageClass
+	opts.WebsiteRedirectLocation = common.WebsiteRedirectLocation
 
-	// Extract Object Lock headers
-	if lockMode := r.Header.Get("x-amz-object-lock-mode"); lockMode != "" {
-		opts.RetentionMode = lockMode
-	}
-	if retainUntil := r.Header.Get("x-amz-object-lock-retain-until-date"); retainUntil != "" {
-		t, err := backend.ParseRetainUntilDate(retainUntil)
-		if err != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid x-amz-object-lock-retain-until-date header. Expected RFC3339 format.",
-			)
-			return
-		}
-		t = t.UTC().Truncate(time.Second)
-		opts.RetainUntilDate = &t
-	}
-	if legalHold := r.Header.Get("x-amz-object-lock-legal-hold"); legalHold != "" {
-		opts.LegalHoldStatus = legalHold
-	}
-
-	// Extract Server-Side Encryption headers
-	if sse := r.Header.Get("x-amz-server-side-encryption"); sse != "" {
-		opts.ServerSideEncryption = sse
-	}
-	if sseKmsKeyId := r.Header.Get(
-		"x-amz-server-side-encryption-aws-kms-key-id",
-	); sseKmsKeyId != "" {
-		opts.SSEKMSKeyId = sseKmsKeyId
-	}
-	// SSE-C headers
-	if sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm"); sseCA != "" {
-		opts.SSECustomerAlgorithm = sseCA
-	}
-	if sseCKMD5 := r.Header.Get("x-amz-server-side-encryption-customer-key-md5"); sseCKMD5 != "" {
-		opts.SSECustomerKeyMD5 = sseCKMD5
-	}
-
-	// Extract Storage Class header
-	if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
-		if code, msg := validateStorageClass(storageClass); code != "" {
-			backend.WriteError(w, http.StatusBadRequest, code, msg)
-			return
-		}
-		opts.StorageClass = storageClass
-	}
-
-	// Set Website Redirect Location
-	if websiteRedirect != "" {
-		opts.WebsiteRedirectLocation = websiteRedirect
-	}
-
-	// Extract Checksum Algorithm
-	if checksumAlgo := r.Header.Get("x-amz-checksum-algorithm"); checksumAlgo != "" {
-		opts.ChecksumAlgorithm = checksumAlgo
-	}
-
-	requestOwner := h.requesterOwner(r)
-	bucketOwner := h.bucketOwner(dstBucket)
-	dstOwnership := backend.ObjectOwnershipObjectWriter
-	if bucket, ok := h.backend.GetBucket(dstBucket); ok && bucket.ObjectOwnership != "" {
-		dstOwnership = bucket.ObjectOwnership
-	}
-	grantHeadersPresent := r.Header.Get("x-amz-grant-full-control") != "" ||
-		r.Header.Get("x-amz-grant-read") != "" ||
-		r.Header.Get("x-amz-grant-write") != "" ||
-		r.Header.Get("x-amz-grant-read-acp") != "" ||
-		r.Header.Get("x-amz-grant-write-acp") != ""
-	if strings.EqualFold(dstOwnership, backend.ObjectOwnershipBucketOwnerEnforced) &&
-		(grantHeadersPresent ||
-			(r.Header.Get("x-amz-acl") != "" &&
-				!strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)))) {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"AccessControlListNotSupported",
-			"The bucket does not allow ACLs",
-		)
+	acl := h.newObjectACL(w, r, dstBucket, dstKey)
+	if acl == nil {
 		return
 	}
-	aclOwner := requestOwner
-	switch dstOwnership {
-	case backend.ObjectOwnershipBucketOwnerEnforced:
-		aclOwner = bucketOwner
-	case backend.ObjectOwnershipBucketOwnerPreferred:
-		if strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)) {
-			aclOwner = bucketOwner
-		}
-	}
-	requestedACL := backend.NewDefaultACLForOwner(aclOwner)
-	headerACL, aclErr := aclFromGrantHeaders(r, requestOwner)
-	if aclErr != nil {
-		backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
-		return
-	}
-	if headerACL != nil {
-		requestedACL = headerACL
-	} else if cannedACL := r.Header.Get("x-amz-acl"); cannedACL != "" {
-		if !backend.IsValidCannedACL(cannedACL) {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid canned ACL.")
-			return
-		}
-		requestedACL = backend.CannedACLToPolicyForOwner(cannedACL, aclOwner, bucketOwner)
-	}
-	config := h.getBucketPublicAccessBlock(dstBucket)
-	if config != nil && config.BlockPublicAcls && isPublicACL(requestedACL) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-		return
-	}
+	opts.Owner, opts.ACL = acl.Owner, acl
+	opts.KMSSettings = common.KMSSettings
+	opts.IfMatch = r.Header.Get("If-Match")
+	opts.IfNoneMatch = r.Header.Get("If-None-Match")
 
-	opts.Owner = aclOwner
 	obj, srcVersionIdUsed, err := h.hooks.copyObject(
 		h,
 		srcBucket,
@@ -2370,7 +2338,16 @@ func (h *Handler) handleCopyObject(
 		opts,
 	)
 	if err != nil {
-		if errors.Is(err, backend.ErrSourceBucketNotFound) ||
+		if errors.Is(err, backend.ErrPreconditionFailed) {
+			backend.WriteError(
+				w,
+				412,
+				"PreconditionFailed",
+				"At least one of the pre-conditions you specified did not hold",
+			)
+		} else if errors.Is(err, backend.ErrObjectNotFound) {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+		} else if errors.Is(err, backend.ErrSourceBucketNotFound) ||
 			errors.Is(err, backend.ErrDestinationBucketNotFound) {
 			backend.WriteError(
 				w,
@@ -2379,11 +2356,14 @@ func (h *Handler) handleCopyObject(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrSourceObjectNotFound) {
-			backend.WriteError(
+			backend.WriteDetailedError(
 				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
+				404,
+				backend.ErrorResponse{
+					Code:    "NoSuchKey",
+					Key:     srcKey,
+					Message: "The specified key does not exist.",
+				},
 			)
 		} else if errors.Is(err, backend.ErrVersionNotFound) {
 			backend.WriteError(
@@ -2392,6 +2372,8 @@ func (h *Handler) handleCopyObject(
 				"NoSuchVersion",
 				"The specified version does not exist.",
 			)
+		} else if errors.Is(err, backend.ErrCopyTooLarge) {
+			writeOversizedCopy(w)
 		} else if errors.Is(err, backend.ErrCopySourceDeleteMarker) {
 			backend.WriteError(
 				w,
@@ -2404,50 +2386,32 @@ func (h *Handler) handleCopyObject(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration",
+				"Bucket is missing ObjectLockConfiguration",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
 		return
 	}
-	if !strings.EqualFold(dstOwnership, backend.ObjectOwnershipBucketOwnerEnforced) {
-		if err := h.hooks.putObjectACL(
-			h,
-			dstBucket,
-			dstKey,
-			obj.VersionId,
-			requestedACL,
-		); err != nil {
-			if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"AccessControlListNotSupported",
-					"The bucket does not allow ACLs",
-				)
-			} else {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			}
-			return
-		}
-	}
 
 	// Add source version ID header if specified
-	if srcVersionIdUsed != "" && srcVersionIdUsed != backend.NullVersionId {
+	if srcVersionIdUsed != "" && (srcVersionIdUsed != backend.NullVersionId || srcVersionId != "") {
 		w.Header().Set("x-amz-copy-source-version-id", srcVersionIdUsed)
 	}
 
-	// Add destination version ID header if versioning is enabled
-	if obj.VersionId != backend.NullVersionId {
+	if h.exposeObjectVersion(dstBucket, obj.VersionId) {
 		w.Header().Set("x-amz-version-id", obj.VersionId)
 	}
 	// Return SSE headers
 	setStorageAndEncryptionHeaders(w, obj)
 
+	h.setLifecycleExpirationHeader(w, dstBucket, dstKey, obj)
 	resp := backend.CopyObjectResult{
-		ETag:         obj.ETag,
-		LastModified: obj.LastModified.Format(time.RFC3339),
+		GetObjectAttributesChecksum: objectChecksum(obj),
+		ETag:                        obj.ETag,
+		LastModified: obj.LastModified.UTC().
+			Truncate(time.Second).
+			Format(s3Timestamp),
 	}
 
 	w.Header().Set("Content-Type", "application/xml")
@@ -2498,7 +2462,7 @@ func (h *Handler) handleGetObjectACL(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	ignorePublicACLs := config != nil && config.IgnorePublicAcls
-	acl = effectiveACLForResponse(acl, ignorePublicACLs)
+	acl = h.aclResponse(acl, ignorePublicACLs)
 
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -2516,80 +2480,7 @@ func (h *Handler) handlePutObjectACL(
 	r *http.Request,
 	bucketName, key string,
 ) {
-	versionId := r.URL.Query().Get("versionId")
-	config := h.getBucketPublicAccessBlock(bucketName)
-
-	// Check for canned ACL header first
-	cannedACL := r.Header.Get("x-amz-acl")
-	if cannedACL != "" {
-		if !backend.IsValidCannedACL(cannedACL) {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid canned ACL.")
-			return
-		}
-		requestOwner := h.requesterOwner(r)
-		bucketOwner := h.bucketOwner(bucketName)
-		acl := backend.CannedACLToPolicyForOwner(cannedACL, requestOwner, bucketOwner)
-		if config != nil && config.BlockPublicAcls && isPublicACL(acl) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-		if err := h.backend.PutObjectACL(bucketName, key, versionId, acl); err != nil {
-			h.writePutObjectACLError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// Parse ACL from request body
-	defer func() { _ = r.Body.Close() }()
-	body, err := h.hooks.readAll(r.Body)
-	if err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidRequest",
-			"Failed to read request body.",
-		)
-		return
-	}
-
-	var acl backend.AccessControlPolicy
-	if err := xml.Unmarshal(body, &acl); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedACLError",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
-	}
-
-	skipACLValidation := false
-	if acl.Owner == nil && len(acl.AccessControlList.Grants) == 0 {
-		owner := h.requesterOwner(r)
-		acl = *backend.NewDefaultACLForOwner(owner)
-		skipACLValidation = true
-	} else if acl.Owner == nil || acl.Owner.ID == "" {
-		acl.Owner = h.requesterOwner(r)
-	}
-	if !skipACLValidation {
-		if aclErr := normalizeAndValidateACL(&acl); aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
-			return
-		}
-	}
-	if config != nil && config.BlockPublicAcls && isPublicACL(&acl) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-		return
-	}
-
-	if err := h.backend.PutObjectACL(bucketName, key, versionId, &acl); err != nil {
-		h.writePutObjectACLError(w, err)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
+	h.putACL(w, r, bucketName, key)
 }
 
 // writePutObjectACLError writes the appropriate error response for PutObjectACL.
@@ -2635,13 +2526,26 @@ func (h *Handler) handleGetObjectTagging(
 ) {
 	versionId := r.URL.Query().Get("versionId")
 	tags, actualVersionId, err := h.backend.GetObjectTagging(bucketName, key, versionId)
+	if errors.Is(err, backend.ErrObjectNotFound) || errors.Is(err, backend.ErrVersionNotFound) {
+		e := backend.ErrorResponse{
+			Code:    "NoSuchKey",
+			Key:     bucketName + "/" + key,
+			Message: "The specified key does not exist.",
+		}
+		if versionId != "" || errors.Is(err, backend.ErrVersionNotFound) {
+			e.Code = "NoSuchVersion"
+			e.Message = "The specified version does not exist."
+		}
+		backend.WriteDetailedError(w, 404, e)
+		return
+	}
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
 	// Set version ID header if applicable
-	if actualVersionId != "" && actualVersionId != backend.NullVersionId {
+	if actualVersionId != "" && h.exposeObjectVersion(bucketName, actualVersionId) {
 		w.Header().Set("x-amz-version-id", actualVersionId)
 	}
 
@@ -2691,29 +2595,49 @@ func (h *Handler) handlePutObjectTagging(
 		return
 	}
 
-	var tagging backend.Tagging
-	if err := xml.Unmarshal(body, &tagging); err != nil {
+	if !checkContentMD5(w, r, body) {
+		return
+	}
+	if algorithm := r.Header.Get(
+		"x-amz-sdk-checksum-algorithm",
+	); algorithm != "" &&
+		!knownChecksum(algorithm) {
 		backend.WriteError(
 			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
+			400,
+			"InvalidRequest",
+			"Value for x-amz-sdk-checksum-algorithm header is invalid.",
 		)
 		return
 	}
-
-	// Validate tag limits
-	if errCode, errMsg := validateTagSet(tagging.TagSet); errCode != "" {
-		backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
+	var tagging struct {
+		XMLName xml.Name `xml:"Tagging"`
+		TagSet  []struct {
+			Tags    []bucketTag `xml:"Tag"`
+			Unknown []struct{}  `xml:",any"`
+		}
+		Unknown []struct{} `xml:",any"`
+	}
+	if err := xml.Unmarshal(
+		body,
+		&tagging,
+	); err != nil || len(tagging.Unknown) > 0 || len(tagging.TagSet) > 1 ||
+		len(tagging.TagSet) == 1 && len(tagging.TagSet[0].Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-
-	// Convert TagSet to map
-	tags := make(map[string]string, len(tagging.TagSet))
-	for _, tag := range tagging.TagSet {
-		tags[tag.Key] = tag.Value
+	var entries []bucketTag
+	if len(tagging.TagSet) > 0 {
+		entries = tagging.TagSet[0].Tags
 	}
-
+	if h.options.Ceph && len(entries) > maxTagsPerObject {
+		backend.WriteError(w, 400, "InvalidTag", "Object tags cannot be greater than 10")
+		return
+	}
+	tags, valid := validateXMLTags(w, entries, false, true)
+	if !valid {
+		return
+	}
 	action := "s3:PutObjectTagging"
 	if versionId != "" {
 		action = "s3:PutObjectVersionTagging"
@@ -2734,12 +2658,12 @@ func (h *Handler) handlePutObjectTagging(
 
 	actualVersionId, err := h.backend.PutObjectTagging(bucketName, key, versionId, tags)
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
 	// Set version ID header if applicable
-	if actualVersionId != "" && actualVersionId != backend.NullVersionId {
+	if actualVersionId != "" && h.exposeObjectVersion(bucketName, actualVersionId) {
 		w.Header().Set("x-amz-version-id", actualVersionId)
 	}
 
@@ -2755,12 +2679,12 @@ func (h *Handler) handleDeleteObjectTagging(
 	versionId := r.URL.Query().Get("versionId")
 	actualVersionId, err := h.backend.DeleteObjectTagging(bucketName, key, versionId)
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
 	// Set version ID header if applicable
-	if actualVersionId != "" && actualVersionId != backend.NullVersionId {
+	if actualVersionId != "" && h.exposeObjectVersion(bucketName, actualVersionId) {
 		w.Header().Set("x-amz-version-id", actualVersionId)
 	}
 
@@ -2769,6 +2693,18 @@ func (h *Handler) handleDeleteObjectTagging(
 
 // writeObjectTaggingError writes the appropriate error response for Object Tagging operations.
 func (h *Handler) writeObjectTaggingError(w http.ResponseWriter, err error) {
+	if errors.Is(err, backend.ErrMethodNotAllowed) {
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				ResourceType: "DeleteMarker",
+			},
+		)
+		return
+	}
 	if errors.Is(err, backend.ErrBucketNotFound) {
 		backend.WriteError(
 			w,
@@ -2802,15 +2738,23 @@ func (h *Handler) handleGetObjectAttributes(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
-
+	if r.Header.Get("Range") != "" || r.URL.Query().Has("partNumber") {
+		invalidObjectArgument(
+			w,
+			"partNumber",
+			"This operation does not accept partNumber",
+			new("partNumber"),
+		)
+		return
+	}
 	// Get the requested attributes from header
 	attributesHeader := r.Header.Get("x-amz-object-attributes")
-	if attributesHeader == "" {
+	if r.Header.Values("x-amz-object-attributes") == nil {
 		backend.WriteError(
 			w,
-			http.StatusBadRequest,
-			"InvalidArgument",
-			"x-amz-object-attributes header is required.",
+			400,
+			"InvalidRequest",
+			"The x-amz-object-attributes header specifying the attributes to be retrieved is either missing or empty",
 		)
 		return
 	}
@@ -2824,111 +2768,54 @@ func (h *Handler) handleGetObjectAttributes(
 		"StorageClass": true,
 		"ObjectParts":  true,
 	}
-	for _, attr := range strings.Split(attributesHeader, ",") {
+	// A terminal separator is allowed, unlike an empty name between fields.
+	for _, attr := range strings.Split(strings.TrimSuffix(attributesHeader, ","), ",") {
 		trimmed := strings.TrimSpace(attr)
 		if trimmed == "" || !validAttr[trimmed] {
-			backend.WriteError(
+			backend.WriteInvalidArgument(
 				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid object attributes value.",
+				"x-amz-object-attributes",
+				&trimmed,
+				"Invalid attribute name specified.",
 			)
 			return
 		}
 		requestedAttrs[trimmed] = true
 	}
 
-	// Get object
-	var obj *backend.Object
-	var err error
-
-	if versionId != "" {
-		obj, err = h.backend.GetObjectVersion(bucketName, key, versionId)
-	} else {
-		obj, err = h.backend.GetObject(bucketName, key)
-	}
-
-	if err != nil {
-		if errors.Is(err, backend.ErrBucketNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchBucket",
-				"The specified bucket does not exist.",
-			)
-		} else if errors.Is(err, backend.ErrVersionNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchVersion",
-				"The specified version does not exist.",
-			)
-		} else {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
-		}
+	obj := h.objectForRead(w, r, bucketName, key)
+	if obj == nil {
 		return
 	}
-
-	// Check if this is a DeleteMarker
-	if obj.IsDeleteMarker {
-		w.Header().Set("x-amz-delete-marker", "true")
-		if obj.VersionId != backend.NullVersionId {
-			w.Header().Set("x-amz-version-id", obj.VersionId)
-		}
-		backend.WriteError(
-			w,
-			http.StatusNotFound,
-			"NoSuchKey",
-			"The specified key does not exist.",
-		)
+	if h.validateSSECAccess(w, r, obj) {
 		return
 	}
-	if validateSSECAccess(w, r, obj) {
-		return
-	}
-	maxParts := 1000
+	maxParts, partNumberMarker := 1000, 0
 	if requestedAttrs["ObjectParts"] {
-		maxPartsRaw := r.URL.Query().Get("max-parts")
-		if maxPartsRaw == "" {
-			maxPartsRaw = strings.TrimSpace(r.Header.Get("x-amz-max-parts"))
-		}
-		if maxPartsRaw != "" {
-			parsed, parseErr := strconv.Atoi(maxPartsRaw)
-			if parseErr != nil || parsed < 0 {
-				backend.WriteError(
+		for _, param := range []struct {
+			name   string
+			target *int
+		}{{"max-parts", &maxParts}, {"part-number-marker", &partNumberMarker}} {
+			value := r.URL.Query().Get(param.name)
+			fromQuery := value != ""
+			name := "x-amz-" + param.name
+			if !fromQuery {
+				value = strings.TrimSpace(r.Header.Get(name))
+			}
+			if value == "" {
+				continue
+			}
+			n, err := strconv.ParseInt(value, 10, 32)
+			if err != nil || n < 0 && (fromQuery || param.name == "part-number-marker") {
+				backend.WriteInvalidArgument(
 					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"max-parts must be a non-negative integer.",
+					name,
+					&value,
+					"Provided "+name+" not an integer or within integer range",
 				)
 				return
 			}
-			maxParts = parsed
-		}
-	}
-	partNumberMarker := 0
-	if requestedAttrs["ObjectParts"] {
-		markerRaw := r.URL.Query().Get("part-number-marker")
-		if markerRaw == "" {
-			markerRaw = strings.TrimSpace(r.Header.Get("x-amz-part-number-marker"))
-		}
-		if markerRaw != "" {
-			parsed, parseErr := strconv.Atoi(markerRaw)
-			if parseErr != nil || parsed < 0 {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"part-number-marker must be a non-negative integer.",
-				)
-				return
-			}
-			partNumberMarker = parsed
+			*param.target = int(n)
 		}
 	}
 
@@ -2939,17 +2826,17 @@ func (h *Handler) handleGetObjectAttributes(
 
 	if requestedAttrs["ETag"] {
 		resp.ETag = strings.Trim(obj.ETag, "\"")
+		if strings.HasSuffix(bucketName, "--x-s3") {
+			resp.ETag = obj.ETag
+		}
 	}
 
 	if requestedAttrs["Checksum"] {
-		resp.Checksum = &backend.GetObjectAttributesChecksum{
-			ChecksumType:      obj.ChecksumType,
-			ChecksumCRC32:     obj.ChecksumCRC32,
-			ChecksumCRC32C:    obj.ChecksumCRC32C,
-			ChecksumCRC64NVME: obj.ChecksumCRC64NVME,
-			ChecksumSHA1:      obj.ChecksumSHA1,
-			ChecksumSHA256:    obj.ChecksumSHA256,
-		}
+		checksum := objectChecksumWithSuffix(
+			obj,
+			h.options.Ceph || strings.HasSuffix(bucketName, "--x-s3"),
+		)
+		resp.Checksum = &checksum
 	}
 
 	if requestedAttrs["ObjectSize"] {
@@ -2975,62 +2862,42 @@ func (h *Handler) handleGetObjectAttributes(
 		for start < total && obj.Parts[start].PartNumber <= partNumberMarker {
 			start++
 		}
-		end := start + maxParts
-		if maxParts == 0 {
-			end = start
-		}
-		if end > total {
-			end = total
-		}
+		end := min(start+max(0, maxParts), total)
 		objectParts.IsTruncated = end < total
-		if objectParts.IsTruncated && end > start {
+		if end > start {
 			objectParts.NextPartNumberMarker = obj.Parts[end-1].PartNumber
+		} else if maxParts < 0 {
+			objectParts.NextPartNumberMarker = maxParts
 		}
-
-		offset := int64(0)
-		for i, p := range obj.Parts {
-			if i < start {
-				offset += p.Size
+		// Whole-object fallback checksums do not imply that any part digests
+		// were recorded. Report only those stored when the upload completed.
+		for _, part := range obj.Parts[start:end] {
+			attrs := backend.GetObjectAttributesPartItem{
+				ChecksumCRC32:     part.ChecksumCRC32,
+				ChecksumCRC32C:    part.ChecksumCRC32C,
+				ChecksumCRC64NVME: part.ChecksumCRC64NVME,
+				ChecksumSHA1:      part.ChecksumSHA1,
+				ChecksumSHA256:    part.ChecksumSHA256,
+				ChecksumSHA512:    part.ChecksumSHA512,
+				ChecksumMD5:       part.ChecksumMD5,
+				ChecksumXXHASH3:   part.ChecksumXXHASH3,
+				ChecksumXXHASH64:  part.ChecksumXXHASH64,
+				ChecksumXXHASH128: part.ChecksumXXHASH128,
+			}
+			if !h.options.Ceph && attrs == (backend.GetObjectAttributesPartItem{}) {
 				continue
 			}
-			if i >= end {
-				break
-			}
-			partDataStart := offset
-			partDataEnd := offset + p.Size
-			if partDataStart < 0 || partDataEnd > int64(len(obj.Data)) {
-				partDataStart = 0
-				partDataEnd = 0
-			}
-			checksumItem := computePartChecksums(
-				obj.Data[partDataStart:partDataEnd],
-				obj.ChecksumAlgorithm,
-			)
-			checksumItem.PartNumber = p.PartNumber
-			checksumItem.Size = p.Size
-			if p.ChecksumCRC32 != "" {
-				checksumItem.ChecksumCRC32 = p.ChecksumCRC32
-			}
-			if p.ChecksumCRC32C != "" {
-				checksumItem.ChecksumCRC32C = p.ChecksumCRC32C
-			}
-			if p.ChecksumCRC64NVME != "" {
-				checksumItem.ChecksumCRC64NVME = p.ChecksumCRC64NVME
-			}
-			if p.ChecksumSHA1 != "" {
-				checksumItem.ChecksumSHA1 = p.ChecksumSHA1
-			}
-			if p.ChecksumSHA256 != "" {
-				checksumItem.ChecksumSHA256 = p.ChecksumSHA256
-			}
-			objectParts.Parts = append(objectParts.Parts, checksumItem)
-			offset += p.Size
+			attrs.PartNumber = part.PartNumber
+			attrs.Size = part.Size
+			objectParts.Parts = append(objectParts.Parts, attrs)
 		}
 		resp.ObjectParts = objectParts
 	}
 
-	// Set version ID header
-	if obj.VersionId != backend.NullVersionId {
+	// Suspended buckets expose their null version just like other versions.
+	status, _, _ := h.backend.GetBucketVersioning(bucketName)
+	if obj.VersionId != backend.NullVersionId || status != backend.VersioningUnset ||
+		versionId != "" {
 		w.Header().Set("x-amz-version-id", obj.VersionId)
 	}
 
@@ -3052,6 +2919,9 @@ func (h *Handler) handleRestoreObject(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
+	if !validRequestedVersion(w, r, versionId) {
+		return
+	}
 
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
@@ -3059,20 +2929,15 @@ func (h *Handler) handleRestoreObject(
 		return
 	}
 
-	var restoreReq backend.RestoreRequest
-	if len(body) > 0 {
-		if xmlErr := xml.Unmarshal(body, &restoreReq); xmlErr != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"MalformedXML",
-				"The XML you provided was not well-formed or did not validate against our published schema.",
-			)
-			return
-		}
+	if !validateObjectPayload(w, r, body) {
+		return
 	}
-
-	result, err := h.hooks.restoreObject(h, bucketName, key, versionId, restoreReq.Days)
+	var restoreReq backend.RestoreRequest
+	// S3 checks whether the target is archived before reporting XML errors.
+	if xml.Unmarshal(body, &restoreReq) != nil {
+		restoreReq = backend.RestoreRequest{}
+	}
+	result, err := h.hooks.restoreObject(h, bucketName, key, versionId, restoreReq)
 	if err != nil {
 		switch {
 		case errors.Is(err, backend.ErrBucketNotFound):
@@ -3084,9 +2949,41 @@ func (h *Handler) handleRestoreObject(
 		case errors.Is(err, backend.ErrVersionNotFound):
 			backend.WriteError(w, http.StatusNotFound, "NoSuchVersion",
 				"The specified version does not exist.")
+		case errors.Is(err, backend.ErrRestoreDays):
+			backend.WriteError(w, 400, "InvalidArgument", err.Error())
+		case errors.Is(err, backend.ErrRestoreRequest):
+			backend.WriteDetailedError(w, 400, *malformedConfig)
+		case errors.Is(err, backend.ErrRestoreTier):
+			backend.WriteError(
+				w,
+				403,
+				"InvalidTier",
+				"Retrieval option is not supported by this storage class.",
+			)
+		case errors.Is(err, backend.ErrRestoreAlreadyInProgress):
+			backend.WriteError(
+				w,
+				409,
+				"RestoreAlreadyInProgress",
+				"Object restore is already in progress",
+			)
+		case errors.Is(err, backend.ErrRestoreDeleteMarker):
+			w.Header().Set("Allow", "DELETE")
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", versionId)
+			backend.WriteDetailedError(
+				w,
+				405,
+				backend.ErrorResponse{
+					Code:         "MethodNotAllowed",
+					Method:       r.Method,
+					ResourceType: "DeleteMarker",
+					Message:      "The specified method is not allowed against this resource.",
+				},
+			)
 		case errors.Is(err, backend.ErrInvalidObjectState):
 			backend.WriteError(w, http.StatusForbidden, "InvalidObjectState",
-				"The operation is not valid for the object's storage class.")
+				"Restore is not allowed for the object's current storage class")
 		default:
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -3094,4 +2991,312 @@ func (h *Handler) handleRestoreObject(
 	}
 
 	w.WriteHeader(result.StatusCode)
+}
+
+// XML checksum fields hold only the base64 digest. The part-count suffix
+// belongs to the composite value on GetObject and HeadObject response headers.
+func objectChecksum(obj *backend.Object) backend.GetObjectAttributesChecksum {
+	return objectChecksumWithSuffix(obj, false)
+}
+
+// Directory buckets keep the part count in GetObjectAttributes.
+func objectChecksumWithSuffix(
+	obj *backend.Object,
+	keepSuffix bool,
+) backend.GetObjectAttributesChecksum {
+	digest := func(s string) string {
+		if keepSuffix {
+			return s
+		}
+		value, _, _ := strings.Cut(s, "-")
+		return value
+	}
+	return backend.GetObjectAttributesChecksum{
+		ChecksumType:      obj.ChecksumType,
+		ChecksumCRC32:     digest(obj.ChecksumCRC32),
+		ChecksumCRC32C:    digest(obj.ChecksumCRC32C),
+		ChecksumCRC64NVME: digest(obj.ChecksumCRC64NVME),
+		ChecksumSHA1:      digest(obj.ChecksumSHA1),
+		ChecksumMD5:       digest(obj.ChecksumMD5),
+		ChecksumXXHASH3:   digest(obj.ChecksumXXHASH3),
+		ChecksumXXHASH64:  digest(obj.ChecksumXXHASH64),
+		ChecksumXXHASH128: digest(obj.ChecksumXXHASH128),
+		ChecksumSHA512:    digest(obj.ChecksumSHA512),
+		ChecksumSHA256:    digest(obj.ChecksumSHA256),
+	}
+}
+
+const unsupportedChecksum = "Checksum algorithm provided is unsupported. Please try again with any of the valid types: [CRC32, CRC32C, CRC64NVME, MD5, SHA1, SHA256, SHA512, XXHASH128, XXHASH3, XXHASH64]"
+
+func knownChecksum(algorithm string) bool {
+	for _, check := range checksumHeaders {
+		if strings.EqualFold(check.algorithm, algorithm) {
+			return true
+		}
+	}
+	return false
+}
+
+func objectChecksumAlgorithm(header, trailer http.Header) (string, string, string) {
+	algorithm := header.Get("x-amz-sdk-checksum-algorithm")
+	if algorithm == "" {
+		algorithm = header.Get("x-amz-checksum-algorithm")
+	}
+	if algorithm == "" {
+		algorithm = inferChecksumAlgorithmFromTrailer(header.Get("x-amz-trailer"))
+	}
+	algorithm = strings.ToUpper(algorithm)
+	if algorithm != "" && !knownChecksum(algorithm) {
+		return "", "InvalidRequest", "Value for x-amz-sdk-checksum-algorithm header is invalid."
+	}
+	found := false
+	for _, check := range checksumHeaders {
+		if header.Get(check.header) == "" && trailer.Get(check.header) == "" {
+			continue
+		}
+		if found {
+			return "", "InvalidRequest", "Expecting a single x-amz-checksum- header. Multiple checksum Types are not allowed."
+		}
+		found = true
+		if algorithm != "" && algorithm != check.algorithm {
+			return "", "InvalidRequest", "Value for x-amz-sdk-checksum-algorithm header is invalid."
+		}
+		algorithm = check.algorithm
+	}
+	if !found && header.Get("x-amz-sdk-checksum-algorithm") != "" &&
+		header.Get("x-amz-trailer") == "" {
+		return "", "InvalidRequest", "x-amz-sdk-checksum-algorithm specified, but no corresponding x-amz-checksum-* or x-amz-trailer headers were found."
+	}
+	return algorithm, "", ""
+}
+
+func validateObjectPayload(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	if !checkContentMD5(w, r, body) {
+		return false
+	}
+	if _, code, msg := objectChecksumAlgorithm(r.Header, nil); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return false
+	}
+	if code, msg := verifyChecksums(r.Header, nil, body); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return false
+	}
+
+	return true
+}
+
+func hasWriteChecksum(header, trailer http.Header) bool {
+	for _, check := range checksumHeaders {
+		if header.Get(check.header) != "" || trailer.Get(check.header) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func rejectObjectSubresource(w http.ResponseWriter, r *http.Request, resource string) {
+	q := r.URL.Query()
+	if q.Has("versionId") {
+		backend.WriteInvalidArgument(
+			w,
+			"versionId",
+			new(q.Get("versionId")),
+			"This operation does not accept a version-id.",
+		)
+		return
+	}
+	backend.WriteDetailedError(
+		w,
+		405,
+		backend.ErrorResponse{
+			Code:         "MethodNotAllowed",
+			Method:       r.Method,
+			ResourceType: resource,
+			Message:      "The specified method is not allowed against this resource.",
+		},
+	)
+}
+
+// The tagging API returns a 405 for a delete marker whether the client
+// addressed the marker explicitly or resolved it as the current version.
+func (h *Handler) taggingFailure(w http.ResponseWriter, r *http.Request, id string, err error) {
+	if errors.Is(err, backend.ErrMethodNotAllowed) {
+		if h.options.Ceph && !r.URL.Query().Has("versionId") {
+			err = backend.ErrObjectNotFound
+		} else {
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", id)
+		}
+	}
+	h.writeObjectTaggingError(w, err)
+}
+
+// Validate the entire document before authorizing or deleting any entries.
+// An absent Key violates the schema, while an empty Key is a distinct error.
+func (h *Handler) decodeDeleteRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket string,
+	body []byte,
+) (backend.DeleteRequest, bool) {
+	var doc struct {
+		XMLName xml.Name `xml:"Delete"`
+		Quiet   string
+		Objects []struct {
+			backend.ObjectIdentifier
+			Keys []string `xml:"Key"`
+		} `xml:"Object"`
+	}
+	var req backend.DeleteRequest
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Objects) == 0 || len(doc.Objects) > 1000 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return req, false
+	}
+	req.Quiet = strings.EqualFold(doc.Quiet, "true")
+	directory := strings.HasSuffix(bucket, "--x-s3")
+	for _, item := range doc.Objects {
+		obj := item.ObjectIdentifier
+		if len(item.Keys) != 1 ||
+			!directory && !h.options.Ceph && (obj.LastModifiedTime != "" || obj.Size != nil) {
+			backend.WriteDetailedError(w, 400, *malformedConfig)
+			return req, false
+		}
+		obj.Key = item.Keys[0]
+		if obj.Key == "" {
+			backend.WriteError(w, 400, "UserKeyMustBeSpecified", "User key must be specified.")
+			return req, false
+		}
+		if len(obj.Key) > 1024 {
+			backend.WriteDetailedError(
+				w,
+				400,
+				backend.ErrorResponse{
+					Code:           "KeyTooLongError",
+					Message:        "Your key is too long",
+					Size:           len(obj.Key),
+					MaxSizeAllowed: 1024,
+				},
+			)
+			return req, false
+		}
+		req.Objects = append(req.Objects, obj)
+	}
+	return req, h.validDeleteBypass(w, r, bucket)
+}
+
+func (h *Handler) validDeleteConditions(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket string,
+) bool {
+	if h.options.Ceph {
+		return true
+	}
+	if !strings.HasSuffix(bucket, "--x-s3") {
+		for _, header := range []string{"x-amz-if-match-size", "x-amz-if-match-last-modified-time"} {
+			if len(r.Header.Values(header)) > 0 {
+				backend.WriteDetailedError(w, http.StatusNotImplemented, backend.ErrorResponse{
+					Code: "NotImplemented", Header: header,
+					Message: "A header you provided implies functionality that is not implemented",
+				})
+				return false
+			}
+		}
+	}
+	if len(r.Header.Values("If-Match")) > 0 {
+		switch strings.TrimSpace(r.Header.Get("If-Match")) {
+		case "", `""`:
+			backend.WriteInvalidArgument(
+				w,
+				"If-Match",
+				nil,
+				"The value provided for the If-Match query parameter cannot be empty for this API.",
+			)
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Handler) validDeleteBypass(w http.ResponseWriter, r *http.Request, bucket string) bool {
+	const header = "x-amz-bypass-governance-retention"
+	if !h.options.Ceph && len(r.Header.Values(header)) > 0 {
+		if b, exists := h.backend.GetBucket(bucket); exists && !b.ObjectLockEnabled {
+			backend.WriteInvalidArgument(
+				w,
+				header,
+				nil,
+				header+" is only applicable to Object Lock enabled buckets.",
+			)
+			return false
+		}
+	}
+	return true
+}
+
+func validateMetadata(w http.ResponseWriter, metadata map[string]string) bool {
+	var metadataBytes int
+	for k, v := range metadata {
+		metadataBytes += len(k) + len(v)
+	}
+	return validMetadataSize(w, metadataBytes)
+}
+
+// S3 applies separate 2 KiB budgets to user and system metadata. Count
+// system header names and values on the wire, before removing aws-chunked.
+func validSystemMetadata(w http.ResponseWriter, h http.Header) bool {
+	size := 0
+	for _, name := range []string{"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language", "Content-Type", "Expires", "x-amz-storage-class", "x-amz-website-redirect-location"} {
+		for _, v := range h.Values(name) {
+			size += len(name) + len(v)
+		}
+	}
+	return validMetadataSize(w, size)
+}
+
+func validMetadataSize(w http.ResponseWriter, metadataBytes int) bool {
+	if metadataBytes > 2048 {
+		backend.WriteDetailedError(
+			w,
+			400,
+			backend.ErrorResponse{
+				Code:           "MetadataTooLarge",
+				Message:        "Your metadata headers exceed the maximum allowed metadata size",
+				Size:           metadataBytes,
+				MaxSizeAllowed: 2048,
+			},
+		)
+		return false
+	}
+	return true
+}
+
+func validWriteCondition(w http.ResponseWriter, r *http.Request) bool {
+	if value := r.Header.Get("If-None-Match"); value != "" && value != "*" {
+		backend.WriteDetailedError(
+			w,
+			501,
+			backend.ErrorResponse{
+				Code:              "NotImplemented",
+				Header:            "If-None-Match",
+				AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API",
+				Message:           "A header you provided implies functionality that is not implemented",
+			},
+		)
+		return false
+	}
+	return true
+}
+
+func writeOversizedCopy(w http.ResponseWriter) {
+	backend.WriteError(
+		w,
+		http.StatusBadRequest,
+		"InvalidRequest",
+		fmt.Sprintf(
+			"The specified copy source is larger than the maximum allowable size for a copy source: %d",
+			backend.MaxCopySize,
+		),
+	)
 }

@@ -20,6 +20,9 @@ func TestExtractMetadata(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPut, "http://example.test/bucket/key", nil)
 	r.Header.Set("X-Amz-Meta-User", "Alice")
 	r.Header.Set("x-amz-meta-note", "caf%C3%A9")
+	const encoded = "=?UTF-8?B?Y2Fmw6k=?="
+	r.Header.Set("x-amz-meta-encoded", encoded)
+	r.Header.Set("x-amz-meta-quoted", "=?UTF-8?Q?caf=C3=A9?=")
 	r.Header.Set("x-amz-meta-plus", "a+b")
 	r.Header.Set("Content-Type", "text/plain")
 
@@ -27,8 +30,12 @@ func TestExtractMetadata(t *testing.T) {
 	if metadata["user"] != "Alice" {
 		t.Fatalf("unexpected user metadata: %+v", metadata)
 	}
-	if metadata["note"] != "café" {
-		t.Fatalf("expected decoded metadata value, got %+v", metadata)
+	if metadata["note"] != "caf%C3%A9" || metadata["encoded"] != encoded ||
+		metadata["quoted"] != encoded {
+		t.Fatalf(
+			"expected normalized RFC 2047 words and unchanged percent escapes, got %+v",
+			metadata,
+		)
 	}
 	if metadata["plus"] != "a+b" {
 		t.Fatalf("plus should not be converted to space, got %+v", metadata)
@@ -93,28 +100,6 @@ func TestParseTaggingAndValidation(t *testing.T) {
 		t.Fatalf("unexpected parsed tags: %+v", tags)
 	}
 
-	if code, msg := validateTags(tags); code != "" || msg != "" {
-		t.Fatalf("unexpected validateTags error: %s %s", code, msg)
-	}
-
-	tooMany := make(map[string]string)
-	for i := 0; i < maxTagsPerObject+1; i++ {
-		tooMany[string(rune('a'+i))] = "v"
-	}
-	if code, _ := validateTags(tooMany); code != "InvalidTag" {
-		t.Fatalf("expected InvalidTag for too many tags, got %q", code)
-	}
-
-	longKey := map[string]string{string(make([]byte, maxTagKeyLength+1)): "v"}
-	if code, _ := validateTags(longKey); code != "InvalidTag" {
-		t.Fatalf("expected InvalidTag for long key, got %q", code)
-	}
-
-	longValue := map[string]string{"k": string(make([]byte, maxTagValLength+1))}
-	if code, _ := validateTags(longValue); code != "InvalidTag" {
-		t.Fatalf("expected InvalidTag for long value, got %q", code)
-	}
-
 	validTagSet := []backend.Tag{{Key: "k1", Value: "v1"}}
 	if code, msg := validateTagSet(validTagSet); code != "" || msg != "" {
 		t.Fatalf("unexpected validateTagSet error: %s %s", code, msg)
@@ -171,7 +156,7 @@ func TestObjectResponseHeaderSetters(t *testing.T) {
 	if got := w.Header().Get("x-amz-server-side-encryption-customer-key-md5"); got != "abc" {
 		t.Fatalf("unexpected SSE-C key md5 header: %q", got)
 	}
-	if got := w.Header().Get("x-amz-checksum-algorithm"); got != "SHA256" {
+	if got := w.Header().Get("x-amz-checksum-algorithm"); got != "" {
 		t.Fatalf("unexpected checksum algorithm header: %q", got)
 	}
 	if got := w.Header().Get("x-amz-checksum-crc32"); got != "crc32" {
@@ -267,7 +252,7 @@ func TestValidateSSEHeaders(t *testing.T) {
 
 	t.Run("valid sse-c", func(t *testing.T) {
 		r := req()
-		key := []byte("secret")
+		key := []byte("0123456789abcdef0123456789abcdef")
 		keyB64 := base64.StdEncoding.EncodeToString(key)
 		sum := md5.Sum(key)
 		md5B64 := base64.StdEncoding.EncodeToString(sum[:])
@@ -370,12 +355,17 @@ func TestValidateSSEHeaders_SSEKMSKeyIdOptional(t *testing.T) {
 
 func TestValidateSSECAccess(t *testing.T) {
 	t.Parallel()
-	obj := &backend.Object{SSECustomerAlgorithm: "AES256", SSECustomerKeyMD5: "expected-md5"}
+	key := []byte("0123456789abcdef0123456789abcdef")
+	sum := md5.Sum(key)
+	obj := &backend.Object{
+		SSECustomerAlgorithm: "AES256",
+		SSECustomerKeyMD5:    base64.StdEncoding.EncodeToString(sum[:]),
+	}
 
 	t.Run("not sse-c object", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
-		if denied := validateSSECAccess(w, r, &backend.Object{}); denied {
+		if denied := (&Handler{}).validateSSECAccess(w, r, &backend.Object{}); denied {
 			t.Fatal("unexpected deny for non-SSE-C object")
 		}
 	})
@@ -383,7 +373,7 @@ func TestValidateSSECAccess(t *testing.T) {
 	t.Run("missing algorithm header", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
-		if denied := validateSSECAccess(w, r, obj); !denied {
+		if denied := (&Handler{}).validateSSECAccess(w, r, obj); !denied {
 			t.Fatal("expected access denial")
 		}
 		if w.Code != http.StatusBadRequest {
@@ -396,7 +386,7 @@ func TestValidateSSECAccess(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
 		r.Header.Set("x-amz-server-side-encryption-customer-algorithm", "AES256")
 		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", "wrong")
-		if denied := validateSSECAccess(w, r, obj); !denied {
+		if denied := (&Handler{}).validateSSECAccess(w, r, obj); !denied {
 			t.Fatal("expected access denial")
 		}
 		if w.Code != http.StatusBadRequest {
@@ -408,8 +398,12 @@ func TestValidateSSECAccess(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
 		r.Header.Set("x-amz-server-side-encryption-customer-algorithm", "AES256")
-		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", "expected-md5")
-		if denied := validateSSECAccess(w, r, obj); denied {
+		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", obj.SSECustomerKeyMD5)
+		r.Header.Set(
+			"x-amz-server-side-encryption-customer-key",
+			base64.StdEncoding.EncodeToString(key),
+		)
+		if denied := (&Handler{}).validateSSECAccess(w, r, obj); denied {
 			t.Fatal("did not expect access denial")
 		}
 	})
@@ -441,11 +435,12 @@ func TestInferChecksumAlgorithmFromTrailer(t *testing.T) {
 
 func TestGetPartData(t *testing.T) {
 	t.Parallel()
+	bodyString := func(body backend.Body) string { var b bytes.Buffer; _, _ = body.WriteTo(&b); return b.String() }
 	obj := &backend.Object{Data: []byte("hello"), Size: 5}
-	if data, size, _, ok := getPartData(obj, 1); !ok || string(data) != "hello" || size != 5 {
+	if data, size, _, ok := getPartData(obj, 1); !ok || bodyString(data) != "hello" || size != 5 {
 		t.Fatalf(
 			"unexpected non-multipart part 1 result: data=%q size=%d ok=%v",
-			string(data),
+			bodyString(data),
 			size,
 			ok,
 		)
@@ -461,9 +456,14 @@ func TestGetPartData(t *testing.T) {
 			{PartNumber: 2, Size: 4},
 		},
 	}
-	if data, size, _, ok := getPartData(multipartObj, 2); !ok || string(data) != "cdef" ||
+	if data, size, _, ok := getPartData(multipartObj, 2); !ok || bodyString(data) != "cdef" ||
 		size != 4 {
-		t.Fatalf("unexpected multipart part result: data=%q size=%d ok=%v", string(data), size, ok)
+		t.Fatalf(
+			"unexpected multipart part result: data=%q size=%d ok=%v",
+			bodyString(data),
+			size,
+			ok,
+		)
 	}
 
 	clampedObj := &backend.Object{
@@ -473,10 +473,14 @@ func TestGetPartData(t *testing.T) {
 			{PartNumber: 2, Size: 5},
 		},
 	}
-	if data, size, _, ok := getPartData(clampedObj, 2); !ok || string(data) != "c" || size != 5 {
+	if data, size, _, ok := getPartData(
+		clampedObj,
+		2,
+	); !ok || bodyString(data) != "c" ||
+		size != 5 {
 		t.Fatalf(
 			"unexpected clamped multipart part result: data=%q size=%d ok=%v",
-			string(data),
+			bodyString(data),
 			size,
 			ok,
 		)
@@ -525,24 +529,22 @@ func TestParseRangeHeader(t *testing.T) {
 			wantErr: backend.ErrInvalidRange,
 		},
 		{
-			name:    "huge start saturates",
+			name:    "overflowing start",
 			header:  "bytes=99999999999999999999-",
 			size:    10,
-			wantErr: backend.ErrInvalidRange,
+			wantErr: errRangeIgnored,
 		},
 		{
-			name:      "huge suffix saturates",
-			header:    "bytes=-99999999999999999999",
-			size:      10,
-			wantStart: 0,
-			wantEnd:   9,
+			name:    "overflowing suffix",
+			header:  "bytes=-99999999999999999999",
+			size:    10,
+			wantErr: errRangeIgnored,
 		},
 		{
-			name:      "huge end saturates",
-			header:    "bytes=1-99999999999999999999",
-			size:      10,
-			wantStart: 1,
-			wantEnd:   9,
+			name:    "overflowing end",
+			header:  "bytes=1-99999999999999999999",
+			size:    10,
+			wantErr: errRangeIgnored,
 		},
 	}
 
@@ -631,4 +633,103 @@ func TestParseRangeHeaderMatchesAWS(t *testing.T) {
 
 func ptrTime(t time.Time) *time.Time {
 	return &t
+}
+
+func TestSSECReadKeyValidation(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "private-records")
+	allowSSECForTest(t, b, "private-records")
+	const url = "http://example.test/private-records/key"
+	const prefix = encryptionHeader + "-customer"
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	sum := md5.Sum(secret)
+	headers := map[string]string{
+		prefix + "-algorithm": "AES256",
+		prefix + "-key":       base64.StdEncoding.EncodeToString(secret),
+		prefix + "-key-md5":   base64.StdEncoding.EncodeToString(sum[:]),
+	}
+	requireStatus(t, doRequest(h, newRequest(http.MethodPut, url, "private", headers)), 200)
+	delete(headers, prefix+"-key-md5")
+	requireStatus(t, doRequest(h, newRequest(http.MethodGet, url, "", headers)), 200)
+	headers[prefix+"-key"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	ceph := NewWithOptions(b, Options{Ceph: true})
+	requireStatus(t, doRequest(ceph, newRequest(http.MethodGet, url, "", headers)), 400)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		requireStatus(t, doRequest(h, newRequest(method, url, "", headers)), 403)
+	}
+	headers[prefix+"-key-md5"] = base64.StdEncoding.EncodeToString(sum[:])
+	for _, path := range []string{url, url + "-missing"} {
+		w := doRequest(h, newRequest(http.MethodGet, path, "", headers))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, "InvalidArgument")
+	}
+}
+
+func TestWriteHeaderValidation(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateObjectLockBucket(t, b, "headers-test")
+	b.SetBucketOwner("headers-test", "minis3-access-key")
+	for _, tc := range []struct {
+		name, value, code string
+		status            int
+	}{
+		{"x-amz-meta-k", strings.Repeat("a", 2047), "", 200},
+		{"x-amz-meta-k", strings.Repeat("a", 2048), "MetadataTooLarge", 400},
+		{"x-amz-object-lock-legal-hold", "ON", "InvalidRequest", 400},
+		{"x-amz-sdk-checksum-algorithm", "SHA512", "InvalidRequest", 400},
+		{"If-None-Match", `"tag"`, "NotImplemented", 501},
+	} {
+		key := tc.name + strconv.Itoa(tc.status)
+		w := doRequest(
+			h,
+			newRequest(
+				"PUT",
+				"http://example.test/headers-test/"+key,
+				"data",
+				map[string]string{
+					tc.name:         tc.value,
+					"Authorization": authHeader("minis3-access-key"),
+				},
+			),
+		)
+		requireStatus(t, w, tc.status)
+		if tc.code != "" {
+			requireS3ErrorCode(t, w, tc.code)
+			if _, err := b.GetObject(
+				"headers-test",
+				key,
+			); !errors.Is(
+				err,
+				backend.ErrObjectNotFound,
+			) {
+				t.Fatalf("refused upload %s: %v", key, err)
+			}
+		}
+	}
+}
+
+func TestCephConditionalWriteETag(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	h.options.Ceph = true
+	if err := b.CreateBucket("condition-bucket"); err != nil {
+		t.Fatal(err)
+	}
+	put := func(condition string) *httptest.ResponseRecorder {
+		return doRequest(
+			h,
+			newRequest(
+				"PUT",
+				"http://example.test/condition-bucket/key",
+				"data",
+				map[string]string{"If-None-Match": condition},
+			),
+		)
+	}
+	w := put("*")
+	requireStatus(t, w, 200)
+	requireStatus(t, put(w.Header().Get("ETag")), 412)
+	requireStatus(t, put(`"different"`), 200)
 }

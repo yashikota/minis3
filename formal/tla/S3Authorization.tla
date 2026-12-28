@@ -14,7 +14,7 @@
 (*      "object"       an object action granted by the object ACL          *)
 (*                     (s3:GetObject),                                     *)
 (*      "objectAcp"    s3:GetObjectAcl, which even the bucket owner needs  *)
-(*                     the object ACL for;                                 *)
+(*                     the object ACL for unless ownership is enforced;                                 *)
 (*  - policy: the bucket policy's verdict for this request - no statement  *)
 (*    applies, an Allow applies, a Deny applies, or an Allow matches but   *)
 (*    its condition fails;                                                 *)
@@ -63,7 +63,7 @@ Decide(r) ==
     IF r.policy = "deny" /\ ~OwnerExempt(r) THEN FALSE
     ELSE IF r.restrictPublic /\ r.publicPolicy /\ r.caller # "owner" THEN FALSE
     ELSE IF r.policy = "allow" THEN TRUE
-    ELSE IF r.caller = "owner" /\ r.kind # "objectAcp" THEN TRUE
+    ELSE IF r.caller = "owner" /\ (r.enforced \/ r.kind # "objectAcp") THEN TRUE
     ELSE IF r.policy = "allowCondFail" THEN FALSE
     ELSE IF r.enforced THEN FALSE
     ELSE IF r.kind \notin AclGrantable THEN FALSE
@@ -76,7 +76,7 @@ Allowed(r) ==
     /\ ~(r.policy = "deny" /\ ~OwnerExempt(r))
     /\ ~(r.restrictPublic /\ r.publicPolicy /\ r.caller # "owner")
     /\ \/ r.policy = "allow"
-       \/ r.caller = "owner" /\ r.kind # "objectAcp"
+       \/ r.caller = "owner" /\ (r.enforced \/ r.kind # "objectAcp")
        \/ /\ r.policy # "allowCondFail"
           /\ ~r.enforced
           /\ r.kind \in AclGrantable
@@ -153,7 +153,7 @@ AllowIsMonotone ==
 BlocksOnlyRestrict ==
     LET r == req IN
         \A f \in {"ignorePublicAcls", "restrictPublic", "enforced"} :
-        r[f] /\ Decide(r) => Decide(With(r, f, FALSE))
+        r[f] /\ Decide(r) /\ ~(f = "enforced" /\ r.caller = "owner" /\ r.kind = "objectAcp") => Decide(With(r, f, FALSE))
 
 Init == req \in Valid
 Spec == Init /\ [][UNCHANGED vars]_vars

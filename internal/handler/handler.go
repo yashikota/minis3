@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,9 @@ import (
 
 // Handler handles HTTP requests for S3 operations.
 type Handler struct {
+	stackMu sync.Mutex
+	stacks  map[string]*bucketStack
+	options Options
 	backend *backend.Backend
 
 	lifecycleMu        sync.Mutex
@@ -27,8 +30,9 @@ type Handler struct {
 	loggingMu         sync.Mutex
 	pendingLogBatches map[string]*serverAccessLogBatch
 
-	credentialsMu    sync.RWMutex
-	extraCredentials map[string]string
+	credentialsMu     sync.RWMutex
+	extraCredentials  map[string]string
+	directorySessions map[string]directorySession
 
 	hooks handlerHooks
 }
@@ -55,6 +59,7 @@ type serverAccessLogBatch struct {
 	RecordsBatchSize int
 	Filter           *backend.LoggingFilter
 	ObjectKeyFormat  *backend.TargetObjectKeyFormat
+	TargetGrants     *backend.TargetGrants
 	FirstEventAt     time.Time
 	Entries          []serverAccessLogEntry
 }
@@ -64,6 +69,7 @@ type recordingResponseWriter struct {
 	status      int
 	bytes       int64
 	wroteHeader bool
+	request     *http.Request
 }
 
 func (rw *recordingResponseWriter) WriteHeader(statusCode int) {
@@ -84,11 +90,23 @@ func (rw *recordingResponseWriter) Write(b []byte) (int, error) {
 var (
 	lifecycleIntervalOnce  sync.Once
 	lifecycleIntervalValue time.Duration
+	lifecycleDayDuration   time.Duration
 )
 
 // New creates a new Handler with the given backend.
-func New(b *backend.Backend) *Handler {
+func New(b *backend.Backend) *Handler { return NewWithOptions(b, Options{}) }
+
+// Options selects compatibility settings for non-AWS deployments.
+type Options struct {
+	// LegacyBucketDefaults enables ACLs without public access blocks and permits SSE-C by default.
+	LegacyBucketDefaults bool
+	// Ceph selects RGW protocol conventions where they differ from Amazon S3.
+	Ceph bool
+}
+
+func NewWithOptions(b *backend.Backend, options Options) *Handler {
 	return &Handler{
+		options:           options,
 		backend:           b,
 		hooks:             defaultHooks(),
 		pendingLogBatches: make(map[string]*serverAccessLogBatch),
@@ -109,8 +127,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("x-amz-request-id", requestID)
 	w.Header().Set("x-amz-id-2", hostID)
 	rw := &recordingResponseWriter{
-		ResponseWriter: w,
-		status:         http.StatusOK,
+		ResponseWriter: w, request: r,
+		status: http.StatusOK,
 	}
 	h.handleRequest(rw, r)
 	h.emitServerAccessLog(r, rw.status, rw.bytes, requestID, hostID)
@@ -145,7 +163,19 @@ func (h *Handler) addCredential(accessKey, secretKey string) {
 
 // handleRequest is the main dispatch point.
 func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
+	// In S3 object paths a raw plus represents a space. Preserve %2B as
+	// a literal plus and use the same path for signing, authorization and storage.
+	if _, service := signingScope(r); service == "s3" || service == "s3express" {
+		if escaped := r.URL.EscapedPath(); strings.Contains(escaped, "+") {
+			r.URL.RawPath = strings.ReplaceAll(escaped, "+", "%20")
+			r.URL.Path, _ = url.PathUnescape(r.URL.RawPath)
+		}
+	}
 	h.applyLifecycleIfDue(time.Now().UTC())
+	if path, ok := strings.CutPrefix(r.URL.Path, websiteRoot); ok {
+		h.serveWebsite(w, r, path)
+		return
+	}
 	r = r.WithContext(context.WithValue(
 		r.Context(),
 		credentialLookupContextKey{},
@@ -156,7 +186,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		requestMethod := r.Header.Get("Access-Control-Request-Method")
 		requestHeaders := r.Header.Get("Access-Control-Request-Headers")
-		if origin == "" || requestMethod == "" {
+		if origin == "" || h.options.Ceph && requestMethod == "" {
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
@@ -170,19 +200,30 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		bucketName, _ := extractBucketAndKey(pathValue)
-		accessKey := extractAccessKey(r)
-		bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
-		if h.setCORSHeadersForRequest(
-			w,
-			bucketName,
-			origin,
-			requestMethod,
-			requestHeaders,
-		) {
+		bucketName, key := extractBucketAndKey(pathValue)
+		bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, extractAccessKey(r))
+		config, _ := h.backend.GetBucketCORS(bucketName)
+		if applyCORSRule(w.Header(), config, origin, requestMethod, requestHeaders) {
 			w.WriteHeader(http.StatusOK)
 		} else {
-			w.WriteHeader(http.StatusForbidden)
+			resource := "OBJECT"
+			if config == nil || key == "" {
+				resource = "BUCKET"
+			}
+			message := "CORSResponse: This CORS request is not allowed. This is usually because the evalution of Origin, request method / Access-Control-Request-Method or Access-Control-Request-Headers are not whitelisted by the resource's CORS spec."
+			if config == nil {
+				message = "CORSResponse: CORS is not enabled for this bucket."
+			}
+			backend.WriteDetailedError(
+				w,
+				403,
+				backend.ErrorResponse{
+					Code:         "AccessForbidden",
+					Message:      message,
+					ResourceType: resource,
+					Method:       requestMethod,
+				},
+			)
 		}
 		return
 	}
@@ -212,11 +253,73 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify presigned URL if applicable
+	session, ok := h.prepareDirectorySession(w, r)
+	if !ok {
+		return
+	}
+	if session != nil {
+		r = r.WithContext(
+			context.WithValue(r.Context(), credentialLookupContextKey{}, session.lookup),
+		)
+	}
+
+	role, assumed := h.backend.RoleSession(extractAccessKey(r))
+	if assumed {
+		token := r.Header.Get("X-Amz-Security-Token")
+		if token == "" {
+			token = r.URL.Query().Get("X-Amz-Security-Token")
+		}
+		if token != role.SessionToken ||
+			(r.Header.Get("Authorization") == "" && !isPresignedURL(r)) {
+			backend.WriteError(
+				w,
+				403,
+				"InvalidToken",
+				"The provided token is malformed or otherwise invalid.",
+			)
+			return
+		}
+		lookup := func(key string) (string, bool) { return role.SecretAccessKey, key == role.AccessKeyId }
+		r = r.WithContext(context.WithValue(r.Context(), credentialLookupContextKey{}, lookup))
+	}
+	// The browser also needs the matching grant to read a signature error.
+	if origin := r.Header.Get("Origin"); origin != "" && r.URL.Path != "/" {
+		bucket, _ := extractBucketAndKey(r.URL.Path)
+		caller := extractAccessKey(r)
+		if session != nil {
+			caller = session.caller
+		}
+		method := r.Header.Get("Access-Control-Request-Method")
+		if method == "" {
+			method = r.Method
+		}
+		h.setCORSHeadersForRequest(
+			w,
+			h.normalizeBucketNameForRequestAccessKey(bucket, caller),
+			origin,
+			method,
+			r.Header.Get("Access-Control-Request-Headers"),
+		)
+	}
+	// Keep literal dot segments, but reject paths that would escape the URL root.
+	depth := 0
+	for part := range strings.SplitSeq(r.URL.Path, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			depth--
+			if depth < 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		default:
+			depth++
+		}
+	}
 	if isPresignedURL(r) {
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
 			if pe, ok := err.(*presignedError); ok {
-				backend.WriteError(w, http.StatusForbidden, pe.code, pe.message)
+				pe.write(w, h.options.Ceph)
 			} else {
 				backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 			}
@@ -225,15 +328,61 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.hooks.verifyAuthorizationHeader(r); err != nil {
 		if pe, ok := err.(*presignedError); ok {
-			backend.WriteError(w, http.StatusForbidden, pe.code, pe.message)
+			pe.write(w, h.options.Ceph)
 		} else {
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 		}
 		return
 	}
 
+	if session != nil {
+		r = withCallerAccessKey(r, session.caller)
+		r = r.WithContext(context.WithValue(r.Context(), directorySessionKey{}, session))
+	}
 	path := r.URL.Path
+	if name, found := strings.CutPrefix(
+		path,
+		"/v20180820/tags/arn:aws:s3:::",
+	); found &&
+		r.Header.Get("x-amz-account-id") != "" {
+		h.handleResourceTags(w, r, name)
+		return
+	}
+	if name, found := strings.CutPrefix(
+		path,
+		accessPointPath,
+	); found && r.Header.Get("x-amz-account-id") != "" &&
+		!strings.Contains(name, "/") {
+		h.handleAccessPoint(w, r, name)
+		return
+	}
+	path, ok = h.accessPointPath(w, r)
+	if !ok {
+		return
+	}
+	if _, service := signingScope(
+		r,
+	); service == "s3tables" &&
+		strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+		h.handleManagedTables(w, r)
+		return
+	}
+	if _, service := signingScope(
+		r,
+	); service == "lambda" && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") &&
+		(path == lambdaRoot || strings.HasPrefix(path, lambdaRoot+"/")) {
+		h.handleFunction(w, r)
+		return
+	}
 	if path == "/" {
+		if op, ok := strings.CutPrefix(
+			r.Header.Get("X-Amz-Target"),
+			"TrentService.",
+		); ok &&
+			r.Method == http.MethodPost {
+			h.handleKMS(w, r, op)
+			return
+		}
 		h.handleService(w, r)
 		return
 	}
@@ -241,33 +390,63 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	accessKey := extractAccessKey(r)
 	bucketName, key := extractBucketAndKey(path)
 	bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
-	if origin := r.Header.Get("Origin"); origin != "" {
-		corsMethod := r.Header.Get("Access-Control-Request-Method")
-		if corsMethod == "" {
-			corsMethod = r.Method
-		}
-		h.setCORSHeadersForRequest(w, bucketName, origin, corsMethod, "")
+	if !h.validBucketScope(w, r, bucketName) {
+		return
 	}
-	expectedBucketOwner := r.Header.Get("x-amz-expected-bucket-owner")
-	if expectedBucketOwner != "" {
-		wantID := backend.DefaultOwner().ID
-		if owner := h.bucketOwner(bucketName); owner != nil {
-			wantID = owner.ID
-		}
-		if expectedBucketOwner != wantID {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+	if expected := r.Header.Get(
+		"x-amz-expected-bucket-owner",
+	); !h.ownerMatches(
+		bucketName,
+		expected,
+	) {
+		if !h.options.Ceph && !validExpectedOwner(expected) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidBucketOwnerAWSAccountID",
+				"The value of the expected bucket owner parameter must be an AWS Account ID... ["+expected+"]",
+			)
 			return
 		}
-	}
-
-	if op := resolveS3Operation(r, key); op.Auth == authRouter &&
-		!h.authorizeOperation(r, bucketName, key, op) {
 		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 		return
 	}
+	q := r.URL.Query()
+	// ACL, tagging, lock and in-progress multipart subresources resolve
+	// their own target and do not create a new key.
+	if len(key) > 1024 && !q.Has("tagging") && !q.Has("acl") && !q.Has("retention") &&
+		!q.Has("legal-hold") &&
+		!q.Has("uploadId") {
+		backend.WriteError(w, http.StatusBadRequest, "KeyTooLongError", "Your key is too long")
+		return
+	}
 
+	op := resolveS3Operation(r, key)
+	if strings.HasSuffix(bucketName, "--x-s3") && key == "" && r.Method == http.MethodGet &&
+		r.URL.Query().Has("session") {
+		op = routerOp("CreateSession", "s3express:CreateSession")
+	}
+	if assumed && (op.Auth == authNone || strings.HasSuffix(bucketName, "--x-s3")) {
+		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
+		return
+	}
+	if op.Auth == authRouter &&
+		!h.authorizeOperation(r, bucketName, key, op) {
+		h.writeDeniedOperation(w, r, bucketName, op.action(r.URL.Query()), key)
+		return
+	}
+
+	if strings.HasSuffix(bucketName, "--x-s3") && h.handleDirectoryRequest(w, r, bucketName, key) {
+		return
+	}
 	if key == "" {
 		h.handleBucket(w, r, bucketName)
+		if rw, ok := w.(*recordingResponseWriter); ok && rw.status >= 200 && rw.status < 300 &&
+			(r.Method == http.MethodPut || r.Method == http.MethodDelete) &&
+			op.Name != "CreateBucket" &&
+			op.Name != "DeleteBucket" {
+			h.backend.RecordBucketConfigurationWrite(bucketName, time.Now().UTC())
+		}
 	} else {
 		h.handleObject(w, r, bucketName, key)
 	}
@@ -284,16 +463,18 @@ func (h *Handler) applyLifecycleIfDue(now time.Time) {
 	h.lastLifecycleApply = now
 	h.lifecycleMu.Unlock()
 
-	h.backend.ApplyLifecycle(now, interval)
+	h.backend.ApplyLifecycle(now, lifecycleDayDuration)
 }
 
 func lifecycleDebugInterval() time.Duration {
 	lifecycleIntervalOnce.Do(func() {
 		const defaultSeconds = 10
 		seconds := defaultSeconds
+		lifecycleDayDuration = 24 * time.Hour
 		if raw := strings.TrimSpace(os.Getenv("MINIS3_LC_DEBUG_INTERVAL_SECONDS")); raw != "" {
 			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
 				seconds = parsed
+				lifecycleDayDuration = time.Duration(seconds) * time.Second
 			}
 		}
 		lifecycleIntervalValue = time.Duration(seconds) * time.Second
@@ -641,11 +822,17 @@ func (h *Handler) emitServerAccessLog(
 	if objectKeyFormat.PartitionedPrefix != nil {
 		formatKey = "partitioned:" + objectKeyFormat.PartitionedPrefix.PartitionDateSource
 	}
+	// Keep grants isolated per source and configuration revision.
+	grantsKey := ""
+	if logging.LoggingEnabled.TargetGrants != nil {
+		grantsKey = bucketName + ":" + sourceBucket.LoggingConfigModifiedAt.Format(time.RFC3339Nano)
+	}
 	batchKey := strings.Join(
 		[]string{
 			targetBucket,
 			prefix,
 			formatKey,
+			grantsKey,
 			loggingType,
 			strconv.Itoa(int(loggingRollInterval(logging.LoggingEnabled) / time.Second)),
 			strconv.Itoa(logging.LoggingEnabled.RecordsBatchSize),
@@ -666,6 +853,7 @@ func (h *Handler) emitServerAccessLog(
 			RecordsBatchSize: logging.LoggingEnabled.RecordsBatchSize,
 			Filter:           logging.LoggingEnabled.Filter,
 			ObjectKeyFormat:  objectKeyFormat,
+			TargetGrants:     logging.LoggingEnabled.TargetGrants,
 			FirstEventAt:     now,
 		}
 		h.pendingLogBatches[batchKey] = batch
@@ -830,6 +1018,22 @@ func (h *Handler) flushServerAccessLogBatch(
 		body.WriteString(entry.Line)
 		body.WriteByte('\n')
 	}
+	owner := h.bucketOwner(batch.TargetBucket)
+	var acl *backend.AccessControlPolicy
+	if batch.TargetGrants != nil {
+		target, ok := h.backend.GetBucket(batch.TargetBucket)
+		if !ok || target.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
+			return "", errLogFlushAccessDenied
+		}
+		acl = backend.NewDefaultACLForOwner(owner)
+		acl.AccessControlList.Grants = append(
+			acl.AccessControlList.Grants,
+			batch.TargetGrants.Grants...)
+		if target.PublicAccessBlock != nil && target.PublicAccessBlock.BlockPublicAcls &&
+			isPublicACL(acl) {
+			return "", errLogFlushAccessDenied
+		}
+	}
 	_, err := h.hooks.putObjectForLogging(
 		h,
 		batch.TargetBucket,
@@ -837,7 +1041,7 @@ func (h *Handler) flushServerAccessLogBatch(
 		[]byte(body.String()),
 		backend.PutObjectOptions{
 			ContentType: "text/plain",
-			Owner:       h.bucketOwner(batch.TargetBucket),
+			Owner:       owner, ACL: acl,
 		},
 	)
 	if err != nil {
@@ -1011,6 +1215,15 @@ func (h *Handler) loggingACLRequired(r *http.Request, bucketName, key string) st
 // checkAccess evaluates bucket policy for the current request.
 // Returns true if access is allowed, false if denied.
 func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) bool {
+	return h.checkAccessWithContext(r, bucketName, action, key, backend.PolicyEvalContext{})
+}
+
+// checkAccessWithContext evaluates bucket policy with additional context (tags, etc.).
+func (h *Handler) checkAccessWithContext(
+	r *http.Request,
+	bucketName, action, key string,
+	ctx backend.PolicyEvalContext,
+) bool {
 	bucket, ok := h.backend.GetBucket(bucketName)
 	if !ok {
 		return true // bucket doesn't exist yet, allow
@@ -1019,16 +1232,52 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 	accessKey := extractAccessKey(r)
 	isAnonymous := isAnonymousRequest(r)
 	isOwner := accessKey == bucket.OwnerAccessKey
+	if bucket.RequestPaymentPayer == backend.RequestPayerRequester {
+		if isAnonymous ||
+			(!isOwner && r.Header.Get("x-amz-request-payer") != "requester" && r.URL.Query().Get("x-amz-request-payer") != "requester") {
+			return false
+		}
+	}
 	ownerImplicit := bucket.OwnerAccessKey == "" && isAnonymous
 	requesterCanonicalID := ""
 	if !isAnonymous {
 		requesterCanonicalID = backend.OwnerForAccessKey(accessKey).ID
 	}
 
-	ctx := h.fillPolicyContext(r, bucketName, action, key, backend.PolicyEvalContext{})
+	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
+	if bucket.DirectoryZone != "" {
+		session, _ := r.Context().Value(directorySessionKey{}).(*directorySession)
+		if action == "s3express:CreateSession" || session != nil && session.bucket == bucketName {
+			if isAnonymous {
+				return false
+			}
+			ctx.Action = "s3express:CreateSession"
+			ctx.Resource = bucket.DirectoryARN
+			mode := "ReadWrite"
+			if session != nil && session.readOnly ||
+				session == nil &&
+					strings.EqualFold(r.Header.Get("x-amz-create-session-mode"), "ReadOnly") {
+				mode = "ReadOnly"
+			}
+			ctx.ConditionKeys["s3express:sessionmode"] = []string{mode}
+		}
+	}
 
+	identity, managed := h.identityPolicyEffect(bucket, ctx)
 	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
-
+	if managed {
+		if identity == backend.PolicyEffectDeny || effect == backend.PolicyEffectDeny {
+			return false
+		}
+		if ctx.Principal.AccountID == h.backend.PrincipalForAccessKey(
+			bucket.OwnerAccessKey,
+		).AccountID {
+			return identity == backend.PolicyEffectAllow || effect == backend.PolicyEffectAllow
+		}
+		if _, assumed := h.backend.RoleSession(accessKey); assumed {
+			return identity == backend.PolicyEffectAllow && effect == backend.PolicyEffectAllow
+		}
+	}
 	// Explicit Deny overrides everything, even for owner —
 	// UNLESS the owner is managing bucket policy operations and the policy
 	// was NOT set with ConfirmRemoveSelfBucketAccess.
@@ -1055,7 +1304,8 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 		return true
 	}
 	// Bucket owner access is preserved unless explicitly denied.
-	if isOwner && (key == "" || ownerImplicit || ownerBypassesObjectACL(action)) {
+	if isOwner &&
+		(key == "" || ownerImplicit || bucket.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced || ownerBypassesObjectACL(action)) {
 		return true
 	}
 	// If there is a matching Allow statement but conditions did not match,
@@ -1103,7 +1353,12 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(
+			h,
+			bucketName,
+			key,
+			r.URL.Query().Get("versionId"),
+		)
 		if err != nil {
 			if errors.Is(err, backend.ErrObjectNotFound) ||
 				errors.Is(err, backend.ErrVersionNotFound) {
@@ -1127,7 +1382,12 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(
+			h,
+			bucketName,
+			key,
+			r.URL.Query().Get("versionId"),
+		)
 		if err != nil {
 			if errors.Is(err, backend.ErrObjectNotFound) ||
 				errors.Is(err, backend.ErrVersionNotFound) {
@@ -1152,7 +1412,12 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(
+			h,
+			bucketName,
+			key,
+			r.URL.Query().Get("versionId"),
+		)
 		if err == nil {
 			acl = effectiveACLForResponse(acl, ignorePublicACLs)
 			return aclAllowsRead(acl, requesterCanonicalID, isAnonymous)
@@ -1172,7 +1437,12 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(
+			h,
+			bucketName,
+			key,
+			r.URL.Query().Get("versionId"),
+		)
 		if err == nil {
 			acl = effectiveACLForResponse(acl, ignorePublicACLs)
 			return aclAllowsRead(acl, requesterCanonicalID, isAnonymous)
@@ -1205,7 +1475,12 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(
+			h,
+			bucketName,
+			key,
+			r.URL.Query().Get("versionId"),
+		)
 		if err == nil {
 			acl = effectiveACLForResponse(acl, ignorePublicACLs)
 			return aclAllowsWrite(acl, requesterCanonicalID, isAnonymous)
@@ -1268,54 +1543,6 @@ func isBucketPolicyAction(action string) bool {
 	default:
 		return false
 	}
-}
-
-// checkAccessWithContext evaluates bucket policy with additional context (tags, etc.).
-func (h *Handler) checkAccessWithContext(
-	r *http.Request,
-	bucketName, action, key string,
-	ctx backend.PolicyEvalContext,
-) bool {
-	bucket, ok := h.backend.GetBucket(bucketName)
-	if !ok {
-		return true
-	}
-
-	accessKey := extractAccessKey(r)
-	isOwner := accessKey == bucket.OwnerAccessKey
-	ownerImplicit := bucket.OwnerAccessKey == "" && isAnonymousRequest(r)
-
-	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
-
-	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
-
-	if effect == backend.PolicyEffectDeny {
-		if isOwner && !bucket.PolicyDenySelfAccess && isBucketPolicyAction(action) {
-			// Owner exempt from deny for bucket policy management
-		} else {
-			return false
-		}
-	}
-
-	publicBlock := h.getBucketPublicAccessBlock(bucketName)
-	restrictPublicBuckets := publicBlock != nil && publicBlock.RestrictPublicBuckets
-	hasPublicPolicy := backend.IsPolicyPublic(bucket.Policy)
-	if restrictPublicBuckets && hasPublicPolicy && !isOwner && !ownerImplicit {
-		return false
-	}
-
-	if effect == backend.PolicyEffectAllow {
-		return true
-	}
-	// Bucket owner access is preserved unless explicitly denied.
-	if isOwner && (key == "" || ownerImplicit || ownerBypassesObjectACL(action)) {
-		return true
-	}
-	if backend.HasAllowStatementForRequest(bucket.Policy, ctx) {
-		return false
-	}
-
-	return h.checkAccess(r, bucketName, action, key)
 }
 
 func (h *Handler) getBucketPublicAccessBlock(
@@ -1481,13 +1708,25 @@ func aclAllowsACP(
 }
 
 type aclValidationError struct {
-	code    string
-	message string
+	code      string
+	message   string
+	invalidID *string
+}
+
+func (e *aclValidationError) write(w http.ResponseWriter, source string) {
+	if e.invalidID != nil {
+		backend.WriteInvalidArgument(w, source, e.invalidID, e.message)
+		return
+	}
+	backend.WriteError(w, 400, e.code, e.message)
 }
 
 func normalizeAndValidateACL(acl *backend.AccessControlPolicy) *aclValidationError {
 	if acl == nil {
 		return nil
+	}
+	if len(acl.AccessControlList.Grants) > 100 {
+		return &aclValidationError{code: "MalformedACLError", message: malformedConfig.Message}
 	}
 	if acl.Owner != nil && acl.Owner.ID != "" {
 		owner := backend.OwnerForCanonicalID(acl.Owner.ID)
@@ -1529,7 +1768,11 @@ func normalizeAndValidateACL(acl *backend.AccessControlPolicy) *aclValidationErr
 			}
 			owner := backend.OwnerForCanonicalID(grantee.ID)
 			if owner == nil {
-				return &aclValidationError{code: "InvalidArgument", message: "Invalid argument"}
+				return &aclValidationError{
+					code:      "InvalidArgument",
+					message:   "Invalid id",
+					invalidID: &grantee.ID,
+				}
 			}
 			grantee.Type = "CanonicalUser"
 			if grantee.DisplayName == "" {
@@ -1691,107 +1934,217 @@ func extractBucketAndKey(path string) (string, string) {
 	return path, ""
 }
 
-func (h *Handler) setCORSHeadersForRequest(
+// Expected-owner headers carry an AWS account number. Local credentials also
+// support their canonical ID for callers that use the ACL representation.
+// Accept local canonical IDs in addition to twelve-digit AWS account IDs.
+func validExpectedOwner(value string) bool {
+	if len(value) == 64 {
+		_, err := hex.DecodeString(value)
+		return err == nil
+	}
+	return len(value) == 12 && strings.Trim(value, "0123456789") == ""
+}
+
+func (h *Handler) ownerMatches(bucket, expected string) bool {
+	if expected == "" {
+		return true
+	}
+	b, ok := h.backend.GetBucket(bucket)
+	if !ok {
+		return true // Resolve missing buckets before comparing ownership.
+	}
+	owner := backend.OwnerForAccessKey(b.OwnerAccessKey)
+	account := h.backend.PrincipalForAccessKey(b.OwnerAccessKey)
+	if owner.ID == backend.DefaultOwner().ID && expected == backend.DefaultAccountID {
+		return true
+	}
+	return expected == owner.ID || account != nil && account.AccountID == expected
+}
+
+// PopulateError supplies the resource identifiers used by the S3 REST XML protocol.
+func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
+	r := rw.request
+	if r == nil {
+		return
+	}
+	if e.Code == "MethodNotAllowed" && rw.Header().Get("x-amz-delete-marker") == "true" {
+		e.Method = r.Method
+		e.ResourceType = "DeleteMarker"
+	}
+	bucket, key := extractBucketAndKey(r.URL.Path)
+	if strings.HasSuffix(bucket, "--x-s3") {
+		switch e.Code {
+		case "MethodNotAllowed":
+			e.Method = r.Method
+		case "NoSuchBucketPolicy":
+			e.Message = "The bucket policy does not exist"
+		case "NoSuchLifecycleConfiguration":
+			e.Message = "The bucket lifecycle configuration does not exist"
+		case "NoSuchBucket":
+			e.Message = "The specified bucket does not exist."
+		case "NoSuchUpload":
+			e.Message = "The specified multipart upload does not exist. The upload ID might be invalid, or the multipart upload might have been aborted or completed."
+		case "InvalidPart":
+			e.Message = "One or more of the specified parts could not be found. The part might not have been uploaded, or the specified entity tag might not have matched the part's entity tag."
+		case "InvalidPartOrder":
+			e.Message = "The list of parts was not in ascending order or did not have consecutive part numbers. The parts list must be specified in order by part number, and must not have any gaps."
+		}
+	}
+	switch e.Code {
+	case "ObjectLockConfigurationNotFoundError",
+		"NoSuchCORSConfiguration",
+		"NoSuchWebsiteConfiguration",
+		"NoSuchTagSet",
+		"OwnershipControlsNotFoundError",
+		"NoSuchPublicAccessBlockConfiguration",
+		"NoSuchBucket",
+		"InvalidBucketName",
+		"BucketAlreadyOwnedByYou",
+		"NoSuchBucketPolicy",
+		"NoSuchLifecycleConfiguration",
+		"ReplicationConfigurationNotFoundError",
+		"MetadataConfigurationNotFound":
+		if e.BucketName == "" {
+			e.BucketName = bucket
+		}
+	case "NoSuchVersion":
+		if e.VersionId == "" {
+			e.VersionId = r.URL.Query().Get("versionId")
+		}
+		fallthrough
+	case "NoSuchKey":
+		if e.Key == "" {
+			e.Key = key
+		}
+	case "NoSuchUpload":
+		e.UploadId = new(r.URL.Query().Get("uploadId"))
+		if r.URL.Query().Has("part") {
+			e.Message = "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or deleted."
+		}
+	case "KeyTooLongError":
+		if e.Size == 0 {
+			e.Size = len(key)
+		}
+		e.MaxSizeAllowed = 1024
+	case "InvalidStorageClass":
+		e.StorageClassRequested = r.Header.Get("x-amz-storage-class")
+	case "PreconditionFailed":
+		if e.Condition != "" {
+			return
+		}
+		for _, k := range []string{"If-Match", "If-None-Match", "If-Unmodified-Since", "x-amz-copy-source-If-Match", "x-amz-copy-source-If-None-Match", "x-amz-copy-source-If-Unmodified-Since", "x-amz-copy-source-If-Modified-Since"} {
+			if r.Header.Get(k) != "" {
+				e.Condition = k
+				break
+			}
+		}
+	}
+}
+
+func (h *Handler) denyAccess(
 	w http.ResponseWriter,
-	bucketName, origin, method, requestHeaders string,
-) bool {
-	if bucketName == "" || origin == "" || method == "" {
-		return false
-	}
-	config, err := h.backend.GetBucketCORS(bucketName)
-	if err != nil || config == nil {
-		return false
-	}
-
-	requestMethod := strings.ToUpper(strings.TrimSpace(method))
-	for _, rule := range config.CORSRules {
-		methodMatch := false
-		for _, allowedMethod := range rule.AllowedMethods {
-			if strings.EqualFold(allowedMethod, requestMethod) {
-				methodMatch = true
-				break
-			}
-		}
-		if !methodMatch {
-			continue
-		}
-		originMatch := false
-		matchedOrigin := ""
-		for _, allowedOrigin := range rule.AllowedOrigins {
-			if corsOriginMatch(allowedOrigin, origin) {
-				originMatch = true
-				matchedOrigin = allowedOrigin
-				break
-			}
-		}
-		if !originMatch {
-			continue
-		}
-		if !corsRequestHeadersAllowed(requestHeaders, rule.AllowedHeaders) {
-			continue
-		}
-		allowOrigin := origin
-		if matchedOrigin == "*" {
-			allowOrigin = "*"
-		}
-		w.Header().Set("access-control-allow-origin", allowOrigin)
-		w.Header().Set("access-control-allow-methods", requestMethod)
-		return true
-	}
-	return false
+	r *http.Request,
+	action, bucket, key, reason string,
+) {
+	backend.WriteError(
+		w,
+		http.StatusForbidden,
+		"AccessDenied",
+		h.accessDeniedMessage(r, action, bucket, key, reason),
+	)
 }
 
-func corsOriginMatch(pattern, origin string) bool {
-	if pattern == "*" {
-		return true
-	}
-	matched, err := path.Match(pattern, origin)
-	return err == nil && matched
-}
-
-func corsRequestHeadersAllowed(requestHeaders string, allowedHeaders []string) bool {
-	requested := parseCORSRequestHeaders(requestHeaders)
-	if len(requested) == 0 {
-		return true
-	}
-	if len(allowedHeaders) == 0 {
-		return false
-	}
-	for _, header := range requested {
-		allowed := false
-		for _, pattern := range allowedHeaders {
-			if corsHeaderMatch(pattern, header) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false
+func (h *Handler) accessDeniedMessage(r *http.Request, action, bucket, key, reason string) string {
+	if isAnonymousRequest(r) {
+		if b, ok := h.backend.GetBucket(
+			bucket,
+		); ok &&
+			b.RequestPaymentPayer == backend.RequestPayerRequester {
+			return "Anonymous users cannot invoke requests against Requester Pays buckets. Please authenticate."
 		}
 	}
-	return true
+	arn := h.backend.PrincipalForAccessKey(extractAccessKey(r)).ARN
+	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
+		arn = s.AssumedARN()
+	}
+	message := "Access Denied"
+	if arn != "" && reason != "" {
+		message = fmt.Sprintf(
+			"User: %s is not authorized to perform: %s on resource: %q %s",
+			arn,
+			action,
+			policyResourceARN(bucket, key),
+			reason,
+		)
+	}
+	return message
 }
 
-func parseCORSRequestHeaders(value string) []string {
-	var headers []string
-	for _, part := range strings.Split(value, ",") {
-		header := strings.ToLower(strings.TrimSpace(part))
-		if header != "" {
-			headers = append(headers, header)
+// Enhanced S3 denial messages are limited to requests from the owning account.
+func (h *Handler) writeDeniedOperation(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, action, key string,
+) {
+	// ListBucket authorizes disclosure of absence, never the object's bytes.
+	if action == "s3:GetObject" && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		!r.URL.Query().Has("versionId") {
+		if _, err := h.backend.ObjectACLTarget(
+			bucket,
+			key,
+			"",
+		); errors.Is(err, backend.ErrObjectNotFound) &&
+			h.checkAccess(r, bucket, "s3:ListBucket", "") {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+			return
 		}
 	}
-	return headers
+	backend.WriteError(
+		w,
+		http.StatusForbidden,
+		"AccessDenied",
+		h.operationDenial(r, bucket, action, key),
+	)
 }
 
-func corsHeaderMatch(pattern, header string) bool {
-	pattern = strings.ToLower(strings.TrimSpace(pattern))
-	header = strings.ToLower(strings.TrimSpace(header))
-	if pattern == "" || header == "" {
-		return false
+// Populate tag condition keys once for both identity and bucket policy evaluation.
+func (h *Handler) identityPolicyEffect(
+	bucket *backend.Bucket,
+	ctx backend.PolicyEvalContext,
+) (backend.PolicyEffect, bool) {
+	role, assumed := h.backend.RoleSession(ctx.AccessKey)
+	for name, value := range role.Tags {
+		ctx.ConditionKeys["aws:principaltag/"+name] = []string{value}
 	}
-	if pattern == "*" {
-		return true
+	if bucket.ABACEnabled {
+		for name, value := range bucket.Tags {
+			ctx.ConditionKeys["aws:resourcetag/"+strings.ToLower(name)] = []string{value}
+		}
 	}
-	matched, err := path.Match(pattern, header)
-	return err == nil && matched
+	if assumed {
+		return h.backend.RoleEffect(role, ctx), true
+	}
+	return h.backend.UserPolicyEffect(ctx)
+}
+
+func (h *Handler) operationDenial(r *http.Request, bucket, action, key string) string {
+	b, ok := h.backend.GetBucket(bucket)
+	if !ok || isAnonymousRequest(r) {
+		return h.accessDeniedMessage(r, action, bucket, key, "")
+	}
+	ctx := h.fillPolicyContext(r, bucket, action, key, backend.PolicyEvalContext{})
+	if ctx.Principal.AccountID != h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID {
+		return "Access Denied"
+	}
+	identity, managed := h.identityPolicyEffect(b, ctx)
+	reason := ""
+	switch {
+	case backend.EvaluateBucketPolicyAccess(b.Policy, ctx) == backend.PolicyEffectDeny:
+		reason = "with an explicit deny in a resource-based policy"
+	case identity == backend.PolicyEffectDeny:
+		reason = "with an explicit deny in an identity-based policy"
+	case managed && identity != backend.PolicyEffectAllow:
+		reason = "because no identity-based policy allows the " + action + " action"
+	}
+	return h.accessDeniedMessage(r, action, bucket, key, reason)
 }

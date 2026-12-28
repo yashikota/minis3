@@ -621,6 +621,7 @@ func TestHandleCreateBucketAppliesGrantHeaders(t *testing.T) {
 	alt := backend.OwnerForAccessKey("minis3-alt-access-key")
 
 	createReq := httptest.NewRequest(http.MethodPut, "/bucket-create-grants", nil)
+	createReq.Header.Set("x-amz-object-ownership", "ObjectWriter")
 	createReq.Header.Set("Authorization", "AWS minis3-access-key:sig")
 	for _, header := range []string{
 		"x-amz-grant-read",
@@ -784,8 +785,11 @@ func TestHandleRequestOptionsPreflightValidation(t *testing.T) {
 			signTestRequest(h, req)
 			h.ServeHTTP(w, req)
 
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("unexpected status: got %d, want %d", w.Code, http.StatusBadRequest)
+			if tt.header["Origin"] != "" {
+				requireStatus(t, w, http.StatusForbidden)
+				requireS3ErrorCode(t, w, "AccessForbidden")
+			} else {
+				requireStatus(t, w, http.StatusBadRequest)
 			}
 		})
 	}

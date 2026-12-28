@@ -4,25 +4,53 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"hash/crc32"
 	"time"
 )
 
 // NullVersionId is the version ID used for objects in unversioned or suspended buckets.
 const NullVersionId = "null"
 
+// S3 version identifiers use dots and underscores in place of + and /.
+var versionIDEncoding = base64.NewEncoding(
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._",
+).WithPadding(base64.NoPadding)
+
 // GenerateVersionId generates a unique version ID in AWS S3 format.
-// Format: Base64URL encoded string of timestamp (8 bytes) + random (16 bytes).
-// Example output: "3_L4kqtJl40Nr8X8gdRQBpUMLUo" (32 characters).
+// Format: custom base64 encoded string of timestamp (8 bytes), randomness (12 bytes) and a CRC (4 bytes).
 func GenerateVersionId() string {
 	buf := make([]byte, 24)
 
 	// First 8 bytes: timestamp in nanoseconds (provides ordering)
 	binary.BigEndian.PutUint64(buf[:8], uint64(time.Now().UnixNano()))
 
-	// Next 16 bytes: random data (provides uniqueness)
-	_, _ = rand.Read(buf[8:])
+	// Next 12 bytes: random data (provides uniqueness)
+	_, _ = rand.Read(buf[8:20])
+	binary.BigEndian.PutUint32(buf[20:], crc32.ChecksumIEEE(buf[:20]))
 
-	return base64.RawURLEncoding.EncodeToString(buf)
+	return versionIDEncoding.EncodeToString(buf)
+}
+
+// ValidVersionID distinguishes malformed IDs from deleted versions without
+// retaining a permanent index of deleted objects. This is a format check only.
+func ValidVersionID(id string) bool {
+	if id == "" || id == NullVersionId {
+		return true
+	}
+	_, ok := versionTimestamp(id)
+	return ok
+}
+
+func versionTimestamp(id string) (time.Time, bool) {
+	if len(id) != 32 {
+		return time.Time{}, false
+	}
+	data, err := versionIDEncoding.DecodeString(id)
+	if err != nil || len(data) != 24 ||
+		binary.BigEndian.Uint32(data[20:]) != crc32.ChecksumIEEE(data[:20]) {
+		return time.Time{}, false
+	}
+	return time.Unix(0, int64(binary.BigEndian.Uint64(data[:8]))), true
 }
 
 // VersioningStatus represents the versioning state of a bucket.
@@ -74,6 +102,8 @@ const (
 	MFADeleteDisabled MFADeleteStatus = iota
 	// MFADeleteEnabled indicates MFA Delete is enabled.
 	MFADeleteEnabled
+	// MFADeleteExplicitlyDisabled distinguishes an explicit Disabled element from omission.
+	MFADeleteExplicitlyDisabled
 )
 
 // String returns the AWS API string representation.

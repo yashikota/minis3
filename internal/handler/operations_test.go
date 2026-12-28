@@ -42,6 +42,31 @@ type operationRoute struct {
 
 var operationRoutes = []operationRoute{
 	// Bucket subresources.
+	{
+		method: "PUT",
+		target: "/?metadataAnnotationTable",
+		op:     "UpdateBucketMetadataAnnotationTableConfiguration",
+	},
+	{
+		method: "PUT",
+		target: "/?metadataJournalTable",
+		op:     "UpdateBucketMetadataJournalTableConfiguration",
+	},
+	{
+		method: "PUT",
+		target: "/?metadataInventoryTable",
+		op:     "UpdateBucketMetadataInventoryTableConfiguration",
+	},
+	{method: "DELETE", target: "/?metadataConfiguration", op: "DeleteBucketMetadataConfiguration"},
+	{method: "GET", target: "/?metadataConfiguration", op: "GetBucketMetadataConfiguration"},
+	{method: "POST", target: "/?metadataConfiguration", op: "CreateBucketMetadataConfiguration"},
+	{method: "DELETE", target: "/?metadataTable", op: "DeleteBucketMetadataTableConfiguration"},
+	{method: "GET", target: "/?metadataTable", op: "GetBucketMetadataTableConfiguration"},
+	{method: "POST", target: "/?metadataTable", op: "CreateBucketMetadataTableConfiguration"},
+	{method: "PUT", target: "/?default-storage-class", op: "PutBucketDefaultStorageClass"},
+	{method: "GET", target: "/?default-storage-class", op: "GetBucketDefaultStorageClass"},
+	{method: "PUT", target: "/?abac", op: "PutBucketAbac"},
+	{method: "GET", target: "/?abac", op: "GetBucketAbac"},
 	{method: "GET", target: "/?acl", op: "GetBucketAcl"},
 	{
 		method:  "PUT",
@@ -88,9 +113,45 @@ var operationRoutes = []operationRoute{
 	{method: "GET", target: "/?publicAccessBlock", op: "GetPublicAccessBlock"},
 	{method: "PUT", target: "/?publicAccessBlock", op: "PutPublicAccessBlock"},
 	{method: "DELETE", target: "/?publicAccessBlock", op: "DeletePublicAccessBlock"},
-	{method: "GET", target: "/?notification", op: ""},
-	{method: "PUT", target: "/?replication", op: ""},
-	{method: "DELETE", target: "/?analytics", op: ""},
+	{method: "GET", target: "/?notification", op: "GetBucketNotificationConfiguration"},
+	{method: "PUT", target: "/?notification", op: "PutBucketNotificationConfiguration"},
+	{method: "GET", target: "/?replication", op: "GetBucketReplication"},
+	{method: "PUT", target: "/?replication", op: "PutBucketReplication"},
+	{method: "DELETE", target: "/?replication", op: "DeleteBucketReplication"},
+	{method: "GET", target: "/?analytics&id=sample", op: "GetBucketAnalyticsConfiguration"},
+	{method: "PUT", target: "/?analytics&id=sample", op: "PutBucketAnalyticsConfiguration"},
+	{method: "GET", target: "/?analytics", op: "ListBucketAnalyticsConfigurations"},
+	{method: "DELETE", target: "/?analytics&id=sample", op: "DeleteBucketAnalyticsConfiguration"},
+	{method: "GET", target: "/?metrics&id=sample", op: "GetBucketMetricsConfiguration"},
+	{method: "PUT", target: "/?metrics&id=sample", op: "PutBucketMetricsConfiguration"},
+	{method: "GET", target: "/?metrics", op: "ListBucketMetricsConfigurations"},
+	{method: "DELETE", target: "/?metrics&id=sample", op: "DeleteBucketMetricsConfiguration"},
+	{method: "GET", target: "/?inventory&id=sample", op: "GetBucketInventoryConfiguration"},
+	{method: "PUT", target: "/?inventory&id=sample", op: "PutBucketInventoryConfiguration"},
+	{method: "GET", target: "/?inventory", op: "ListBucketInventoryConfigurations"},
+	{method: "DELETE", target: "/?inventory&id=sample", op: "DeleteBucketInventoryConfiguration"},
+	{
+		method: "GET",
+		target: "/?intelligent-tiering&id=sample",
+		op:     "GetBucketIntelligentTieringConfiguration",
+	},
+	{
+		method: "PUT",
+		target: "/?intelligent-tiering&id=sample",
+		op:     "PutBucketIntelligentTieringConfiguration",
+	},
+	{
+		method: "GET",
+		target: "/?intelligent-tiering",
+		op:     "ListBucketIntelligentTieringConfigurations",
+	},
+	{
+		method: "DELETE",
+		target: "/?intelligent-tiering&id=sample",
+		op:     "DeleteBucketIntelligentTieringConfiguration",
+	},
+	{method: "GET", target: "/?accelerate", op: "GetBucketAccelerateConfiguration"},
+	{method: "PUT", target: "/?accelerate", op: "PutBucketAccelerateConfiguration"},
 	{method: "POST", target: "/?select", op: ""},
 	// Bucket operations.
 	{method: "GET", target: "/", op: "ListObjects"},
@@ -164,7 +225,7 @@ var operationRoutes = []operationRoute{
 	{method: "PUT", target: "/obj?legal-hold", op: "PutObjectLegalHold"},
 	{method: "DELETE", target: "/obj?legal-hold", op: ""},
 	{method: "GET", target: "/obj?torrent", op: ""},
-	{method: "POST", target: "/obj?select&select-type=2", op: ""},
+	{method: "POST", target: "/obj?select&select-type=2", op: "SelectObjectContent"},
 	// Multipart uploads.
 	{method: "POST", target: "/obj?uploads", op: "CreateMultipartUpload"},
 	{method: "PUT", target: "/obj?uploadId={upload}&partNumber=1", body: "part", op: "UploadPart"},
@@ -219,7 +280,7 @@ var operationRoutes = []operationRoute{
 	{method: "DELETE", target: "/obj", op: "DeleteObject"},
 	{method: "DELETE", target: "/obj?versionId={vid}", op: "DeleteObject"},
 	{method: "PATCH", target: "/obj", op: ""},
-	{method: "GET", target: "/bad%01key", op: ""},
+	{method: "GET", target: "/bad%00key", op: ""},
 }
 
 // wantOperationActions is the IAM action of each operation, and of its
@@ -227,6 +288,57 @@ var operationRoutes = []operationRoute{
 // S3 API Reference. It is kept apart from the router's table so a wrong
 // entry there fails TestOperationTable and the matrix.
 var wantOperationActions = map[string][2]string{
+	"UpdateBucketMetadataAnnotationTableConfiguration": {
+		"s3:UpdateBucketMetadataAnnotationTableConfiguration",
+	},
+	"UpdateBucketMetadataJournalTableConfiguration": {
+		"s3:UpdateBucketMetadataJournalTableConfiguration",
+	},
+	"UpdateBucketMetadataInventoryTableConfiguration": {
+		"s3:UpdateBucketMetadataInventoryTableConfiguration",
+	},
+	"DeleteBucketMetadataConfiguration": {
+		"s3:DeleteBucketMetadataTableConfiguration",
+	},
+	"GetBucketMetadataConfiguration": {"s3:GetBucketMetadataTableConfiguration"},
+	"CreateBucketMetadataConfiguration": {
+		"s3:CreateBucketMetadataTableConfiguration",
+	},
+	"DeleteBucketMetadataTableConfiguration": {
+		"s3:DeleteBucketMetadataTableConfiguration",
+	},
+	"GetBucketMetadataTableConfiguration": {"s3:GetBucketMetadataTableConfiguration"},
+	"CreateBucketMetadataTableConfiguration": {
+		"s3:CreateBucketMetadataTableConfiguration",
+	},
+	"GetBucketReplication":                        {"s3:GetReplicationConfiguration"},
+	"PutBucketReplication":                        {"s3:PutReplicationConfiguration"},
+	"DeleteBucketReplication":                     {"s3:PutReplicationConfiguration"},
+	"GetBucketNotificationConfiguration":          {"s3:GetBucketNotification"},
+	"PutBucketNotificationConfiguration":          {"s3:PutBucketNotification"},
+	"PutBucketDefaultStorageClass":                {"s3:PutBucketDefaultStorageClass"},
+	"GetBucketDefaultStorageClass":                {"s3:GetBucketDefaultStorageClass"},
+	"PutBucketAbac":                               {"s3:PutBucketABAC"},
+	"GetBucketAbac":                               {"s3:GetBucketABAC"},
+	"GetBucketAnalyticsConfiguration":             {"s3:GetAnalyticsConfiguration"},
+	"PutBucketAnalyticsConfiguration":             {"s3:PutAnalyticsConfiguration"},
+	"ListBucketAnalyticsConfigurations":           {"s3:GetAnalyticsConfiguration"},
+	"DeleteBucketAnalyticsConfiguration":          {"s3:PutAnalyticsConfiguration"},
+	"GetBucketMetricsConfiguration":               {"s3:GetMetricsConfiguration"},
+	"PutBucketMetricsConfiguration":               {"s3:PutMetricsConfiguration"},
+	"ListBucketMetricsConfigurations":             {"s3:GetMetricsConfiguration"},
+	"DeleteBucketMetricsConfiguration":            {"s3:PutMetricsConfiguration"},
+	"GetBucketInventoryConfiguration":             {"s3:GetInventoryConfiguration"},
+	"PutBucketInventoryConfiguration":             {"s3:PutInventoryConfiguration"},
+	"ListBucketInventoryConfigurations":           {"s3:GetInventoryConfiguration"},
+	"DeleteBucketInventoryConfiguration":          {"s3:PutInventoryConfiguration"},
+	"GetBucketIntelligentTieringConfiguration":    {"s3:GetIntelligentTieringConfiguration"},
+	"PutBucketIntelligentTieringConfiguration":    {"s3:PutIntelligentTieringConfiguration"},
+	"ListBucketIntelligentTieringConfigurations":  {"s3:GetIntelligentTieringConfiguration"},
+	"DeleteBucketIntelligentTieringConfiguration": {"s3:PutIntelligentTieringConfiguration"},
+	"GetBucketAccelerateConfiguration":            {"s3:GetAccelerateConfiguration"},
+	"PutBucketAccelerateConfiguration":            {"s3:PutAccelerateConfiguration"},
+
 	"GetBucketAcl":                    {"s3:GetBucketAcl"},
 	"PutBucketAcl":                    {"s3:PutBucketAcl"},
 	"GetBucketOwnershipControls":      {"s3:GetBucketOwnershipControls"},
@@ -294,6 +406,7 @@ var wantOperationActions = map[string][2]string{
 	"CopyObject":                      {"s3:PutObject"},
 	"GetObject":                       {"s3:GetObject", "s3:GetObjectVersion"},
 	"HeadObject":                      {"s3:GetObject", "s3:GetObjectVersion"},
+	"SelectObjectContent":             {"s3:GetObject"},
 	"DeleteObject":                    {"s3:DeleteObject", "s3:DeleteObjectVersion"},
 }
 
@@ -577,7 +690,7 @@ func TestBypassGovernanceRetentionNeedsPermission(t *testing.T) {
 		))
 	}
 
-	t.Run("without s3:BypassGovernanceRetention the header is ignored", func(t *testing.T) {
+	t.Run("without s3:BypassGovernanceRetention the request is denied", func(t *testing.T) {
 		h, vid := setup(t, "s3:DeleteObjectVersion")
 		w := del(h, vid, authzAltKey)
 		requireStatus(t, w, http.StatusForbidden)

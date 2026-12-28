@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -13,7 +14,7 @@ const MaxBucketPolicySize = 20 * 1024
 // PolicyValidationError describes why PutBucketPolicy rejected a policy.
 // It matches ErrMalformedPolicy with errors.Is.
 type PolicyValidationError struct {
-	Message string
+	Message, Detail string
 }
 
 func (e *PolicyValidationError) Error() string { return e.Message }
@@ -48,18 +49,36 @@ var (
 // silently: unknown elements, unknown condition operators, malformed values,
 // unknown s3 actions, and statements missing a required element.
 func ValidateBucketPolicy(policy, bucketName string) error {
-	if len(policy) > MaxBucketPolicySize {
-		return policyError("Policies must be less than %d bytes", MaxBucketPolicySize)
+	return validateBucketPolicy(policy, bucketName, nil, "")
+}
+
+// A non-nil directory selects the S3 API's resource and principal checks.
+// The caller holds the backend lock while validating the role references.
+func validateBucketPolicy(
+	policy, bucketName string,
+	roles map[string]*IAMRole,
+	directoryARN string,
+) error {
+	if roles != nil && !strings.HasPrefix(strings.TrimSpace(policy), "{") {
+		return policyError("Policies must be valid JSON and the first byte must be '{'")
 	}
-	decoder := json.NewDecoder(strings.NewReader(policy))
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(policy)); err != nil {
+		return policyError("This policy contains invalid Json")
+	}
+	if compact.Len() > MaxBucketPolicySize {
+		return policyError(
+			"Normalized policy document exceeds the maximum allowed size of %d bytes",
+			MaxBucketPolicySize,
+		)
+	}
+	decoder := json.NewDecoder(&compact)
 	decoder.UseNumber()
 	var doc any
 	if err := decoder.Decode(&doc); err != nil {
 		return policyError("This policy contains invalid Json")
 	}
-	if decoder.More() {
-		return policyError("This policy contains invalid Json")
-	}
+
 	top, ok := doc.(map[string]any)
 	if !ok {
 		return policyError("This policy contains invalid Json")
@@ -94,21 +113,29 @@ func ValidateBucketPolicy(policy, bucketName string) error {
 		return policyError("Statement must be an object or an array of objects")
 	}
 	if len(statements) == 0 {
+		if roles != nil {
+			return policyError("Could not parse the policy: Statement is empty!")
+		}
 		return policyError("Missing required field Statement")
 	}
-	for _, raw := range statements {
+	for i, raw := range statements {
 		stmt, ok := raw.(map[string]any)
 		if !ok {
 			return policyError("Statement must be an object or an array of objects")
 		}
-		if err := validatePolicyStatement(stmt, bucketName); err != nil {
+		if roles != nil {
+			if err := validateS3Statement(stmt, i, roles); err != nil {
+				return err
+			}
+		}
+		if err := validatePolicyStatement(stmt, bucketName, directoryARN); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validatePolicyStatement(stmt map[string]any, bucketName string) error {
+func validatePolicyStatement(stmt map[string]any, bucketName, directoryARN string) error {
 	for field := range stmt {
 		if !policyStatementField[field] {
 			return policyError("Unknown field %s", field)
@@ -150,8 +177,14 @@ func validatePolicyStatement(stmt map[string]any, bucketName string) error {
 		return policyError("Policy has invalid action")
 	}
 	for _, action := range actions {
+		if directoryARN != "" {
+			if actionKey != "Action" || !strings.EqualFold(action, "s3express:CreateSession") {
+				return policyError("Policy has invalid action")
+			}
+			continue
+		}
 		if err := validatePolicyAction(action); err != nil {
-			return err
+			return &PolicyValidationError{Message: err.Error(), Detail: action}
 		}
 	}
 
@@ -171,8 +204,14 @@ func validatePolicyStatement(stmt map[string]any, bucketName string) error {
 			return policyError("Policy has invalid resource")
 		}
 		for _, resource := range resources {
+			if directoryARN != "" {
+				if resource != directoryARN {
+					return policyError("Policy has invalid resource")
+				}
+				continue
+			}
 			if err := validatePolicyResource(resource, bucketName); err != nil {
-				return err
+				return &PolicyValidationError{Message: err.Error(), Detail: resource}
 			}
 		}
 	}
@@ -189,7 +228,7 @@ func exactlyOne(stmt map[string]any, element, notElement string) (string, error)
 	_, hasNot := stmt[notElement]
 	switch {
 	case has && hasNot:
-		return "", policyError("Statement cannot contain both %s and %s", element, notElement)
+		return "", policyError("Statement/policy already has instance of %s", element)
 	case has:
 		return element, nil
 	case hasNot:

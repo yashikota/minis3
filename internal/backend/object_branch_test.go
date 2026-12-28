@@ -326,7 +326,7 @@ func TestCopyObjectBranches(t *testing.T) {
 		ContentType:             "text/plain",
 		Metadata:                map[string]string{"m": "v"},
 		CacheControl:            "no-cache",
-		Expires:                 ptrTimeForObjectBranch(time.Now().UTC().Add(10 * time.Minute)),
+		Expires:                 time.Now().UTC().Add(10 * time.Minute).Format(time.RFC1123),
 		ContentEncoding:         "gzip",
 		ContentLanguage:         "en",
 		ContentDisposition:      "inline",
@@ -468,7 +468,7 @@ func TestCopyObjectBranches(t *testing.T) {
 		t.Fatalf("expected explicit SSE override, got %q", copied.ServerSideEncryption)
 	}
 
-	// COPY directive branches incl metadata/tags copy, website/storage/SSE copy and destination default encryption
+	// COPY directive branches incl metadata/tags copy, website/storage copy and destination default encryption
 	if err := b.SetBucketVersioning(
 		"dst-copy-branches",
 		VersioningUnset,
@@ -494,23 +494,26 @@ func TestCopyObjectBranches(t *testing.T) {
 			copiedDefault.Tags,
 		)
 	}
-	if copiedDefault.WebsiteRedirectLocation != "/redir" {
+	if copiedDefault.WebsiteRedirectLocation != "" {
 		t.Fatalf(
-			"expected website redirect copied from source, got %q",
+			"expected website redirect omitted from source, got %q",
 			copiedDefault.WebsiteRedirectLocation,
 		)
 	}
-	if copiedDefault.StorageClass != "STANDARD_IA" {
-		t.Fatalf("expected storage class copied from source, got %q", copiedDefault.StorageClass)
-	}
-	if copiedDefault.ServerSideEncryption != "aws:kms" || copiedDefault.SSEKMSKeyId != "src-kms" {
+	if copiedDefault.StorageClass != "STANDARD" {
 		t.Fatalf(
-			"expected source SSE copied, got sse=%q kms=%q",
+			"expected destination bucket default storage class, got %q",
+			copiedDefault.StorageClass,
+		)
+	}
+	if copiedDefault.ServerSideEncryption != "aws:kms" || copiedDefault.SSEKMSKeyId != "dst-kms" {
+		t.Fatalf(
+			"expected destination SSE applied, got sse=%q kms=%q",
 			copiedDefault.ServerSideEncryption,
 			copiedDefault.SSEKMSKeyId,
 		)
 	}
-	if copiedDefault.Expires == nil {
+	if copiedDefault.Expires == "" {
 		t.Fatal("expected Expires to be copied from source")
 	}
 
@@ -804,15 +807,15 @@ func TestObjectTaggingBranches(t *testing.T) {
 		map[string]string{"a": "b"},
 	); !errors.Is(
 		err,
-		ErrObjectNotFound,
+		ErrMethodNotAllowed,
 	) {
-		t.Fatalf("expected ErrObjectNotFound for delete marker, got %v", err)
+		t.Fatalf("expected ErrMethodNotAllowed for delete marker, got %v", err)
 	}
 	if _, err := b.DeleteObjectTagging("tagging-branches", "k", ""); !errors.Is(
 		err,
-		ErrObjectNotFound,
+		ErrMethodNotAllowed,
 	) {
-		t.Fatalf("expected ErrObjectNotFound for delete marker, got %v", err)
+		t.Fatalf("expected ErrMethodNotAllowed for delete marker, got %v", err)
 	}
 
 	if _, err := b.PutObjectTagging(
@@ -868,8 +871,4 @@ func TestListObjectsHidesKeysWithCurrentDeleteMarker(t *testing.T) {
 	if len(v2.Objects) != 0 {
 		t.Fatalf("expected no visible objects in ListObjectsV2, got %+v", v2.Objects)
 	}
-}
-
-func ptrTimeForObjectBranch(t time.Time) *time.Time {
-	return &t
 }

@@ -161,7 +161,11 @@ func TestValidateBucketPolicy(t *testing.T) {
 		{"invalid json", `{`, "invalid Json"},
 		{"trailing data", stmt(base) + `{}`, "invalid Json"},
 		{"not an object", `[]`, "invalid Json"},
-		{"too large", `{"Id":"` + strings.Repeat("x", MaxBucketPolicySize) + `"}`, "less than"},
+		{
+			"too large",
+			`{"Id":"` + strings.Repeat("x", MaxBucketPolicySize) + `"}`,
+			"exceeds the maximum allowed size",
+		},
 		{"unknown top field", `{"Statement":[{` + base + `}],"Foo":1}`, "Unknown field Foo"},
 		{"bad version", `{"Version":"2010-01-01","Statement":[{` + base + `}]}`, "version"},
 		{"numeric version", `{"Version":2012,"Statement":[{` + base + `}]}`, "version"},
@@ -192,7 +196,7 @@ func TestValidateBucketPolicy(t *testing.T) {
 			stmt(
 				`"Effect":"Deny","Principal":"*","NotPrincipal":"*","Action":"s3:GetObject","Resource":"*"`,
 			),
-			"both Principal and NotPrincipal",
+			"already has instance of Principal",
 		},
 		{
 			"allow notprincipal",
@@ -241,7 +245,7 @@ func TestValidateBucketPolicy(t *testing.T) {
 			stmt(
 				`"Effect":"Allow","Principal":"*","Action":"s3:GetObject","NotAction":"s3:PutObject","Resource":"*"`,
 			),
-			"both Action and NotAction",
+			"already has instance of Action",
 		},
 		{
 			"unknown s3 action",
@@ -273,7 +277,7 @@ func TestValidateBucketPolicy(t *testing.T) {
 			stmt(
 				`"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*","NotResource":"*"`,
 			),
-			"both Resource and NotResource",
+			"already has instance of Resource",
 		},
 		{
 			"resource not arn",
@@ -440,5 +444,23 @@ func TestKnownS3PolicyActions(t *testing.T) {
 		if IsKnownS3PolicyAction(action) {
 			t.Errorf("IsKnownS3PolicyAction(%q) = true", action)
 		}
+	}
+}
+
+func TestPolicyNormalizedSize(t *testing.T) {
+	t.Parallel()
+	policy := `{"Statement":{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::example/*"}}`
+	if err := ValidateBucketPolicy(
+		strings.Repeat(" ", MaxBucketPolicySize)+policy,
+		"example",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBucketPolicy(
+		strings.Replace(policy, "Allow", "Allow"+strings.Repeat(" ", MaxBucketPolicySize), 1),
+		"example",
+	); err == nil ||
+		!strings.Contains(err.Error(), "maximum allowed size") {
+		t.Fatalf("whitespace inside a string must be counted, got %v", err)
 	}
 }

@@ -67,6 +67,11 @@ func requestConditionKeys(r *http.Request) map[string][]string {
 		keys["s3:authtype"] = []string{authType}
 	}
 
+	for _, name := range []string{"if-match", "if-none-match"} {
+		if value := r.Header.Get(name); value != "" {
+			keys["s3:"+name] = []string{value}
+		}
+	}
 	query := r.URL.Query()
 	for _, name := range []string{"prefix", "delimiter", "max-keys", "versionId"} {
 		if query.Has(name) {

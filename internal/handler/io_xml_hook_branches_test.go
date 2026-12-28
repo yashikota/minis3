@@ -101,11 +101,19 @@ func TestReadAllErrorHookBranches(t *testing.T) {
 	})
 
 	t.Run("multipart body read errors", func(t *testing.T) {
+		upload, err := b.CreateMultipartUpload(
+			"hook-bucket",
+			"mp",
+			backend.CreateMultipartUploadOptions{},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
 		wUploadPart := doRequest(
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/hook-bucket/mp?uploadId=u&partNumber=1",
+				"http://example.test/hook-bucket/mp?uploadId="+upload.UploadId+"&partNumber=1",
 				"part-data",
 				nil,
 			),

@@ -85,8 +85,6 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 				map[string]string{
 					"x-amz-object-lock-legal-hold": "ON",
 					"x-amz-checksum-crc32":         "26gLsg==",
-					"x-amz-checksum-sha1":          "Agg/RXngimEkJcDBoX7ket14O5Q=",
-					"x-amz-checksum-sha256":        "Iw2DWNyOiJC0xY3utikS7i8gNXrpKlzIYbmOaP4xrLU=",
 					"x-amz-grant-read":             "badformat",
 				},
 			)
@@ -96,7 +94,7 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 		},
 	)
 
-	t.Run("put object ACL write failure after put", func(t *testing.T) {
+	t.Run("put object ACL write failure", func(t *testing.T) {
 		origPutACL := h.hooks.putObjectACL
 		h.hooks.putObjectACL = func(*Handler, string, string, string, *backend.AccessControlPolicy) error {
 			return errors.New("put object acl boom")
@@ -107,7 +105,12 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 
 		w := doRequest(
 			h,
-			newRequest(http.MethodPut, "http://example.test/obj-put-branch/key2", "body", nil),
+			newRequest(
+				http.MethodPut,
+				"http://example.test/obj-put-branch/key2?acl",
+				"",
+				map[string]string{"x-amz-acl": "private"},
+			),
 		)
 		requireStatus(t, w, http.StatusInternalServerError)
 		requireS3ErrorCode(t, w, "InternalError")
@@ -197,7 +200,7 @@ func TestHandleObjectReadDeleteHeadAdditionalBranchesUncovered(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodDelete,
-				"http://example.test/obj-rdh/k?versionId=nope",
+				"http://example.test/obj-rdh/k?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -266,8 +269,8 @@ func TestHandleObjectReadDeleteHeadAdditionalBranchesUncovered(t *testing.T) {
 			h,
 			newRequest(http.MethodHead, "http://example.test/obj-rdh/k?partNumber=99", "", nil),
 		)
-		requireStatus(t, wMissing, http.StatusBadRequest)
-		requireS3ErrorCode(t, wMissing, "InvalidPart")
+		requireStatus(t, wMissing, http.StatusRequestedRangeNotSatisfiable)
+		requireS3ErrorCode(t, wMissing, "InvalidPartNumber")
 	})
 }
 
@@ -299,7 +302,7 @@ func TestHandleCopyObjectAdditionalBranchesUncovered(t *testing.T) {
 			"http://example.test/copy-dst/out2",
 			"",
 			map[string]string{
-				"x-amz-copy-source":                     "/copy-src/k?versionId=nope",
+				"x-amz-copy-source":                     "/copy-src/k?versionId=" + backend.GenerateVersionId(),
 				"x-amz-copy-source-if-unmodified-since": time.Now().UTC().Format(http.TimeFormat),
 			},
 		)
@@ -408,43 +411,22 @@ func TestHandleCopyObjectAdditionalBranchesUncovered(t *testing.T) {
 		h.hooks.copyObject = origCopy
 	})
 
-	t.Run("copy put object ACL failure after copy", func(t *testing.T) {
-		origCopy := h.hooks.copyObject
-		origPutACL := h.hooks.putObjectACL
-		h.hooks.copyObject = func(
-			*Handler,
-			string,
-			string,
-			string,
-			string,
-			string,
-			backend.CopyObjectOptions,
-		) (*backend.Object, string, error) {
-			return &backend.Object{
-				ETag:         "\"etag\"",
-				LastModified: time.Now().UTC(),
-				VersionId:    backend.NullVersionId,
-			}, "", nil
-		}
-		h.hooks.putObjectACL = func(*Handler, string, string, string, *backend.AccessControlPolicy) error {
-			return errors.New("put acl after copy boom")
-		}
-		t.Cleanup(func() {
-			h.hooks.copyObject = origCopy
-			h.hooks.putObjectACL = origPutACL
-		})
-
-		req := newRequest(
-			http.MethodPut,
-			"http://example.test/copy-dst/out7",
-			"",
-			map[string]string{"x-amz-copy-source": "/copy-src/k"},
+	t.Run("invalid copy ACL leaves destination absent", func(t *testing.T) {
+		w := doRequest(
+			h,
+			newRequest(
+				http.MethodPut,
+				"http://example.test/copy-dst/out7",
+				"",
+				map[string]string{"x-amz-copy-source": "/copy-src/k", "x-amz-acl": "invalid"},
+			),
 		)
-		w := doRequest(h, req)
-		requireStatus(t, w, http.StatusInternalServerError)
-		requireS3ErrorCode(t, w, "InternalError")
-		h.hooks.copyObject = origCopy
-		h.hooks.putObjectACL = origPutACL
+		requireS3ErrorCode(t, w, "InvalidArgument")
+		requireStatus(
+			t,
+			doRequest(h, newRequest(http.MethodHead, "http://example.test/copy-dst/out7", "", nil)),
+			404,
+		)
 	})
 }
 
@@ -494,7 +476,7 @@ func TestObjectACLAndAttributesAdditionalBranchesUncovered(t *testing.T) {
 	})
 
 	t.Run("put object ACL body path key not found", func(t *testing.T) {
-		body := `<AccessControlPolicy><AccessControlList><Grant><Grantee><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`
+		body := `<AccessControlPolicy><Owner><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`
 		w := doRequest(
 			h,
 			newRequest(http.MethodPut, "http://example.test/obj-acl-attr/missing?acl", body, nil),

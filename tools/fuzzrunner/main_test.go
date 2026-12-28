@@ -365,3 +365,19 @@ func TestRunFuzzTarget(t *testing.T) {
 		}
 	})
 }
+
+func TestGoListIgnoresModuleDownloadProgress(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX shell")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho 'go: downloading example.org/mod v1.0.0' >&2\necho example.org/pkg\n"
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	pkgs, err := goList(t.Context(), "./...")
+	if err != nil || len(pkgs) != 1 || pkgs[0] != "example.org/pkg" {
+		t.Fatalf("packages %q, error %v", pkgs, err)
+	}
+}

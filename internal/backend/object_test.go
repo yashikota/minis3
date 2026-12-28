@@ -499,36 +499,26 @@ func TestCopyObjectCopiesObjectLock(t *testing.T) {
 		LegalHoldStatus: LegalHoldStatusOn,
 	})
 
-	t.Run("copies lock fields to lock-enabled bucket", func(t *testing.T) {
-		copied, _, err := b.CopyObject(
-			"lock-bucket",
-			"src-key",
-			"",
-			"lock-bucket",
-			"dst-key",
-			CopyObjectOptions{},
-		)
-		if err != nil {
-			t.Fatalf("CopyObject failed: %v", err)
-		}
-		if copied.RetentionMode != RetentionModeGovernance {
-			t.Errorf(
-				"expected RetentionMode %q, got %q",
-				RetentionModeGovernance,
-				copied.RetentionMode,
+	t.Run(
+		"copy into lock-enabled bucket does not inherit source retention or legal hold",
+		func(t *testing.T) {
+			copied, _, err := b.CopyObject(
+				"lock-bucket",
+				"src-key",
+				"",
+				"lock-bucket",
+				"dst-key",
+				CopyObjectOptions{},
 			)
-		}
-		if copied.LegalHoldStatus != LegalHoldStatusOn {
-			t.Errorf(
-				"expected LegalHoldStatus %q, got %q",
-				LegalHoldStatusOn,
-				copied.LegalHoldStatus,
-			)
-		}
-		if copied.RetainUntilDate == nil {
-			t.Error("expected RetainUntilDate to be set")
-		}
-	})
+			if err != nil {
+				t.Fatalf("CopyObject failed: %v", err)
+			}
+			if copied.RetentionMode != "" || copied.RetainUntilDate != nil ||
+				copied.LegalHoldStatus != "" {
+				t.Fatalf("copy inherited retention or legal hold: %+v", copied)
+			}
+		},
+	)
 
 	t.Run("explicit override", func(t *testing.T) {
 		newFuture := time.Now().Add(48 * time.Hour).UTC()
@@ -612,7 +602,7 @@ func TestCompleteMultipartUploadAppliesAttributes(t *testing.T) {
 		ContentType:          "application/json",
 		Tags:                 map[string]string{"Env": "Test"},
 		CacheControl:         "max-age=3600",
-		Expires:              &expires,
+		Expires:              expires.Format(time.RFC1123),
 		ContentEncoding:      "gzip",
 		ContentLanguage:      "en",
 		ContentDisposition:   "attachment",
@@ -745,13 +735,13 @@ func TestContentTypeDefault(t *testing.T) {
 	b := New()
 	_ = b.CreateBucket("test-bucket")
 
-	t.Run("default application/octet-stream when not specified", func(t *testing.T) {
+	t.Run("default binary/octet-stream when not specified", func(t *testing.T) {
 		obj, err := b.PutObject("test-bucket", "no-ct", []byte("data"), PutObjectOptions{})
 		if err != nil {
 			t.Fatalf("PutObject failed: %v", err)
 		}
-		if obj.ContentType != "application/octet-stream" {
-			t.Errorf("expected application/octet-stream, got %q", obj.ContentType)
+		if obj.ContentType != "binary/octet-stream" {
+			t.Errorf("expected binary/octet-stream, got %q", obj.ContentType)
 		}
 	})
 
@@ -784,8 +774,8 @@ func TestContentTypeDefault(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CopyObject failed: %v", err)
 		}
-		if copied.ContentType != "application/octet-stream" {
-			t.Errorf("expected application/octet-stream, got %q", copied.ContentType)
+		if copied.ContentType != "binary/octet-stream" {
+			t.Errorf("expected binary/octet-stream, got %q", copied.ContentType)
 		}
 	})
 

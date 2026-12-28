@@ -113,7 +113,7 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, wInvalid, http.StatusBadRequest)
-		requireS3ErrorCode(t, wInvalid, "InvalidRequest")
+		requireS3ErrorCode(t, wInvalid, "MalformedXML")
 
 		wPutOK := doRequest(
 			h,
@@ -341,10 +341,10 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wMissingTarget, http.StatusNotFound)
-		requireS3ErrorCode(t, wMissingTarget, "NoSuchKey")
+		requireStatus(t, wMissingTarget, http.StatusBadRequest)
+		requireS3ErrorCode(t, wMissingTarget, "InvalidTargetBucketForLogging")
 
-		// No policy on target -> AccessDenied from bucketLoggingTargetAllowed.
+		// Delivery permissions are evaluated at flush time.
 		if err := b.PutBucketPolicy(
 			"dst-log",
 			`{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"s3:GetObject","Resource":"*"}]}`,
@@ -361,10 +361,9 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wDeniedPolicy, http.StatusForbidden)
-		requireS3ErrorCode(t, wDeniedPolicy, "AccessDenied")
+		requireStatus(t, wDeniedPolicy, http.StatusOK)
 
-		// Allowed by policy but backend rejects requester-pays target.
+		// Requester pays prevents delivery but permits configuration.
 		mustPutBucketPolicy(
 			t,
 			b,
@@ -377,7 +376,7 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 		); err != nil {
 			t.Fatalf("PutBucketRequestPayment failed: %v", err)
 		}
-		wInvalidRequest := doRequest(
+		wRequesterPays := doRequest(
 			h,
 			newRequest(
 				http.MethodPut,
@@ -386,8 +385,7 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wInvalidRequest, http.StatusBadRequest)
-		requireS3ErrorCode(t, wInvalidRequest, "InvalidArgument")
+		requireStatus(t, wRequesterPays, http.StatusOK)
 
 		if err := b.PutBucketRequestPayment(
 			"dst-log",
@@ -435,19 +433,18 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wDeleteNoBucket, http.StatusNotFound)
-		requireS3ErrorCode(t, wDeleteNoBucket, "NoSuchBucket")
-
+		requireStatus(t, wDeleteNoBucket, http.StatusMethodNotAllowed)
+		requireS3ErrorCode(t, wDeleteNoBucket, "MethodNotAllowed")
 		wDeleteOK := doRequest(
 			h,
 			newRequest(
-				http.MethodDelete,
+				http.MethodPut,
 				"http://example.test/src-log?logging",
-				"",
+				"<BucketLoggingStatus/>",
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wDeleteOK, http.StatusNoContent)
+		requireStatus(t, wDeleteOK, http.StatusOK)
 	})
 }
 

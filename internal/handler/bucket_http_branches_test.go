@@ -56,7 +56,7 @@ func TestBucketHTTPBranches(t *testing.T) {
 		func(t *testing.T) {
 			headers := map[string]string{
 				"Authorization": authHeader("minis3-access-key"),
-				"x-amz-acl":     "public-read",
+				"x-amz-acl":     "log-delivery-write", "x-amz-object-ownership": "ObjectWriter",
 			}
 			wCreate := doRequest(
 				h,
@@ -79,8 +79,8 @@ func TestBucketHTTPBranches(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetBucketACL failed: %v", err)
 			}
-			if !isPublicACL(acl) {
-				t.Fatalf("expected public-read canned ACL, got %+v", acl)
+			if isPublicACL(acl) || len(acl.AccessControlList.Grants) != 3 {
+				t.Fatalf("expected owner and log delivery grants, got %+v", acl)
 			}
 
 			wCreateAgain := doRequest(

@@ -57,7 +57,7 @@ func TestHandleObjectPutConditionalAndChunkedBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidTag")
+		requireS3ErrorCode(t, w, "BadRequest")
 	})
 
 	t.Run("aws chunked encoding is decoded and stripped from stored encoding", func(t *testing.T) {
@@ -113,7 +113,7 @@ func TestHandleObjectGetAdditionalErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/obj-get-version/k?versionId=missing",
+				"http://example.test/obj-get-version/k?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),

@@ -219,7 +219,7 @@ func signV4HeaderRequest(
 
 func TestVerifyAuthorizationHeaderV4DateHeaderFallback(t *testing.T) {
 	t.Parallel()
-	when := time.Date(2026, time.October, 3, 17, 56, 2, 0, time.UTC)
+	when := time.Now().UTC().Truncate(time.Second)
 
 	t.Run("date only verifies", func(t *testing.T) {
 		req := signV4HeaderRequest(t, "minis3-access-key", when, map[string]string{
@@ -252,4 +252,53 @@ func TestVerifyAuthorizationHeaderV4DateHeaderFallback(t *testing.T) {
 			t.Fatalf("x-amz-date precedence request should verify, got %v", err)
 		}
 	})
+}
+
+func TestSignedRawPlusPaths(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustPublicWriteBucket(t, b, "plus-bucket", "minis3-access-key")
+	for _, tc := range []struct {
+		signed, wire, key string
+		status            int
+	}{
+		{"a+b", "a+b", "", 403},
+		{"a%20b", "a+b", "a b", 200},
+		{"a%2Bb", "a%2Bb", "a+b", 200},
+	} {
+		req := newV4PresignedRequest(
+			t,
+			"PUT",
+			"/plus-bucket/"+tc.signed,
+			"minis3-access-key",
+			time.Now().UTC(),
+			300,
+		)
+		req.URL.RawPath = "/plus-bucket/" + tc.wire
+		req.URL.Path, _ = url.PathUnescape(req.URL.RawPath)
+		w := doRequest(h, req)
+		requireStatus(t, w, tc.status)
+		if tc.status == 200 {
+			if _, err := b.GetObject("plus-bucket", tc.key); err != nil {
+				t.Fatalf("key %q: %v", tc.key, err)
+			}
+		}
+	}
+}
+
+func TestCanonicalHeaderKeepsOctets(t *testing.T) {
+	t.Parallel()
+	const raw = "Jos\xe9\t N\xfa\xf1ez"
+	if got := canonicalHeaderValue(raw); got != "Jos\xe9 N\xfa\xf1ez" {
+		t.Fatalf("canonical value %q", got)
+	}
+	req := newRequest(
+		"PUT",
+		"/bucket/key",
+		"",
+		map[string]string{"x-amz-meta-author": "Jos\xe9 N\xfa\xf1ez"},
+	)
+	if got := extractMetadata(req)["author"]; got != "=?UTF-8?Q?Jos=C3=A9_N=C3=BA=C3=B1ez?=" {
+		t.Fatalf("encoded metadata %q", got)
+	}
 }

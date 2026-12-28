@@ -4,14 +4,20 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"fmt"
+	"hash"
 	"hash/crc32"
 	"hash/crc64"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/cespare/xxhash/v2"
+	"github.com/zeebo/xxh3"
 )
 
 // Inverted NVME polynomial value used by Go's crc64 implementation.
@@ -19,7 +25,7 @@ const crc64NVME = 0x9a6c9329ac4bc9b5
 
 // isObjectLocked checks whether an object is locked and cannot be deleted.
 func isObjectLocked(obj *Object, bypassGovernance bool) bool {
-	if obj.LegalHoldStatus == LegalHoldStatusOn {
+	if obj.LegalHoldStatus == LegalHoldStatusOn || obj.EventHold.Status == "ON" {
 		return true
 	}
 	if obj.RetainUntilDate != nil && obj.RetainUntilDate.After(time.Now().UTC()) {
@@ -90,36 +96,44 @@ func addVersionToObject(bucket *Bucket, key string, obj *Object) {
 }
 
 func checksumCRC64NVMEBase64(data []byte) string {
-	table := crc64.MakeTable(crc64NVME)
-	sum := crc64.Checksum(data, table)
-	buf := []byte{
-		byte(sum >> 56), byte(sum >> 48), byte(sum >> 40), byte(sum >> 32),
-		byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-	}
-	return base64.StdEncoding.EncodeToString(buf)
+	value, _ := bytesBody(data).Checksum("CRC64NVME")
+	return value
 }
 
 func checksumForAlgorithm(algorithm string, data []byte) (string, bool) {
+	return bytesBody(data).Checksum(algorithm)
+}
+
+var nvmeTable = crc64.MakeTable(crc64NVME)
+
+func (b Body) Checksum(algorithm string) (string, bool) {
+	var h hash.Hash
 	switch strings.ToUpper(strings.TrimSpace(algorithm)) {
 	case "CRC32":
-		h := crc32.NewIEEE()
-		_, _ = h.Write(data)
-		return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
+		h = crc32.NewIEEE()
 	case "CRC32C":
-		h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-		_, _ = h.Write(data)
-		return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
+		h = crc32.New(crc32.MakeTable(crc32.Castagnoli))
 	case "CRC64NVME":
-		return checksumCRC64NVMEBase64(data), true
+		h = crc64.New(nvmeTable)
 	case "SHA1":
-		sum := sha1.Sum(data)
-		return base64.StdEncoding.EncodeToString(sum[:]), true
+		h = sha1.New()
+	case "MD5":
+		h = md5.New()
+	case "XXHASH64":
+		h = xxhash.New()
+	case "XXHASH3":
+		h = xxh3.New()
+	case "XXHASH128":
+		h = xxh3.New128()
+	case "SHA512":
+		h = sha512.New()
 	case "SHA256":
-		sum := sha256.Sum256(data)
-		return base64.StdEncoding.EncodeToString(sum[:]), true
+		h = sha256.New()
 	default:
 		return "", false
 	}
+	_, _ = b.WriteTo(h)
+	return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
 }
 
 // ComputeChecksumBase64 computes a base64 checksum value for a supported algorithm.
@@ -138,6 +152,16 @@ func providedChecksumForPut(algorithm string, opts PutObjectOptions) string {
 		return opts.ChecksumCRC64NVME
 	case "SHA1":
 		return opts.ChecksumSHA1
+	case "MD5":
+		return opts.ChecksumMD5
+	case "XXHASH3":
+		return opts.ChecksumXXHASH3
+	case "XXHASH64":
+		return opts.ChecksumXXHASH64
+	case "XXHASH128":
+		return opts.ChecksumXXHASH128
+	case "SHA512":
+		return opts.ChecksumSHA512
 	case "SHA256":
 		return opts.ChecksumSHA256
 	default:
@@ -227,6 +251,73 @@ func createDeleteMarkerUnlocked(bucket *Bucket, key string) *DeleteObjectVersion
 	}
 }
 
+func (obj *Object) finalizeEncryption(bucket *Bucket) {
+	obj.applyEncryptionRule(bucket)
+	if obj.SSEKMSKeyId != "" {
+		// KMS ETags are opaque, not a digest of the plaintext.
+		obj.ETag = `"` + generateRandomID(16) + `"`
+	}
+}
+
+func (obj *Object) applyEncryptionRule(bucket *Bucket) {
+	if obj.ServerSideEncryption != "" || obj.SSECustomerAlgorithm != "" {
+		return
+	}
+	obj.ServerSideEncryption = "AES256"
+	if config := bucket.EncryptionConfiguration; config != nil && len(config.Rules) > 0 {
+		if rule := config.Rules[0].ApplyServerSideEncryptionByDefault; rule != nil {
+			obj.ServerSideEncryption = rule.SSEAlgorithm
+			obj.SSEKMSKeyId = rule.KMSMasterKeyID
+		}
+	}
+}
+
+// setFullChecksum populates a new single-part object with its stored checksum.
+func (obj *Object) setFullChecksum(algorithm string) string {
+	algorithm = strings.ToUpper(strings.TrimSpace(algorithm))
+	if algorithm == "" {
+		algorithm = "CRC64NVME"
+	}
+	value, ok := obj.Body().Checksum(algorithm)
+	if !ok {
+		return ""
+	}
+	obj.ChecksumAlgorithm = algorithm
+	obj.ChecksumType = "FULL_OBJECT"
+	switch algorithm {
+	case "CRC32":
+		obj.ChecksumCRC32 = value
+	case "CRC32C":
+		obj.ChecksumCRC32C = value
+	case "CRC64NVME":
+		obj.ChecksumCRC64NVME = value
+	case "SHA1":
+		obj.ChecksumSHA1 = value
+	case "MD5":
+		obj.ChecksumMD5 = value
+	case "XXHASH3":
+		obj.ChecksumXXHASH3 = value
+	case "XXHASH64":
+		obj.ChecksumXXHASH64 = value
+	case "XXHASH128":
+		obj.ChecksumXXHASH128 = value
+	case "SHA512":
+		obj.ChecksumSHA512 = value
+	case "SHA256":
+		obj.ChecksumSHA256 = value
+	}
+	return value
+}
+
+// Only an absent Content-Type receives the default. S3 preserves an
+// explicitly empty header just like any other supplied value.
+func storedContentType(value string, supplied bool) string {
+	if !supplied && value == "" {
+		return "binary/octet-stream"
+	}
+	return value
+}
+
 // PutObject stores an object in a bucket.
 // Returns the created object with its version ID.
 func (b *Backend) PutObject(
@@ -240,6 +331,9 @@ func (b *Backend) PutObject(
 	bucket, ok := b.buckets[bucketName]
 	if !ok {
 		return nil, ErrBucketNotFound
+	}
+	if err := checkWriteConditions(bucket, key, opts.IfMatch, opts.IfNoneMatch); err != nil {
+		return nil, err
 	}
 	opts = snapshot(opts)
 
@@ -256,28 +350,7 @@ func (b *Backend) PutObject(
 		versionId = NullVersionId
 	}
 
-	// Apply bucket default encryption if no explicit SSE is specified
-	if opts.ServerSideEncryption == "" && opts.SSECustomerAlgorithm == "" {
-		if bucket.EncryptionConfiguration != nil && len(bucket.EncryptionConfiguration.Rules) > 0 {
-			rule := bucket.EncryptionConfiguration.Rules[0]
-			if rule.ApplyServerSideEncryptionByDefault != nil {
-				opts.ServerSideEncryption = rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm
-				if opts.SSEKMSKeyId == "" {
-					opts.SSEKMSKeyId = rule.ApplyServerSideEncryptionByDefault.KMSMasterKeyID
-				}
-			}
-		}
-	}
-
-	contentType := opts.ContentType
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-
-	storageClass := opts.StorageClass
-	if storageClass == "" {
-		storageClass = "STANDARD"
-	}
+	storageClass := bucket.storageClass(opts.StorageClass)
 	owner := opts.Owner
 	if owner == nil {
 		owner = OwnerForAccessKey(bucket.OwnerAccessKey)
@@ -294,12 +367,12 @@ func (b *Backend) PutObject(
 		LastModified:            time.Now().UTC(),
 		ETag:                    fmt.Sprintf("\"%x\"", md5Hash.Sum(nil)),
 		Size:                    int64(len(data)),
-		ContentType:             contentType,
+		ContentType:             storedContentType(opts.ContentType, opts.ContentTypeSet),
 		Data:                    data,
 		ChecksumAlgorithm:       strings.ToUpper(strings.TrimSpace(opts.ChecksumAlgorithm)),
 		Metadata:                opts.Metadata,
 		Owner:                   owner,
-		ACL:                     NewDefaultACLForOwner(owner),
+		ACL:                     initialObjectACL(owner, opts.ACL),
 		CacheControl:            opts.CacheControl,
 		Expires:                 opts.Expires,
 		ContentEncoding:         opts.ContentEncoding,
@@ -308,57 +381,41 @@ func (b *Backend) PutObject(
 		Tags:                    opts.Tags,
 		StorageClass:            storageClass,
 		ServerSideEncryption:    opts.ServerSideEncryption,
+		KMSSettings:             opts.KMSSettings,
 		SSEKMSKeyId:             opts.SSEKMSKeyId,
 		SSECustomerAlgorithm:    opts.SSECustomerAlgorithm,
 		SSECustomerKeyMD5:       opts.SSECustomerKeyMD5,
 		WebsiteRedirectLocation: opts.WebsiteRedirectLocation,
 	}
 
-	// Compute checksum and validate client-provided value if present.
-	algorithm := obj.ChecksumAlgorithm
-	if computed, ok := checksumForAlgorithm(algorithm, data); ok {
-		provided := providedChecksumForPut(algorithm, opts)
-		if provided != "" && provided != computed {
-			return nil, ErrBadDigest
-		}
-		value := computed
-		if provided != "" {
-			value = provided
-		}
-		switch algorithm {
-		case "CRC32":
-			obj.ChecksumCRC32 = value
-		case "CRC32C":
-			obj.ChecksumCRC32C = value
-		case "CRC64NVME":
-			obj.ChecksumCRC64NVME = value
-		case "SHA1":
-			obj.ChecksumSHA1 = value
-		case "SHA256":
-			obj.ChecksumSHA256 = value
-		}
+	obj.finalizeEncryption(bucket)
+	computed := obj.setFullChecksum(obj.ChecksumAlgorithm)
+	if provided := providedChecksumForPut(
+		obj.ChecksumAlgorithm,
+		opts,
+	); provided != "" &&
+		provided != computed {
+		return nil, ErrBadDigest
 	}
 
-	// Set Object Lock fields if provided
-	if opts.RetentionMode != "" || opts.LegalHoldStatus != "" {
-		if err := validateObjectLockRetention(
-			opts.RetentionMode,
-			opts.RetainUntilDate,
-		); err != nil {
+	if opts.WriteOffset != nil {
+		if err := obj.appendAtOffset(bucket, *opts.WriteOffset); err != nil {
 			return nil, err
 		}
-		if !bucket.ObjectLockEnabled {
-			return nil, ErrInvalidRequest
-		}
-		obj.RetentionMode = opts.RetentionMode
-		obj.RetainUntilDate = opts.RetainUntilDate
-		obj.LegalHoldStatus = opts.LegalHoldStatus
+	}
+	if err := obj.applyWriteLock(
+		bucket,
+		opts.RetentionMode,
+		opts.RetainUntilDate,
+		opts.LegalHoldStatus,
+		opts.EventHold,
+	); err != nil {
+		return nil, err
 	}
 
-	// Apply bucket default retention when no explicit retention was set
-	applyDefaultRetention(bucket, obj)
-
 	addVersionToObject(bucket, key, obj)
+	b.replicateLocked(bucket, obj)
+	b.notifyLocked(bucket, obj, "ObjectCreated:Put")
 
 	return snapshot(obj), nil
 }
@@ -375,6 +432,24 @@ func (b *Backend) GetObjectVersion(bucketName, key, versionId string) (*Object, 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
+	obj, err := b.objectVersionLocked(bucketName, key, versionId)
+	if err != nil {
+		return nil, err
+	}
+	out := snapshot(obj)
+	if !out.RestoreReadyAt.IsZero() {
+		now := time.Now()
+		out.RestoreOngoing = out.RestoreReadyAt.After(now)
+		if out.RestoreExpiryDate != nil && !out.RestoreExpiryDate.After(now) {
+			out.RestoreExpiryDate = nil
+		}
+	}
+	return out, nil
+}
+
+// objectVersionLocked returns the stored version, including delete markers.
+// Callers must hold the backend lock and never return this pointer to clients.
+func (b *Backend) objectVersionLocked(bucketName, key, versionId string) (*Object, error) {
 	bucket, ok := b.buckets[bucketName]
 	if !ok {
 		return nil, ErrBucketNotFound
@@ -382,19 +457,22 @@ func (b *Backend) GetObjectVersion(bucketName, key, versionId string) (*Object, 
 
 	versions, ok := bucket.Objects[key]
 	if !ok || len(versions.Versions) == 0 {
+		if versionId != "" && versionId != NullVersionId {
+			return nil, ErrVersionNotFound
+		}
 		return nil, ErrObjectNotFound
 	}
 
 	if versionId == "" {
 		// Return the latest version (may be a DeleteMarker)
 		// Caller should check IsDeleteMarker
-		return snapshot(versions.Versions[0]), nil
+		return versions.Versions[0], nil
 	}
 
 	// Find specific version
 	for _, v := range versions.Versions {
 		if v.VersionId == versionId {
-			return snapshot(v), nil
+			return v, nil
 		}
 	}
 
@@ -413,11 +491,25 @@ func (b *Backend) DeletePreconditionTarget(bucketName, key string) *Object {
 	if !ok {
 		return nil
 	}
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 || versions.getLatestVersion() == nil {
+	return snapshot(deleteTarget(bucket.Objects[key], ""))
+}
+
+func deleteTarget(versions *ObjectVersions, id string) *Object {
+	if versions == nil {
 		return nil
 	}
-	return snapshot(versions.Versions[0])
+	if id == "" {
+		if versions.getLatestVersion() == nil {
+			return nil
+		}
+		return versions.Versions[0]
+	}
+	for _, v := range versions.Versions {
+		if v.VersionId == id {
+			return v
+		}
+	}
+	return nil
 }
 
 // DeleteObjectResult contains the result of deleting an object or version.
@@ -444,6 +536,16 @@ func (b *Backend) DeleteObject(
 func (b *Backend) DeleteObjectVersion(
 	bucketName, key, versionId string, bypassGovernance bool,
 ) (*DeleteObjectVersionResult, error) {
+	return b.DeleteObjectChecked(bucketName, key, versionId, bypassGovernance, nil)
+}
+
+// DeleteObjectChecked evaluates the predicate and removes the same version
+// under a single lock so an intervening PUT cannot bypass the conditions.
+func (b *Backend) DeleteObjectChecked(
+	bucketName, key, versionId string,
+	bypassGovernance bool,
+	check func(*Object) error,
+) (*DeleteObjectVersionResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -454,6 +556,12 @@ func (b *Backend) DeleteObjectVersion(
 
 	versions, exists := bucket.Objects[key]
 
+	if check != nil {
+		obj := deleteTarget(versions, versionId)
+		if err := check(snapshot(obj)); err != nil {
+			return nil, err
+		}
+	}
 	if versionId != "" {
 		// Delete specific version
 		if !exists {
@@ -482,6 +590,7 @@ func (b *Backend) DeleteObjectVersion(
 			return nil, ErrObjectLocked
 		}
 
+		b.notifyLocked(bucket, deletedObj, "ObjectRemoved:Delete")
 		versions.Versions = newVersions
 
 		// Update IsLatest for remaining versions
@@ -502,16 +611,24 @@ func (b *Backend) DeleteObjectVersion(
 	}
 
 	// No versionId specified: create delete marker or physically delete
-	return snapshot(createDeleteMarkerUnlocked(bucket, key)), nil
+	removed := deleteTarget(versions, "")
+	result := createDeleteMarkerUnlocked(bucket, key)
+	b.recordRemovalLocked(bucket, removed, result)
+	return snapshot(result), nil
 }
 
 // CopyObjectOptions contains options for CopyObject operation.
 type CopyObjectOptions struct {
+	IfMatch, IfNoneMatch string
+	ACL                  *AccessControlPolicy
+	KMSSettings
+	ExcludeAnnotations bool
 	MetadataDirective  string            // "COPY" (default) or "REPLACE"
 	Metadata           map[string]string // Used when MetadataDirective is "REPLACE"
-	ContentType        string            // Used when MetadataDirective is "REPLACE"
+	ContentTypeSet     bool
+	ContentType        string // Used when MetadataDirective is "REPLACE"
 	CacheControl       string
-	Expires            *time.Time
+	Expires            string
 	ContentEncoding    string
 	ContentLanguage    string
 	ContentDisposition string
@@ -520,6 +637,7 @@ type CopyObjectOptions struct {
 	// Object Lock fields (override source object's lock settings)
 	RetentionMode   string
 	RetainUntilDate *time.Time
+	EventHold       EventHold
 	LegalHoldStatus string
 	// Server-Side Encryption fields
 	ServerSideEncryption string
@@ -576,8 +694,7 @@ func (b *Backend) CopyObject(
 			return nil, "", ErrCopySourceDeleteMarker
 		}
 	} else {
-		// Get latest non-DeleteMarker version
-		srcObj = srcVersions.getLatestVersion()
+		srcObj = srcVersions.getCurrentVisibleVersion()
 		if srcObj == nil {
 			return nil, "", ErrSourceObjectNotFound
 		}
@@ -588,10 +705,15 @@ func (b *Backend) CopyObject(
 	if !ok {
 		return nil, "", ErrDestinationBucketNotFound
 	}
+	// Destination preconditions and publication must observe the same version.
+	if err := checkWriteConditions(dstBkt, dstKey, opts.IfMatch, opts.IfNoneMatch); err != nil {
+		return nil, "", err
+	}
 	opts = snapshot(opts)
 
-	copiedData := make([]byte, len(srcObj.Data))
-	copy(copiedData, srcObj.Data)
+	if srcObj.Size > MaxCopySize {
+		return nil, "", ErrCopyTooLarge
+	}
 
 	// Determine version ID for destination
 	var versionId string
@@ -603,66 +725,35 @@ func (b *Backend) CopyObject(
 	}
 
 	obj := &Object{
-		Key:               dstKey,
-		VersionId:         versionId,
-		IsLatest:          true,
-		IsDeleteMarker:    false,
-		LastModified:      time.Now().UTC(),
-		ETag:              copyETag(srcObj.ETag, copiedData),
-		Size:              srcObj.Size,
-		Data:              copiedData,
-		ChecksumCRC32:     srcObj.ChecksumCRC32,
-		ChecksumCRC32C:    srcObj.ChecksumCRC32C,
-		ChecksumCRC64NVME: srcObj.ChecksumCRC64NVME,
-		ChecksumSHA1:      srcObj.ChecksumSHA1,
-		ChecksumSHA256:    srcObj.ChecksumSHA256,
-		ChecksumAlgorithm: srcObj.ChecksumAlgorithm,
-		Owner:             snapshot(srcObj.Owner),
-		ACL:               snapshot(srcObj.ACL),
+		Key:            dstKey,
+		VersionId:      versionId,
+		IsLatest:       true,
+		IsDeleteMarker: false,
+		LastModified:   time.Now().UTC(),
+		ETag:           copyETag(srcObj.ETag, srcObj.Body()),
+		Size:           srcObj.Size,
+		Data:           srcObj.Data,
+		segments:       srcObj.segments,
+		Owner:          snapshot(srcObj.Owner),
+		ACL:            snapshot(srcObj.ACL),
 	}
 	if opts.Owner != nil {
 		// A copy is a new object owned by its writer; ACLs are not copied.
 		obj.Owner = opts.Owner
-		obj.ACL = NewDefaultACLForOwner(opts.Owner)
+		obj.ACL = initialObjectACL(opts.Owner, opts.ACL)
 	}
 
-	// Override ChecksumAlgorithm if specified in opts and recompute
-	if opts.ChecksumAlgorithm != "" {
-		obj.ChecksumAlgorithm = opts.ChecksumAlgorithm
-		obj.ChecksumCRC32 = ""
-		obj.ChecksumCRC32C = ""
-		obj.ChecksumCRC64NVME = ""
-		obj.ChecksumSHA1 = ""
-		obj.ChecksumSHA256 = ""
-		switch strings.ToUpper(opts.ChecksumAlgorithm) {
-		case "CRC32":
-			crc32Hash := crc32.NewIEEE()
-			_, _ = crc32Hash.Write(copiedData)
-			obj.ChecksumCRC32 = base64.StdEncoding.EncodeToString(crc32Hash.Sum(nil))
-		case "CRC32C":
-			crc32cTable := crc32.MakeTable(crc32.Castagnoli)
-			crc32cHash := crc32.New(crc32cTable)
-			_, _ = crc32cHash.Write(copiedData)
-			obj.ChecksumCRC32C = base64.StdEncoding.EncodeToString(crc32cHash.Sum(nil))
-		case "CRC64NVME":
-			obj.ChecksumCRC64NVME = checksumCRC64NVMEBase64(copiedData)
-		case "SHA1":
-			sha1Hash := sha1.Sum(copiedData)
-			obj.ChecksumSHA1 = base64.StdEncoding.EncodeToString(sha1Hash[:])
-		case "SHA256":
-			sha256Hash := sha256.Sum256(copiedData)
-			obj.ChecksumSHA256 = base64.StdEncoding.EncodeToString(sha256Hash[:])
-		}
+	// CopyObject produces a single part, even for a multipart source.
+	algorithm := opts.ChecksumAlgorithm
+	if algorithm == "" {
+		algorithm = srcObj.ChecksumAlgorithm
 	}
+	obj.setFullChecksum(algorithm)
 
 	// Handle metadata directive
 	if opts.MetadataDirective == "REPLACE" {
 		// Use new metadata from options
-		contentType := opts.ContentType
-		if contentType == "" {
-			contentType = "application/octet-stream"
-		}
-		obj.ContentType = contentType
+		obj.ContentType = storedContentType(opts.ContentType, opts.ContentTypeSet)
 		obj.Metadata = opts.Metadata
 		obj.CacheControl = opts.CacheControl
 		obj.Expires = opts.Expires
@@ -676,10 +767,7 @@ func (b *Backend) CopyObject(
 		obj.ContentEncoding = srcObj.ContentEncoding
 		obj.ContentLanguage = srcObj.ContentLanguage
 		obj.ContentDisposition = srcObj.ContentDisposition
-		if srcObj.Expires != nil {
-			expires := *srcObj.Expires
-			obj.Expires = &expires
-		}
+		obj.Expires = srcObj.Expires
 		if srcObj.Metadata != nil {
 			obj.Metadata = make(map[string]string, len(srcObj.Metadata))
 			for k, v := range srcObj.Metadata {
@@ -701,81 +789,39 @@ func (b *Backend) CopyObject(
 		}
 	}
 
-	// Handle Object Lock fields
-	if opts.RetentionMode != "" || opts.LegalHoldStatus != "" {
-		if err := validateObjectLockRetention(
-			opts.RetentionMode,
-			opts.RetainUntilDate,
-		); err != nil {
-			return nil, "", err
-		}
-		// Explicit override: destination bucket must have Object Lock enabled
-		if !dstBkt.ObjectLockEnabled {
-			return nil, "", ErrInvalidRequest
-		}
-		obj.RetentionMode = opts.RetentionMode
-		obj.RetainUntilDate = opts.RetainUntilDate
-		obj.LegalHoldStatus = opts.LegalHoldStatus
-	} else if dstBkt.ObjectLockEnabled {
-		// Copy from source if destination bucket has Object Lock enabled
-		obj.RetentionMode = srcObj.RetentionMode
-		if srcObj.RetainUntilDate != nil {
-			t := *srcObj.RetainUntilDate
-			obj.RetainUntilDate = &t
-		}
-		obj.LegalHoldStatus = srcObj.LegalHoldStatus
+	if err := obj.applyWriteLock(
+		dstBkt,
+		opts.RetentionMode,
+		opts.RetainUntilDate,
+		opts.LegalHoldStatus,
+		opts.EventHold,
+	); err != nil {
+		return nil, "", err
 	}
 
-	// Handle WebsiteRedirectLocation
-	if opts.WebsiteRedirectLocation != "" {
-		obj.WebsiteRedirectLocation = opts.WebsiteRedirectLocation
-	} else {
-		obj.WebsiteRedirectLocation = srcObj.WebsiteRedirectLocation
-	}
+	// Website redirects are only applied when explicitly restated on a copy.
+	obj.WebsiteRedirectLocation = opts.WebsiteRedirectLocation
 
-	// Handle StorageClass
-	if opts.StorageClass != "" {
-		obj.StorageClass = opts.StorageClass
-	} else if srcObj.StorageClass != "" {
-		obj.StorageClass = srcObj.StorageClass
-	} else {
-		obj.StorageClass = "STANDARD"
+	if !opts.ExcludeAnnotations {
+		obj.Annotations = maps.Clone(srcObj.Annotations)
 	}
+	obj.StorageClass = dstBkt.storageClass(opts.StorageClass)
 
-	// Handle Server-Side Encryption
-	if opts.ServerSideEncryption != "" || opts.SSECustomerAlgorithm != "" {
-		// Explicit SSE specified for destination
-		obj.ServerSideEncryption = opts.ServerSideEncryption
-		obj.SSEKMSKeyId = opts.SSEKMSKeyId
-		obj.SSECustomerAlgorithm = opts.SSECustomerAlgorithm
-		obj.SSECustomerKeyMD5 = opts.SSECustomerKeyMD5
-	} else {
-		// Copy SSE-S3/SSE-KMS from source, but NOT SSE-C (SSE-C requires explicit key per request)
-		obj.ServerSideEncryption = srcObj.ServerSideEncryption
-		obj.SSEKMSKeyId = srcObj.SSEKMSKeyId
-	}
-
-	// Apply bucket default encryption if no explicit SSE is specified
-	if obj.ServerSideEncryption == "" && obj.SSECustomerAlgorithm == "" {
-		if dstBkt.EncryptionConfiguration != nil && len(dstBkt.EncryptionConfiguration.Rules) > 0 {
-			rule := dstBkt.EncryptionConfiguration.Rules[0]
-			if rule.ApplyServerSideEncryptionByDefault != nil {
-				obj.ServerSideEncryption = rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm
-				if obj.SSEKMSKeyId == "" {
-					obj.SSEKMSKeyId = rule.ApplyServerSideEncryptionByDefault.KMSMasterKeyID
-				}
-			}
-		}
-	}
+	// Encryption is a property of the destination, never inherited from the source.
+	obj.ServerSideEncryption = opts.ServerSideEncryption
+	obj.KMSSettings = opts.KMSSettings
+	obj.SSEKMSKeyId = opts.SSEKMSKeyId
+	obj.SSECustomerAlgorithm = opts.SSECustomerAlgorithm
+	obj.SSECustomerKeyMD5 = opts.SSECustomerKeyMD5
+	obj.finalizeEncryption(dstBkt)
 	if strings.EqualFold(dstBkt.ObjectOwnership, ObjectOwnershipBucketOwnerEnforced) {
 		obj.Owner = OwnerForAccessKey(dstBkt.OwnerAccessKey)
 		obj.ACL = NewDefaultACLForOwner(obj.Owner)
 	}
 
-	// Apply bucket default retention when no explicit retention was set
-	applyDefaultRetention(dstBkt, obj)
-
 	addVersionToObject(dstBkt, dstKey, obj)
+	b.replicateLocked(dstBkt, obj)
+	b.notifyLocked(dstBkt, obj, "ObjectCreated:Copy")
 
 	return snapshot(obj), actualVersionId, nil
 }
@@ -783,11 +829,11 @@ func (b *Backend) CopyObject(
 // copyETag returns the ETag of a CopyObject result. CopyObject writes a
 // single-part object, so a multipart source ETag ("md5-of-md5s-N") is
 // replaced with the MD5 of the copied data; other ETags carry over.
-func copyETag(srcETag string, data []byte) string {
+func copyETag(srcETag string, data Body) string {
 	if !strings.Contains(srcETag, "-") {
 		return srcETag
 	}
-	return fmt.Sprintf("\"%x\"", md5.Sum(data))
+	return data.etag()
 }
 
 // DeleteObjects deletes multiple objects from a bucket.
@@ -816,28 +862,11 @@ func (b *Backend) DeleteObjects(
 			VersionId: obj.VersionId,
 		}
 		versions, exists := bucket.Objects[obj.Key]
-		var targetObj *Object
-		if exists && len(versions.Versions) > 0 {
-			if obj.VersionId == "" {
-				targetObj = versions.Versions[0]
-			} else {
-				for _, v := range versions.Versions {
-					if v.VersionId == obj.VersionId {
-						targetObj = v
-						break
-					}
-				}
-			}
-		}
-		if obj.ETag != "" {
-			if targetObj != nil {
-				if strings.TrimSpace(obj.ETag) != "*" &&
-					(targetObj.IsDeleteMarker || !matchesDeleteETag(obj.ETag, targetObj.ETag)) {
-					result.Error = ErrPreconditionFailed
-					results = append(results, result)
-					continue
-				}
-			}
+		targetObj := deleteTarget(versions, obj.VersionId)
+		if err := CheckDeleteETag(obj.ETag, targetObj); err != nil {
+			result.Error = err
+			results = append(results, result)
+			continue
 		}
 		if obj.LastModifiedTime != "" {
 			t, err := parseDeletePreconditionTime(obj.LastModifiedTime)
@@ -880,6 +909,9 @@ func (b *Backend) DeleteObjects(
 					found = true
 					foundObj = v
 					result.DeleteMarker = v.IsDeleteMarker
+					if v.IsDeleteMarker {
+						result.DeleteMarkerVersionId = v.VersionId
+					}
 				} else {
 					newVersions = append(newVersions, v)
 				}
@@ -899,6 +931,7 @@ func (b *Backend) DeleteObjects(
 				continue
 			}
 
+			b.notifyLocked(bucket, foundObj, "ObjectRemoved:Delete")
 			versions.Versions = newVersions
 
 			// Update IsLatest for remaining versions
@@ -913,6 +946,7 @@ func (b *Backend) DeleteObjects(
 		} else {
 			// No VersionId specified: create delete marker or physically delete
 			deleteResult := createDeleteMarkerUnlocked(bucket, obj.Key)
+			b.recordRemovalLocked(bucket, targetObj, deleteResult)
 			if deleteResult != nil {
 				result.DeleteMarker = deleteResult.IsDeleteMarker
 				if deleteResult.IsDeleteMarker {
@@ -927,28 +961,25 @@ func (b *Backend) DeleteObjects(
 	return results, nil
 }
 
-func matchesDeleteETag(conditionETag, objectETag string) bool {
-	if conditionETag == "*" {
-		return true
+// CheckDeleteETag checks a single strong entity tag against the live object.
+// A conditional delete requires an existing object, even for a wildcard.
+func CheckDeleteETag(condition string, obj *Object) error {
+	if condition == "" {
+		return nil
 	}
-	normalizedObjectETag := objectETag
-	if !strings.HasPrefix(normalizedObjectETag, "\"") {
-		normalizedObjectETag = "\"" + normalizedObjectETag + "\""
+	if obj == nil || obj.IsDeleteMarker {
+		return ErrObjectNotFound
 	}
-	for _, candidate := range strings.Split(conditionETag, ",") {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "" {
-			continue
-		}
-		normalizedCandidate := candidate
-		if !strings.HasPrefix(normalizedCandidate, "\"") {
-			normalizedCandidate = "\"" + normalizedCandidate + "\""
-		}
-		if normalizedCandidate == normalizedObjectETag || candidate == objectETag {
-			return true
-		}
+	if !matchesDeleteETag(condition, obj.ETag) {
+		return ErrPreconditionFailed
 	}
-	return false
+	return nil
+}
+
+func matchesDeleteETag(condition, etag string) bool {
+	condition = strings.TrimSpace(condition)
+	etag = strings.Trim(etag, `"`)
+	return condition == "*" || condition == etag || condition == `"`+etag+`"`
 }
 
 func parseDeletePreconditionTime(value string) (time.Time, error) {
@@ -1075,7 +1106,7 @@ func (b *Backend) ListObjectsV2(
 	sort.Strings(keys)
 
 	result := &ListObjectsV2Result{}
-	commonPrefixSet := make(map[string]struct{})
+	lastKeyByPrefix := make(map[string]string)
 
 	// Determine the start marker (continuationToken takes precedence over startAfter)
 	marker := continuationToken
@@ -1098,7 +1129,7 @@ func (b *Backend) ListObjectsV2(
 			delimIdx := strings.Index(afterPrefix, delimiter)
 			if delimIdx >= 0 {
 				commonPrefix := prefix + afterPrefix[:delimIdx+len(delimiter)]
-				commonPrefixSet[commonPrefix] = struct{}{}
+				lastKeyByPrefix[commonPrefix] = key
 				continue
 			}
 		}
@@ -1106,8 +1137,22 @@ func (b *Backend) ListObjectsV2(
 		result.Objects = append(result.Objects, keyToObj[key])
 	}
 
-	commonPrefixes := make([]string, 0, len(commonPrefixSet))
-	for cp := range commonPrefixSet {
+	// Directory listings also expose prefixes of active uploads, never their keys.
+	if bucket.DirectoryZone != "" && delimiter != "" {
+		for _, u := range b.uploads {
+			if u.Bucket != bucketName || !strings.HasPrefix(u.Key, prefix) {
+				continue
+			}
+			if i := strings.Index(u.Key[len(prefix):], delimiter); i >= 0 {
+				cp := u.Key[:len(prefix)+i+len(delimiter)]
+				if cp > marker {
+					lastKeyByPrefix[cp] = max(lastKeyByPrefix[cp], u.Key)
+				}
+			}
+		}
+	}
+	commonPrefixes := make([]string, 0, len(lastKeyByPrefix))
+	for cp := range lastKeyByPrefix {
 		// Filter out common prefixes that are <= marker (already returned in previous page)
 		if marker != "" && cp <= marker {
 			continue
@@ -1138,8 +1183,12 @@ func (b *Backend) ListObjectsV2(
 	// Only truncate if maxKeys > 0 and there are more entries than maxKeys
 	if maxKeys > 0 && totalCount > maxKeys {
 		result.IsTruncated = true
-		// Set NextContinuationToken to the last key in the truncated result
-		result.NextContinuationToken = entries[maxKeys-1].key
+		last := entries[maxKeys-1]
+		result.NextContinuationToken = last.key
+		result.LastScannedKey = last.key
+		if last.isCommonPrefix {
+			result.LastScannedKey = lastKeyByPrefix[last.key]
+		}
 		entries = entries[:maxKeys]
 	} else if maxKeys == 0 {
 		// max-keys=0: return no entries, IsTruncated=false
@@ -1224,25 +1273,27 @@ func (b *Backend) ListObjectVersions(
 		}
 	}
 
-	// Apply key-marker and version-id-marker.
-	// AWS spec (ListObjectVersions KeyMarker/VersionIdMarker):
-	// - keyMarker alone skips all versions of the marker key and starts
-	//   at the first entry with key greater than the marker.
-	// - keyMarker with versionIdMarker starts right after the exact
-	//   (key, version-id) entry; if the version id is unknown, start at
-	//   the first entry with a greater key.
+	// A key marker alone skips all versions of the key. Prefer an exact
+	// version match, even for versions with the same modification time.
 	startIdx := 0
 	if keyMarker != "" {
-		startIdx = len(entries)
-		for i, ve := range entries {
-			if versionIdMarker != "" && !ve.isCommonPrefix &&
-				ve.key == keyMarker && ve.versionId == versionIdMarker {
-				startIdx = i + 1
-				break
-			}
-			if ve.key > keyMarker {
-				startIdx = i
-				break
+		startIdx = sort.Search(len(entries), func(i int) bool { return entries[i].key > keyMarker })
+		if versionIdMarker != "" {
+			// A client may delete each page as it goes. If the marker has
+			// disappeared, resume at the first older version of that key.
+			stamp, valid := versionTimestamp(versionIdMarker)
+			for i := startIdx - 1; i >= 0 && entries[i].key == keyMarker; i-- {
+				entry := entries[i]
+				if entry.isCommonPrefix {
+					break
+				}
+				if entry.versionId == versionIdMarker {
+					startIdx = i + 1
+					break
+				}
+				if valid && entry.object.LastModified.Before(stamp) {
+					startIdx = i
+				}
 			}
 		}
 	}
@@ -1289,33 +1340,13 @@ func (b *Backend) GetObjectTagging(
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	bucket, ok := b.buckets[bucketName]
-	if !ok {
-		return nil, "", ErrBucketNotFound
+	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err == ErrMethodNotAllowed {
+		return nil, obj.VersionId, err
 	}
-
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 {
-		return nil, "", ErrObjectNotFound
+	if err != nil {
+		return nil, "", err
 	}
-
-	var obj *Object
-	if versionId == "" {
-		// Get latest version
-		obj = versions.Versions[0]
-	} else {
-		// Find specific version
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return nil, "", ErrVersionNotFound
-		}
-	}
-
 	// Return empty map if no tags (not an error)
 	tags := snapshot(obj.Tags)
 	if tags == nil {
@@ -1335,39 +1366,15 @@ func (b *Backend) PutObjectTagging(
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	bucket, ok := b.buckets[bucketName]
-	if !ok {
-		return "", ErrBucketNotFound
+	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err == ErrMethodNotAllowed {
+		return obj.VersionId, err
 	}
-
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 {
-		return "", ErrObjectNotFound
+	if err != nil {
+		return "", err
 	}
-
-	var obj *Object
-	if versionId == "" {
-		// Get latest version
-		obj = versions.Versions[0]
-	} else {
-		// Find specific version
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return "", ErrVersionNotFound
-		}
-	}
-
-	// Cannot set tags on a delete marker
-	if obj.IsDeleteMarker {
-		return "", ErrObjectNotFound
-	}
-
 	obj.Tags = snapshot(tags)
+	b.syncReplicaTagsLocked(bucketName, obj)
 	return obj.VersionId, nil
 }
 
@@ -1378,38 +1385,125 @@ func (b *Backend) DeleteObjectTagging(bucketName, key, versionId string) (string
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	bucket, ok := b.buckets[bucketName]
-	if !ok {
-		return "", ErrBucketNotFound
+	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err == ErrMethodNotAllowed {
+		return obj.VersionId, err
 	}
-
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 {
-		return "", ErrObjectNotFound
+	if err != nil {
+		return "", err
 	}
-
-	var obj *Object
-	if versionId == "" {
-		// Get latest version
-		obj = versions.Versions[0]
-	} else {
-		// Find specific version
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return "", ErrVersionNotFound
-		}
-	}
-
-	// Cannot delete tags from a delete marker
-	if obj.IsDeleteMarker {
-		return "", ErrObjectNotFound
-	}
-
 	obj.Tags = nil
+	b.syncReplicaTagsLocked(bucketName, obj)
 	return obj.VersionId, nil
+}
+
+func (b *Backend) taggingTargetLocked(bucket, key, version string) (*Object, error) {
+	obj, err := b.objectVersionLocked(bucket, key, version)
+	if err != nil {
+		return nil, err
+	}
+	if obj.IsDeleteMarker {
+		return obj, ErrMethodNotAllowed
+	}
+	return obj, nil
+}
+
+func initialObjectACL(owner *Owner, acl *AccessControlPolicy) *AccessControlPolicy {
+	if acl != nil {
+		return normalizeACL(acl)
+	}
+	return NewDefaultACLForOwner(owner)
+}
+
+// IsLocked reports whether retention or a legal hold prohibits changes without bypass.
+func (obj *Object) IsLocked() bool { return isObjectLocked(obj, false) }
+
+// MatchesETag compares a wildcard or comma-separated condition with an object ETag.
+func MatchesETag(header, etag string) bool {
+	// Handle wildcard
+	if header == "*" {
+		return true
+	}
+
+	// Normalize the object's ETag (ensure it has quotes)
+	normalizedETag := etag
+	if !strings.HasPrefix(etag, "\"") {
+		normalizedETag = "\"" + etag + "\""
+	}
+
+	// Handle comma-separated ETags
+	for _, candidate := range strings.Split(header, ",") {
+		candidate = strings.TrimSpace(candidate)
+		// Remove quotes for comparison if present, then compare
+		candidateNormalized := candidate
+		if !strings.HasPrefix(candidate, "\"") {
+			candidateNormalized = "\"" + candidate + "\""
+		}
+		if candidateNormalized == normalizedETag || candidate == etag {
+			return true
+		}
+	}
+
+	return false
+}
+
+// checkWriteConditions must run under the same lock as publication.
+func checkWriteConditions(bucket *Bucket, key, ifMatch, ifNoneMatch string) error {
+	dst := bucket.Objects[key].getCurrentVisibleVersion()
+	if ifMatch != "" {
+		if dst == nil {
+			return ErrObjectNotFound
+		}
+		if !MatchesETag(ifMatch, dst.ETag) {
+			return ErrPreconditionFailed
+		}
+	}
+	if ifNoneMatch != "" && dst != nil && MatchesETag(ifNoneMatch, dst.ETag) {
+		return ErrPreconditionFailed
+	}
+	return nil
+}
+
+// appendAtOffset runs under the bucket write lock, after validating the
+// checksum of the incoming bytes and before publishing the new object.
+func (obj *Object) appendAtOffset(bucket *Bucket, offset int64) error {
+	if bucket.DirectoryZone == "" {
+		return ErrInvalidWriteOffset
+	}
+	current := bucket.Objects[obj.Key].getCurrentVisibleVersion()
+	obj.AppendParts = 1
+	if current == nil {
+		if offset != 0 {
+			return ErrInvalidWriteOffset
+		}
+		return nil
+	}
+	if offset != current.Size {
+		return ErrInvalidWriteOffset
+	}
+	if current.ServerSideEncryption != obj.ServerSideEncryption ||
+		current.SSEKMSKeyId != obj.SSEKMSKeyId {
+		return ErrEncryptionMismatch
+	}
+	obj.AppendParts += max(1, current.AppendParts, len(current.Parts))
+	if obj.AppendParts > 10000 {
+		return ErrTooManyParts
+	}
+	body := current.Body()
+	body.chunks = append(body.chunks[:len(body.chunks):len(body.chunks)], obj.Data)
+	body.size += int64(len(obj.Data))
+	obj.Data, obj.segments = body.storage()
+	obj.Size = body.size
+	obj.Metadata = current.Metadata
+	obj.ContentType = current.ContentType
+	obj.CacheControl = current.CacheControl
+	obj.ContentDisposition = current.ContentDisposition
+	obj.ContentEncoding = current.ContentEncoding
+	obj.ContentLanguage = current.ContentLanguage
+	obj.Expires = current.Expires
+	if obj.SSEKMSKeyId == "" {
+		obj.ETag = obj.Body().etag()
+	}
+	obj.setFullChecksum(obj.ChecksumAlgorithm)
+	return nil
 }

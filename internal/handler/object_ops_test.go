@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 func TestObjectDeleteObjectsHandler(t *testing.T) {
@@ -190,7 +192,7 @@ func TestObjectACLAndTaggingHandlers(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj/k?acl&versionId=nope",
+				"http://example.test/obj/k?acl&versionId="+backend.GenerateVersionId(),
 				"",
 				map[string]string{"x-amz-acl": "private"},
 			),
@@ -229,7 +231,7 @@ func TestObjectACLAndTaggingHandlers(t *testing.T) {
 			newRequest(http.MethodPut, "http://example.test/obj/k?tagging", sb.String(), nil),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidTag")
+		requireS3ErrorCode(t, w, "BadRequest")
 	})
 
 	t.Run("tagging put/get/delete success", func(t *testing.T) {
@@ -273,7 +275,7 @@ func TestGetObjectAttributesHandler(t *testing.T) {
 			newRequest(http.MethodGet, "http://example.test/attrs/obj?attributes", "", nil),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidArgument")
+		requireS3ErrorCode(t, w, "InvalidRequest")
 	})
 
 	t.Run("bucket not found", func(t *testing.T) {

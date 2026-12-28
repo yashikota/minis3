@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"math"
 	"regexp"
 	"strconv"
 	"testing"
@@ -20,6 +19,9 @@ func FuzzParseByteRange(f *testing.F) {
 	f.Add("bytes=9223372036854775807-9223372036854775807")
 	f.Add("bytes=-9223372036854775807")
 	f.Add("bytes=0-9223372036854775807")
+	f.Add("bytes=0-9223372036854775808")
+	f.Add("bytes=0-9227000000000000000")
+	f.Add("bytes=9223372036854775808-9223372036854775809")
 	f.Add("BYTES=0-100")
 	f.Add("bytes =0-100")
 	f.Add("bytes=0 - 100")
@@ -35,11 +37,13 @@ func FuzzParseByteRange(f *testing.F) {
 			}
 			return
 		}
-		// Positions past int64 saturate.
-		wantStart, wantEnd := saturatingInt64(m[1]), saturatingInt64(m[2])
-		if wantStart > wantEnd {
+		// UploadPartCopy rejects out-of-range offsets (AWS wire fixture
+		// copy-conditions-and-part-copy-range-overflow).
+		wantStart, startErr := strconv.ParseInt(m[1], 10, 64)
+		wantEnd, endErr := strconv.ParseInt(m[2], 10, 64)
+		if startErr != nil || endErr != nil || wantStart > wantEnd {
 			if err == nil {
-				t.Fatalf("parseByteRange(%q) accepted a reversed range", rangeHeader)
+				t.Fatalf("parseByteRange(%q) accepted an invalid range", rangeHeader)
 			}
 			return
 		}
@@ -48,12 +52,4 @@ func FuzzParseByteRange(f *testing.F) {
 				rangeHeader, start, end, err, wantStart, wantEnd)
 		}
 	})
-}
-
-func saturatingInt64(digits string) int64 {
-	n, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil {
-		return math.MaxInt64
-	}
-	return n
 }

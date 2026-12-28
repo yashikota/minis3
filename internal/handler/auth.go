@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 // Credentials holds AWS credentials for signature verification.
@@ -72,7 +74,7 @@ func verifyAuthorizationHeader(r *http.Request) error {
 		if !ok {
 			return &presignedError{
 				code:    "InvalidAccessKeyId",
-				message: "The AWS Access Key Id you provided does not exist in our records",
+				message: "The AWS Access Key Id you provided does not exist in our records.",
 			}
 		}
 		return verifyAuthorizationHeaderV4(r, auth, secretKey)
@@ -101,7 +103,16 @@ func iso8601FromHTTPDateHeader(value string) string {
 	return ""
 }
 
-func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error {
+// SigV4 folds HTTP spaces and tabs in signed values. Other octets must
+// survive byte-for-byte, including ISO-8859-1 metadata in hand-signed requests.
+func canonicalHeaderValue(value string) string {
+	return strings.Join(
+		strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }),
+		" ",
+	)
+}
+
+func authorizationFieldsV4(auth string) map[string]string {
 	const prefix = "AWS4-HMAC-SHA256 "
 	kvStr := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
 	fields := strings.Split(kvStr, ",")
@@ -114,6 +125,11 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 		values[parts[0]] = parts[1]
 	}
 
+	return values
+}
+
+func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error {
+	values := authorizationFieldsV4(auth)
 	credential := values["Credential"]
 	signedHeadersStr := values["SignedHeaders"]
 	signature := values["Signature"]
@@ -141,20 +157,16 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 	}
 
 	canonicalURI := r.URL.EscapedPath()
+	// S3 Tables uses standard SigV4, which escapes percent signs in path
+	// labels a second time. S3 object keys use the single-encoded path.
+	if service == "s3tables" {
+		canonicalURI = strings.ReplaceAll(awsQueryEscape(canonicalURI), "%2F", "/")
+	}
 	if canonicalURI == "" {
 		canonicalURI = "/"
 	}
 
-	params := make([]string, 0)
-	query := r.URL.Query()
-	for key := range query {
-		values := query[key]
-		for _, value := range values {
-			params = append(params, awsQueryEscape(key)+"="+awsQueryEscape(value))
-		}
-	}
-	sort.Strings(params)
-	canonicalQueryString := strings.Join(params, "&")
+	canonicalQueryString := signedRawQuery(r.URL.RawQuery)
 
 	// Build canonical headers (header names are case-insensitive per AWS spec).
 	// Normalize SignedHeaders to lowercase so mixed-case values like
@@ -179,7 +191,7 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 		} else {
 			value = strings.Join(r.Header.Values(header), ",")
 		}
-		canonicalHeaders += header + ":" + strings.TrimSpace(value) + "\n"
+		canonicalHeaders += header + ":" + canonicalHeaderValue(value) + "\n"
 	}
 
 	payloadHash := r.Header.Get("x-amz-content-sha256")
@@ -219,11 +231,28 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 	if !hmac.Equal([]byte(signature), []byte(expectedSignature)) {
 		return &presignedError{
 			code:    "SignatureDoesNotMatch",
-			message: "The request signature we calculated does not match the signature you provided",
+			message: "The request signature we calculated does not match the signature you provided. Check your key and signing method.",
 		}
 	}
 
-	return nil
+	requestTime, err := time.Parse("20060102T150405Z", dateTime)
+	if err != nil {
+		return &presignedError{code: "AccessDenied", message: "Access Denied"}
+	}
+	now := time.Now().UTC()
+	const window = 15 * time.Minute
+	if skew := now.Sub(requestTime); skew > window || skew < -window {
+		return &presignedError{
+			code:    "RequestTimeTooSkewed",
+			message: "The difference between the request time and the current time is too large.",
+			detail: &backend.ErrorResponse{
+				RequestTime:                dateTime,
+				ServerTime:                 now.Format(time.RFC3339),
+				MaxAllowedSkewMilliseconds: window.Milliseconds(),
+			},
+		}
+	}
+	return checkSignedHeaders(r, signedHeadersStr)
 }
 
 func verifyAuthorizationHeaderV2(r *http.Request, auth string) error {
@@ -378,7 +407,7 @@ func verifyPresignedURLV4(r *http.Request) error {
 	if expires > 604800 {
 		return &presignedError{
 			code:    "AuthorizationQueryParametersError",
-			message: "X-Amz-Expires must be less than 604800 seconds",
+			message: "X-Amz-Expires must be less than a week (in seconds); that is, the given X-Amz-Expires must be less than 604800 seconds",
 		}
 	}
 
@@ -393,8 +422,16 @@ func verifyPresignedURLV4(r *http.Request) error {
 
 	// Check if URL has expired
 	expirationTime := requestTime.Add(time.Duration(expires) * time.Second)
-	if time.Now().After(expirationTime) {
-		return &presignedError{code: "AccessDenied", message: "Request has expired"}
+	if now := time.Now().UTC(); now.After(expirationTime) {
+		return &presignedError{
+			code:    "AccessDenied",
+			message: "Request has expired",
+			detail: &backend.ErrorResponse{
+				Expires:    expirationTime.Format(time.RFC3339),
+				ServerTime: now.Format(time.RFC3339),
+				AmzExpires: expiresStr,
+			},
+		}
 	}
 
 	// Parse credential to get access key
@@ -416,13 +453,13 @@ func verifyPresignedURLV4(r *http.Request) error {
 	if !ok {
 		return &presignedError{
 			code:    "InvalidAccessKeyId",
-			message: "The AWS Access Key Id you provided does not exist in our records",
+			message: "The AWS Access Key Id you provided does not exist in our records.",
 		}
 	}
 
 	// Verify signature
 	signedHeaders := query.Get("X-Amz-SignedHeaders")
-	expectedSignature := calculatePresignedSignatureV4(
+	expectedSignature, canonical, stringToSign := presignedSignatureV4(
 		r,
 		secretKey,
 		dateStamp,
@@ -432,13 +469,22 @@ func verifyPresignedURLV4(r *http.Request) error {
 	)
 
 	if !hmac.Equal([]byte(signature), []byte(expectedSignature)) {
+		// Only echo the canonical request for a host-only signature without session secrets.
+		if !strings.EqualFold(signedHeaders, "host") || query.Has("X-Amz-Security-Token") ||
+			query.Has("X-Amz-S3session-Token") {
+			canonical = ""
+		}
 		return &presignedError{
+			detail: &backend.ErrorResponse{
+				CanonicalRequest: canonical, SignatureProvided: signature,
+				StringToSign: stringToSign,
+			},
 			code:    "SignatureDoesNotMatch",
-			message: "The request signature we calculated does not match the signature you provided",
+			message: "The request signature we calculated does not match the signature you provided. Check your key and signing method.",
 		}
 	}
 
-	return nil
+	return checkSignedHeaders(r, signedHeaders)
 }
 
 // calculatePresignedSignatureV4 calculates the AWS Signature Version 4 for presigned URL.
@@ -446,6 +492,14 @@ func calculatePresignedSignatureV4(
 	r *http.Request,
 	secretKey, dateStamp, region, service, signedHeadersStr string,
 ) string {
+	sig, _, _ := presignedSignatureV4(r, secretKey, dateStamp, region, service, signedHeadersStr)
+	return sig
+}
+
+func presignedSignatureV4(
+	r *http.Request,
+	secretKey, dateStamp, region, service, signedHeadersStr string,
+) (string, string, string) {
 	// Get canonical URI (must use escaped path for SigV4)
 	canonicalURI := r.URL.EscapedPath()
 	if canonicalURI == "" {
@@ -454,17 +508,8 @@ func calculatePresignedSignatureV4(
 
 	// Build canonical query string (excluding X-Amz-Signature)
 	query := r.URL.Query()
-	params := make([]string, 0, len(query))
-	for key := range query {
-		if key != "X-Amz-Signature" {
-			values := query[key]
-			for _, value := range values {
-				params = append(params, awsQueryEscape(key)+"="+awsQueryEscape(value))
-			}
-		}
-	}
-	sort.Strings(params)
-	canonicalQueryString := strings.Join(params, "&")
+	query.Del("X-Amz-Signature")
+	canonicalQueryString := canonicalQuery(query)
 
 	// Build canonical headers (header names are case-insensitive per AWS spec).
 	// Normalize SignedHeaders to lowercase so mixed-case values like
@@ -490,7 +535,7 @@ func calculatePresignedSignatureV4(
 		} else {
 			value = r.Header.Get(header)
 		}
-		canonicalHeaders += header + ":" + strings.TrimSpace(value) + "\n"
+		canonicalHeaders += header + ":" + canonicalHeaderValue(value) + "\n"
 	}
 
 	// For presigned URLs, payload hash is always UNSIGNED-PAYLOAD
@@ -525,7 +570,7 @@ func calculatePresignedSignatureV4(
 	// Calculate signature
 	signature := hmacSHA256Hex(signingKey, stringToSign)
 
-	return signature
+	return signature, canonicalRequest, stringToSign
 }
 
 // verifyPresignedURLV2 verifies AWS Signature Version 2 presigned URL.
@@ -568,6 +613,47 @@ func verifyPresignedURLV2(r *http.Request) error {
 type presignedError struct {
 	code    string
 	message string
+	detail  *backend.ErrorResponse
+}
+
+func (e *presignedError) write(w http.ResponseWriter, ceph bool) {
+	status := http.StatusForbidden
+	if e.code == "AuthorizationQueryParametersError" && !ceph {
+		status = http.StatusBadRequest
+	}
+	if e.detail == nil {
+		backend.WriteError(w, status, e.code, e.message)
+		return
+	}
+	detail := *e.detail
+	detail.Code = e.code
+	detail.Message = e.message
+	backend.WriteDetailedError(w, status, detail)
+}
+
+func checkSignedHeaders(r *http.Request, signed string) error {
+	names := map[string]bool{}
+	for _, name := range strings.Split(strings.ToLower(signed), ";") {
+		names[strings.TrimSpace(name)] = true
+	}
+	var unsigned []string
+	for name := range r.Header {
+		name = strings.ToLower(name)
+		// The payload digest is already the last field in a signed request.
+		if strings.HasPrefix(name, "x-amz-") && !names[name] &&
+			(name != "x-amz-content-sha256" || isPresignedURL(r)) {
+			unsigned = append(unsigned, name)
+		}
+	}
+	if len(unsigned) == 0 {
+		return nil
+	}
+	sort.Strings(unsigned)
+	return &presignedError{
+		code:    "AccessDenied",
+		message: "There were headers present in the request which were not signed",
+		detail:  &backend.ErrorResponse{HeadersNotSigned: strings.Join(unsigned, ",")},
+	}
 }
 
 func (e *presignedError) Error() string {
@@ -600,6 +686,41 @@ func sha256Hash(data string) string {
 	h := sha256.New()
 	h.Write([]byte(data))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SigV4 encodes a raw plus as %2B. The subsequent application-level
+// form decoder treats it as a space, so parse the signing input separately.
+func signedRawQuery(raw string) string {
+	query, _ := url.ParseQuery(strings.ReplaceAll(raw, "+", "%2B"))
+	return canonicalQuery(query)
+}
+
+// SigV4 sorts encoded names before values. Sorting joined pairs would put
+// "annotation-prefix=" ahead of "annotation=" because '-' precedes '='.
+func canonicalQuery(query url.Values) string {
+	type pair struct{ name, value string }
+	params := make([]pair, 0, len(query))
+	for key, values := range query {
+		for _, value := range values {
+			params = append(params, pair{awsQueryEscape(key), awsQueryEscape(value)})
+		}
+	}
+	sort.Slice(params, func(i, j int) bool {
+		if params[i].name != params[j].name {
+			return params[i].name < params[j].name
+		}
+		return params[i].value < params[j].value
+	})
+	var out strings.Builder
+	for i, p := range params {
+		if i > 0 {
+			out.WriteByte('&')
+		}
+		out.WriteString(p.name)
+		out.WriteByte('=')
+		out.WriteString(p.value)
+	}
+	return out.String()
 }
 
 func awsQueryEscape(s string) string {

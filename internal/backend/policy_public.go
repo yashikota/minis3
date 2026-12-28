@@ -85,6 +85,13 @@ func restrictsToFixedValues(op conditionOperator, key string, values []string) b
 		return true
 	case condString, condStringIgnoreCase, condStringLike, condArn:
 		for _, value := range values {
+			// A role ID with an arbitrary session name still identifies one role.
+			if key == "aws:userid" && op.kind == condStringLike &&
+				strings.HasPrefix(value, "AROA") &&
+				len(value) == 23 &&
+				strings.HasSuffix(value, ":*") {
+				value = strings.TrimSuffix(value, ":*")
+			}
 			if strings.ContainsAny(value, "*?") || strings.Contains(value, "${") {
 				return false
 			}

@@ -152,6 +152,9 @@ func (m *versioningModel) setHold(key, id string, on bool) error {
 	}
 	versions, ok := m.keys[key]
 	if !ok {
+		if id != "" && id != NullVersionId {
+			return ErrVersionNotFound
+		}
 		return ErrObjectNotFound
 	}
 	idx := slices.IndexFunc(versions, func(v modelVersion) bool { return v.id == id })

@@ -1,16 +1,17 @@
 package handler
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"sort"
@@ -150,42 +151,43 @@ func startsWithPostPolicyValue(fieldName, actual, expected string) bool {
 	return strings.HasPrefix(actual, expected)
 }
 
-func validatePostPolicy(
+func checkPostPolicy(
 	policyB64, bucketName, key, contentType string,
 	formFields map[string]string,
 	objectSize int64,
-) (int, bool) {
+) *postError {
+	invalid := invalidPost("Invalid policy document")
 	policyBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(policyB64))
 	if err != nil {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	var policy map[string]any
 	if err := json.Unmarshal(policyBytes, &policy); err != nil {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	expirationRaw, hasExpiration := policy["expiration"]
 	conditionsRaw, hasConditions := policy["conditions"]
 	if !hasExpiration || !hasConditions {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	expirationStr, ok := expirationRaw.(string)
 	if !ok {
-		return http.StatusBadRequest, false
+		return invalid
 	}
-	expiration, err := time.Parse("2006-01-02T15:04:05Z", expirationStr)
+	expiration, err := time.Parse(time.RFC3339, expirationStr)
 	if err != nil {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 	if time.Now().UTC().After(expiration) {
-		return http.StatusForbidden, false
+		return deniedPolicy("Policy expired.")
 	}
 
 	conditions, ok := conditionsRaw.([]any)
 	if !ok || len(conditions) == 0 {
-		return http.StatusBadRequest, false
+		return invalid
 	}
 
 	hasBucketCondition := false
@@ -194,12 +196,12 @@ func validatePostPolicy(
 		switch condition := conditionRaw.(type) {
 		case map[string]any:
 			if len(condition) == 0 {
-				return http.StatusBadRequest, false
+				return invalid
 			}
 			for condKey, condExpectedRaw := range condition {
 				condExpected, ok := condExpectedRaw.(string)
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				fieldName := normalizePostPolicyFieldName(condKey)
 				conditionFields[fieldName] = struct{}{}
@@ -214,29 +216,29 @@ func validatePostPolicy(
 					hasBucketCondition = true
 				}
 				if actual != condExpected {
-					return http.StatusForbidden, false
+					return failedCondition("eq", "$"+fieldName, condExpected)
 				}
 			}
 		case []any:
 			if len(condition) == 0 {
-				return http.StatusBadRequest, false
+				return invalid
 			}
 			opRaw, ok := condition[0].(string)
 			if !ok {
-				return http.StatusBadRequest, false
+				return invalid
 			}
 			switch strings.ToLower(opRaw) {
 			case "eq", "starts-with":
 				if len(condition) != 3 {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				fieldRaw, ok := condition[1].(string)
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				expected, ok := condition[2].(string)
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				fieldName := normalizePostPolicyFieldName(fieldRaw)
 				conditionFields[fieldName] = struct{}{}
@@ -252,36 +254,55 @@ func validatePostPolicy(
 				)
 				if strings.EqualFold(opRaw, "eq") {
 					if actual != expected {
-						return http.StatusForbidden, false
+						return failedCondition(opRaw, fieldRaw, expected)
 					}
 				} else if !startsWithPostPolicyValue(fieldName, actual, expected) {
-					return http.StatusForbidden, false
+					return failedCondition(opRaw, fieldRaw, expected)
 				}
 			case "content-length-range":
 				if len(condition) != 3 {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				minSize, ok := parsePolicyInt64(condition[1])
 				if !ok {
-					return http.StatusBadRequest, false
+					return invalid
 				}
 				maxSize, ok := parsePolicyInt64(condition[2])
 				if !ok || maxSize < minSize {
-					return http.StatusBadRequest, false
+					return invalid
 				}
-				if objectSize < minSize || objectSize > maxSize {
-					return http.StatusBadRequest, false
+				if objectSize < minSize {
+					return &postError{
+						400,
+						backend.ErrorResponse{
+							Code:           "EntityTooSmall",
+							Message:        "Your proposed upload is smaller than the minimum allowed size",
+							ProposedSize:   &objectSize,
+							MinSizeAllowed: int(minSize),
+						},
+					}
+				}
+				if objectSize > maxSize {
+					return &postError{
+						400,
+						backend.ErrorResponse{
+							Code:           "EntityTooLarge",
+							Message:        "Your proposed upload exceeds the maximum allowed size",
+							ProposedSize:   &objectSize,
+							MaxSizeAllowed: int(maxSize),
+						},
+					}
 				}
 			default:
-				return http.StatusBadRequest, false
+				return invalid
 			}
 		default:
-			return http.StatusBadRequest, false
+			return invalid
 		}
 	}
 
 	if !hasBucketCondition {
-		return http.StatusForbidden, false
+		return deniedPolicy("Missing bucket condition")
 	}
 
 	for formField := range formFields {
@@ -290,11 +311,11 @@ func validatePostPolicy(
 			continue
 		}
 		if _, ok := conditionFields[fieldName]; !ok {
-			return http.StatusForbidden, false
+			return deniedPolicy("Extra input fields: " + fieldName)
 		}
 	}
 
-	return 0, true
+	return nil
 }
 
 func extractPostFormMetadata(formFields map[string]string) map[string]string {
@@ -338,60 +359,35 @@ func validatePostObjectChecksums(
 	body []byte,
 	opts *backend.PutObjectOptions,
 ) bool {
-	if checksum := formFields["x-amz-checksum-crc32"]; checksum != "" {
-		sum := crc32.ChecksumIEEE(body)
-		computed := base64.StdEncoding.EncodeToString([]byte{
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		})
-		if computed != checksum {
+	for _, check := range checksumHeaders {
+		value := formFields[check.header]
+		if value == "" {
+			continue
+		}
+		computed, ok := backend.ComputeChecksumBase64(check.algorithm, body)
+		if !ok || computed != value {
 			return false
 		}
-		opts.ChecksumAlgorithm = "CRC32"
-		opts.ChecksumCRC32 = checksum
+		opts.ChecksumAlgorithm = check.algorithm
 	}
-
-	if checksum := formFields["x-amz-checksum-crc32c"]; checksum != "" {
-		table := crc32.MakeTable(crc32.Castagnoli)
-		sum := crc32.Checksum(body, table)
-		computed := base64.StdEncoding.EncodeToString([]byte{
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		})
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "CRC32C"
-		opts.ChecksumCRC32C = checksum
-	}
-
-	if checksum := formFields["x-amz-checksum-sha1"]; checksum != "" {
-		sum := sha1.Sum(body)
-		computed := base64.StdEncoding.EncodeToString(sum[:])
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "SHA1"
-		opts.ChecksumSHA1 = checksum
-	}
-
-	if checksum := formFields["x-amz-checksum-sha256"]; checksum != "" {
-		sum := sha256.Sum256(body)
-		computed := base64.StdEncoding.EncodeToString(sum[:])
-		if computed != checksum {
-			return false
-		}
-		opts.ChecksumAlgorithm = "SHA256"
-		opts.ChecksumSHA256 = checksum
-	}
-
+	opts.ChecksumCRC32 = formFields["x-amz-checksum-crc32"]
+	opts.ChecksumCRC32C = formFields["x-amz-checksum-crc32c"]
+	opts.ChecksumCRC64NVME = formFields["x-amz-checksum-crc64nvme"]
+	opts.ChecksumSHA1 = formFields["x-amz-checksum-sha1"]
+	opts.ChecksumSHA256 = formFields["x-amz-checksum-sha256"]
+	opts.ChecksumSHA512 = formFields["x-amz-checksum-sha512"]
+	opts.ChecksumMD5 = formFields["x-amz-checksum-md5"]
+	opts.ChecksumXXHASH3 = formFields["x-amz-checksum-xxhash3"]
+	opts.ChecksumXXHASH64 = formFields["x-amz-checksum-xxhash64"]
+	opts.ChecksumXXHASH128 = formFields["x-amz-checksum-xxhash128"]
 	return true
 }
 
-func verifyPostPolicySignature(accessKey, signature, policy string) bool {
+func verifyPostPolicySignature(r *http.Request, accessKey, signature, policy string) bool {
 	if accessKey == "" {
 		return true
 	}
-	credentials := DefaultCredentials()
-	secretKey, ok := credentials[accessKey]
+	secretKey, ok := lookupCredential(r, accessKey)
 	if !ok {
 		return false
 	}
@@ -407,22 +403,15 @@ func verifyPostPolicySignature(accessKey, signature, policy string) bool {
 	return hmac.Equal([]byte(signature), []byte(expectedSig))
 }
 
-// s3URLEncode encodes a string for S3's encoding-type=url responses.
-// S3 preserves only unreserved characters (RFC 3986): A-Z a-z 0-9 - . _ ~
-// plus '/' which is kept as a path separator. All other characters are percent-encoded.
-func s3URLEncode(s string) string {
-	var buf strings.Builder
-	buf.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-			c == '-' || c == '.' || c == '_' || c == '~' || c == '/' {
-			buf.WriteByte(c)
-		} else {
-			fmt.Fprintf(&buf, "%%%02X", c)
-		}
+// S3 list results use form encoding but preserve path separators.
+func s3URLEncode(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%2F", "/") }
+
+func (h *Handler) listEncode(value string) string {
+	encoded := s3URLEncode(value)
+	if h.options.Ceph {
+		return strings.ReplaceAll(encoded, "+", "%20")
 	}
-	return buf.String()
+	return encoded
 }
 
 // parseOptionalObjectAttributes parses the x-amz-optional-object-attributes header
@@ -444,23 +433,8 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 // fail with 501 NotImplemented instead of falling through to ListObjects or
 // bucket creation/deletion.
 var unsupportedBucketSubresources = []string{
-	"notification",
-	"replication",
-	"analytics",
-	"inventory",
-	"metrics",
-	"accelerate",
-	"intelligent-tiering",
 	"select",
 	"select-type",
-	"abac",
-	"default-storage-class",
-	"metadataAnnotationTable",
-	"metadataConfiguration",
-	"metadataInventoryTable",
-	"metadataJournalTable",
-	"metadataTable",
-	"session",
 }
 
 // isUnsupportedSubresource reports whether q carries an unimplemented S3 subresource.
@@ -495,6 +469,32 @@ func writeNotImplemented(w http.ResponseWriter) {
 
 // handleBucket handles bucket-level operations.
 func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketName string) {
+	if r.Method == http.MethodPut && !r.URL.Query().Has("metadataConfiguration") {
+		if algorithm := r.Header.Get(
+			"x-amz-sdk-checksum-algorithm",
+		); algorithm != "" &&
+			!knownChecksum(algorithm) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Value for x-amz-sdk-checksum-algorithm header is invalid.",
+			)
+			return
+		}
+	}
+	if !h.options.Ceph && rejectBucketDeleteSubresource(w, r) {
+		return
+	}
+
+	if r.URL.Query().Has("uploadId") || r.URL.Query().Has("partNumber") {
+		backend.WriteError(w, 400, "InvalidRequest", "A key must be specified")
+		return
+	}
+	if c, ok := configurationFor(r.URL.Query()); ok {
+		h.handleConfiguration(w, r, bucketName, c)
+		return
+	}
 	// Handle ACL operations
 	if r.URL.Query().Has("acl") {
 		switch r.Method {
@@ -659,10 +659,31 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			writeMethodNotAllowed(w)
 			return
 		}
+		namespace := r.Header.Get("x-amz-bucket-namespace")
+		if namespace != "" && namespace != "global" && namespace != "account-regional" {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidNamespaceHeader",
+				fmt.Sprintf(
+					"The x-amz-bucket-namespace header value %s is not valid. Only account-regional or global is supported.",
+					namespace,
+				),
+			)
+			return
+		}
+		if strings.HasSuffix(bucketName, "--x-s3") && r.ContentLength == 0 {
+			backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
+			return
+		}
+		if !h.validateBucketNamespace(w, r, bucketName, namespace) {
+			return
+		}
+		var tags map[string]string
 		locationConstraint := ""
 		requestedOwnership := strings.TrimSpace(r.Header.Get("x-amz-object-ownership"))
 		// Parse CreateBucketConfiguration from request body if present
-		if r.Body != nil && r.ContentLength > 0 {
+		if r.Body != nil && r.ContentLength != 0 {
 			defer func() { _ = r.Body.Close() }()
 			body, err := h.hooks.readAll(r.Body)
 			if err != nil {
@@ -676,7 +697,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 
 			if len(body) > 0 {
-				var config backend.CreateBucketConfiguration
+				var config createBucketDocument
 				if err := xml.Unmarshal(body, &config); err != nil {
 					backend.WriteError(
 						w,
@@ -686,12 +707,41 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 					)
 					return
 				}
-				locationConstraint = strings.TrimSpace(config.LocationConstraint)
-				// LocationConstraint is accepted but ignored (single-region mock)
+				if len(config.Unknown) > 0 || len(config.LocationConstraint) > 1 ||
+					len(config.Tags) > 1 ||
+					len(config.Tags) == 1 && len(config.Tags[0].Unknown) > 0 {
+					backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
+					return
+				}
+				if len(config.Tags) == 1 {
+					var valid bool
+					tags, valid = bucketTags(w, config.Tags[0].Tag, true)
+					if !valid {
+						return
+					}
+				}
+				if len(config.LocationConstraint) == 1 {
+					locationConstraint = strings.TrimSpace(config.LocationConstraint[0])
+				}
+				if config.Location != nil || config.Bucket != nil ||
+					strings.HasSuffix(bucketName, "--x-s3") {
+					h.createDirectoryBucket(
+						w,
+						r,
+						bucketName,
+						config.directoryConfiguration,
+						locationConstraint,
+						tags,
+					)
+					return
+				}
 				if requestedOwnership == "" {
 					requestedOwnership = strings.TrimSpace(config.ObjectOwnership)
 				}
 			}
+		}
+		if !validateCreateRegion(w, r, locationConstraint, tags != nil) {
+			return
 		}
 		if requestedOwnership != "" {
 			switch requestedOwnership {
@@ -699,38 +749,29 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 				backend.ObjectOwnershipBucketOwnerPreferred,
 				backend.ObjectOwnershipObjectWriter:
 			default:
-				backend.WriteError(
+				backend.WriteInvalidArgument(
 					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Invalid value for x-amz-object-ownership.",
+					"x-amz-object-ownership",
+					nil,
+					"Invalid x-amz-object-ownership header: "+requestedOwnership,
 				)
 				return
 			}
 		}
-		grantHeadersPresent := r.Header.Get("x-amz-grant-full-control") != "" ||
-			r.Header.Get("x-amz-grant-read") != "" ||
-			r.Header.Get("x-amz-grant-write") != "" ||
-			r.Header.Get("x-amz-grant-read-acp") != "" ||
-			r.Header.Get("x-amz-grant-write-acp") != ""
-		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced &&
-			(grantHeadersPresent ||
-				(r.Header.Get("x-amz-acl") != "" &&
-					!strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)))) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"AccessControlListNotSupported",
-				"The bucket does not allow ACLs",
-			)
-			return
-		}
-
 		// Check if Object Lock is requested
 		requestAccessKey := extractAccessKey(r)
 		if existing, exists := h.backend.GetBucket(bucketName); exists {
-			// Same owner: idempotent success.
+			// Only the legacy us-east-1 endpoint permits a repeated create.
 			if existing.OwnerAccessKey == requestAccessKey {
+				if bucketRegion(existing.Location) != "us-east-1" {
+					backend.WriteError(
+						w,
+						http.StatusConflict,
+						"BucketAlreadyOwnedByYou",
+						"Your previous request to create the named bucket succeeded and you already own it.",
+					)
+					return
+				}
 				// Re-create with ACL intent should fail to avoid ACL overwrite semantics.
 				if r.Header.Get("x-amz-acl") != "" {
 					backend.WriteError(
@@ -750,7 +791,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 					)
 					return
 				}
-				w.Header().Set("Location", "/"+bucketName)
+				setCreatedBucketHeaders(w, r, bucketName, locationConstraint)
 				w.WriteHeader(http.StatusOK)
 				return
 			}
@@ -763,47 +804,11 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
-		var err error
-		if r.Header.Get("x-amz-bucket-object-lock-enabled") == "true" {
-			err = h.hooks.createBucketWithObjectLock(h, bucketName)
-		} else {
-			err = h.hooks.createBucket(h, bucketName)
-		}
-		if err != nil {
-			if errors.Is(err, backend.ErrBucketAlreadyOwnedByYou) {
-				// For compatibility with some S3-compatible suites in the default region,
-				// treat CreateBucket on an already-owned bucket as idempotent success.
-				w.Header().Set("Location", "/"+bucketName)
-				w.WriteHeader(http.StatusOK)
-			} else if errors.Is(err, backend.ErrBucketAlreadyExists) {
-				backend.WriteError(w, http.StatusConflict, "BucketAlreadyExists", err.Error())
-			} else if errors.Is(err, backend.ErrInvalidBucketName) {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidBucketName", err.Error())
-			} else {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			}
-			return
-		}
-
-		if err := h.backend.SetBucketLocation(bucketName, locationConstraint); err != nil {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			return
-		}
-		// Set the owner access key
-		h.backend.SetBucketOwner(bucketName, requestAccessKey)
-		if requestedOwnership != "" {
-			if err := h.hooks.putBucketOwnershipControls(h, bucketName, &backend.OwnershipControls{
-				Rules: []backend.OwnershipControlsRule{{ObjectOwnership: requestedOwnership}},
-			}); err != nil {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-				return
-			}
-		}
 		owner := backend.OwnerForAccessKey(requestAccessKey)
 		requestedACL := backend.NewDefaultACLForOwner(owner)
 		headerACL, aclErr := aclFromGrantHeaders(r, owner)
 		if aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
+			aclErr.write(w, "id")
 			return
 		}
 		if headerACL != nil {
@@ -820,27 +825,57 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 			requestedACL = backend.CannedACLToPolicyForOwner(cannedACL, owner, owner)
 		}
-		if requestedOwnership != backend.ObjectOwnershipBucketOwnerEnforced {
-			if err := h.hooks.putBucketACL(h, bucketName, requestedACL); err != nil {
-				if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-					backend.WriteError(
-						w,
-						http.StatusBadRequest,
-						"AccessControlListNotSupported",
-						"The bucket does not allow ACLs",
-					)
-				} else {
-					backend.WriteError(
-						w,
-						http.StatusInternalServerError,
-						"InternalError",
-						err.Error(),
-					)
-				}
-				return
+		if requestedOwnership == "" {
+			requestedOwnership = backend.ObjectOwnershipBucketOwnerEnforced
+			if h.options.LegacyBucketDefaults {
+				requestedOwnership = backend.ObjectOwnershipObjectWriter
 			}
 		}
-		w.Header().Set("Location", "/"+bucketName)
+		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced &&
+			!backend.OwnerOnlyBucketACL(requestedACL, owner.ID) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidBucketAclWithObjectOwnership",
+				"Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting",
+			)
+			return
+		}
+		if !h.options.LegacyBucketDefaults && isPublicACL(requestedACL) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidBucketAclWithBlockPublicAccessError",
+				"Bucket cannot have public ACLs set with BlockPublicAccess enabled",
+			)
+			return
+		}
+		err := h.hooks.createBucket(h, bucketName, backend.CreateBucketOptions{
+			LegacyPublicAccess: h.options.LegacyBucketDefaults,
+			Owner:              requestAccessKey,
+			Location:           locationConstraint,
+			Tags:               tags,
+			ACL:                requestedACL,
+			Ownership:          requestedOwnership,
+			ObjectLock:         r.Header.Get("x-amz-bucket-object-lock-enabled") == "true",
+		})
+		if err != nil {
+			if errors.Is(err, backend.ErrBucketAlreadyOwnedByYou) {
+				// For compatibility with some S3-compatible suites in the default region,
+				// treat CreateBucket on an already-owned bucket as idempotent success.
+				setCreatedBucketHeaders(w, r, bucketName, locationConstraint)
+				w.WriteHeader(http.StatusOK)
+			} else if errors.Is(err, backend.ErrBucketAlreadyExists) {
+				backend.WriteError(w, http.StatusConflict, "BucketAlreadyExists", err.Error())
+			} else if errors.Is(err, backend.ErrInvalidBucketName) {
+				writeBucketNameError(w, bucketName)
+			} else {
+				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
+			}
+			return
+		}
+
+		setCreatedBucketHeaders(w, r, bucketName, locationConstraint)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodDelete:
 		if r.URL.Query().Has("ownershipControls") {
@@ -889,8 +924,32 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		err := h.hooks.deleteBucket(h, bucketName)
 		if err != nil {
+			if errors.Is(err, backend.ErrAccessPointsAttached) {
+				backend.WriteError(
+					w,
+					400,
+					"BucketHasAccessPointsAttached",
+					"Bucket has access points attached and cannot be deleted.",
+				)
+				return
+			}
 			if errors.Is(err, backend.ErrBucketNotEmpty) {
-				backend.WriteError(w, http.StatusConflict, "BucketNotEmpty", err.Error())
+				msg := "The bucket you tried to delete is not empty"
+				if status, _, err := h.backend.GetBucketVersioning(
+					bucketName,
+				); err == nil &&
+					status != backend.VersioningUnset {
+					msg += ". You must delete all versions in the bucket."
+				}
+				backend.WriteDetailedError(
+					w,
+					409,
+					backend.ErrorResponse{
+						Code:       "BucketNotEmpty",
+						BucketName: bucketName,
+						Message:    msg,
+					},
+				)
 			} else if errors.Is(err, backend.ErrBucketNotFound) {
 				backend.WriteError(
 					w,
@@ -905,15 +964,26 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodHead:
-		_, ok := h.backend.GetBucket(bucketName)
+		w.Header().Set("Content-Type", "application/xml")
+		b, ok := h.backend.GetBucket(bucketName)
 		if !ok {
+			if strings.HasSuffix(bucketName, "-s3alias") {
+				w.WriteHeader(400)
+				return
+			}
 			// S3 returns x-amz-bucket-region header even on 404
 			w.Header().Set("x-amz-bucket-region", "us-east-1")
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		// HeadBucket response headers per S3 API spec
-		w.Header().Set("x-amz-bucket-region", "us-east-1")
+		w.Header().Set("x-amz-bucket-region", bucketRegion(b.Location))
+		if b.DirectoryZone != "" {
+			w.Header().Set("x-amz-bucket-location-type", "AvailabilityZone")
+			w.Header().Set("x-amz-bucket-location-name", b.DirectoryZone)
+			w.Header().Set("x-amz-bucket-arn", b.DirectoryARN)
+		} else {
+			w.Header().Set("x-amz-bucket-arn", bucketARN(bucketName))
+		}
 		w.Header().Set("x-amz-access-point-alias", "false")
 		if r.URL.Query().Get("read-stats") == "true" {
 			objectCount, bytesUsed, err := h.hooks.getBucketUsage(h, bucketName)
@@ -936,6 +1006,40 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 }
 
+// S3 counts MIME framing and the file part headers towards the 20 KiB
+// form limit, but excludes the file itself. Probe just this prefix, then
+// replay it so ParseMultipartForm retains its usual disk-spooling behavior.
+func postFormTooLarge(r *http.Request) bool {
+	const limit = 20 << 10
+	if r.ContentLength >= 0 && r.ContentLength <= limit {
+		return false
+	}
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		return false
+	}
+	var prefix bytes.Buffer
+	probe := multipart.NewReader(
+		io.TeeReader(io.LimitReader(r.Body, limit), &prefix),
+		params["boundary"],
+	)
+	defer func() {
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(&prefix, r.Body), r.Body}
+	}()
+	for {
+		part, err := probe.NextRawPart()
+		if err != nil {
+			return prefix.Len() == limit
+		}
+		if part.FormName() == "file" && part.FileName() != "" {
+			return false
+		}
+	}
+}
+
 func (h *Handler) handlePostObjectFormUpload(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -951,11 +1055,41 @@ func (h *Handler) handlePostObjectFormUpload(
 		return
 	}
 
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:    "MethodNotAllowed",
+				Message: "The specified method is not allowed against this resource.",
+				Method:  "POST",
+			},
+		)
+		return
+	}
+	if postFormTooLarge(r) {
+		backend.WriteError(
+			w,
+			400,
+			"MalformedPOSTRequest",
+			"The body of your POST request is not well-formed multipart/form-data.",
+		)
+		return
+	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid multipart form")
 		return
 	}
 
+	if len(r.MultipartForm.File["file"]) != 1 {
+		backend.WriteError(
+			w,
+			400,
+			"InvalidArgument",
+			"POST requires exactly one file upload per request.",
+		)
+		return
+	}
 	formFields := h.parseMultipartFormFields(r)
 
 	file, fileHeader, err := r.FormFile("file")
@@ -985,44 +1119,20 @@ func (h *Handler) handlePostObjectFormUpload(
 		contentType = fileHeader.Header.Get("Content-Type")
 	}
 
-	accessKey := strings.TrimSpace(getMultipartFormValue(formFields, "AWSAccessKeyId"))
-	signature := strings.TrimSpace(getMultipartFormValue(formFields, "signature"))
-	policy := strings.TrimSpace(getMultipartFormValue(formFields, "policy"))
-	if accessKey != "" || signature != "" || policy != "" {
-		if accessKey == "" || signature == "" || policy == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Missing required POST policy fields",
-			)
-			return
-		}
-		if !verifyPostPolicySignature(accessKey, signature, policy) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-		statusCode, ok := validatePostPolicy(
-			policy,
+	accessKey, failure := verifyPostForm(r, formFields)
+	if failure == nil && accessKey != "" {
+		failure = checkPostPolicy(
+			formFields["policy"],
 			bucketName,
 			key,
 			contentType,
 			formFields,
 			int64(len(body)),
 		)
-		if !ok {
-			if statusCode == http.StatusForbidden {
-				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			} else {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Invalid policy document",
-				)
-			}
-			return
-		}
+	}
+	if failure != nil {
+		backend.WriteDetailedError(w, failure.status, failure.detail)
+		return
 	}
 
 	opts := backend.PutObjectOptions{
@@ -1045,8 +1155,36 @@ func (h *Handler) handlePostObjectFormUpload(
 		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 		return
 	}
-	if code, msg := validateStorageClass(formFields["x-amz-storage-class"]); code != "" {
-		backend.WriteError(w, http.StatusBadRequest, code, msg)
+	writeRequest := r.Clone(r.Context())
+	writeRequest.Header = make(http.Header)
+	for field, v := range formFields {
+		if field == "x-amz-storage-class" || field == encryptionHeader ||
+			strings.HasPrefix(field, encryptionHeader+"-") {
+			writeRequest.Header.Set(field, v)
+		}
+	}
+	common, valid := parseStorageHeaders(w, writeRequest)
+	if !valid {
+		return
+	}
+	if !h.allowCustomerEncryption(w, writeRequest, bucketName, key) {
+		return
+	}
+	opts.SSECustomerAlgorithm = common.SSECustomerAlgorithm
+	opts.SSECustomerKeyMD5 = common.SSECustomerKeyMD5
+	opts.StorageClass = common.StorageClass
+	opts.ServerSideEncryption = common.ServerSideEncryption
+	opts.SSEKMSKeyId = common.SSEKMSKeyId
+	if !h.resolveObjectKMS(
+		w,
+		writeRequest,
+		bucketName,
+		key,
+		&opts.ServerSideEncryption,
+		&opts.SSEKMSKeyId,
+		opts.SSECustomerAlgorithm,
+		&opts.KMSSettings,
+	) {
 		return
 	}
 	if !validatePostObjectChecksums(formFields, body, &opts) {
@@ -1212,7 +1350,6 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 	continuationToken := query.Get("continuation-token")
 	startAfter := query.Get("start-after")
 	fetchOwner := query.Get("fetch-owner") == "true"
-	optionalAttrs := parseOptionalObjectAttributes(r)
 
 	if allowUnordered == "true" && delimiter != "" {
 		backend.WriteError(
@@ -1228,28 +1365,22 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		w.Header().Set("x-amz-request-charged", "requester")
 	}
 
-	maxKeys := 1000
-	if maxKeysStr := query.Get("max-keys"); maxKeysStr != "" {
-		parsed, err := strconv.Atoi(maxKeysStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-keys must be a non-negative integer.",
-			)
-			return
-		}
-		maxKeys = min(parsed, maxListKeys)
+	maxKeys, ok := listLimit(w, r)
+	if !ok {
+		return
 	}
 
+	marker, ok := pageMarker(w, "objects", continuationToken)
+	if !ok {
+		return
+	}
 	result, err := h.backend.ListObjectsV2(
 		bucketName,
 		prefix,
 		delimiter,
-		continuationToken,
+		marker,
 		startAfter,
-		maxKeys,
+		min(maxKeys, maxListKeys),
 	)
 	if err != nil {
 		backend.WriteError(
@@ -1269,7 +1400,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		MaxKeys:               maxKeys,
 		KeyCount:              result.KeyCount,
 		IsTruncated:           result.IsTruncated,
-		NextContinuationToken: result.NextContinuationToken,
+		NextContinuationToken: pageToken("objects", result.LastScannedKey),
 		StartAfter:            startAfter,
 	}
 	// Include ContinuationToken in response only when the parameter was provided
@@ -1278,32 +1409,38 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		resp.ContinuationToken = &ct
 	}
 
-	if encodingType == "url" {
-		resp.EncodingType = "url"
+	if encodingType != "" {
+		resp.EncodingType = encodingType
+		resp.Delimiter = h.listEncode(delimiter)
+		resp.Prefix = h.listEncode(prefix)
+		resp.StartAfter = h.listEncode(startAfter)
 	}
 
+	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Objects {
 		var owner *backend.Owner
 		if fetchOwner {
 			owner = listingOwner(obj)
 		}
 		key := obj.Key
-		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+		if encodingType != "" {
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
 			storageClass = "STANDARD"
 		}
 		info := backend.ObjectInfo{
-			Key:          key,
-			LastModified: obj.LastModified.Format(time.RFC3339),
-			ETag:         obj.ETag,
-			Size:         obj.Size,
-			StorageClass: storageClass,
-			Owner:        owner,
+			RestoreStatus: listedRestoreStatus(obj, includeRestore),
+			Key:           key,
+			LastModified:  obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
+			ETag:          obj.ETag,
+			Size:          obj.Size,
+			StorageClass:  storageClass,
+			Owner:         owner,
 		}
-		if optionalAttrs["ChecksumAlgorithm"] && obj.ChecksumAlgorithm != "" {
+		if obj.ChecksumAlgorithm != "" {
+			info.ChecksumType = obj.ChecksumType
 			info.ChecksumAlgorithm = []string{obj.ChecksumAlgorithm}
 		}
 		resp.Contents = append(resp.Contents, info)
@@ -1311,8 +1448,8 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
-		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+		if encodingType != "" {
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
@@ -1337,7 +1474,6 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 	allowUnordered := query.Get("allow-unordered")
 	marker := query.Get("marker")
 	encodingType := query.Get("encoding-type")
-	optionalAttrs := parseOptionalObjectAttributes(r)
 
 	if allowUnordered == "true" && delimiter != "" {
 		backend.WriteError(
@@ -1353,22 +1489,18 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		w.Header().Set("x-amz-request-charged", "requester")
 	}
 
-	maxKeys := 1000
-	if maxKeysStr := query.Get("max-keys"); maxKeysStr != "" {
-		parsed, err := strconv.Atoi(maxKeysStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-keys must be a non-negative integer.",
-			)
-			return
-		}
-		maxKeys = min(parsed, maxListKeys)
+	maxKeys, ok := listLimit(w, r)
+	if !ok {
+		return
 	}
 
-	result, err := h.backend.ListObjectsV1(bucketName, prefix, delimiter, marker, maxKeys)
+	result, err := h.backend.ListObjectsV1(
+		bucketName,
+		prefix,
+		delimiter,
+		marker,
+		min(maxKeys, maxListKeys),
+	)
 	if err != nil {
 		backend.WriteError(
 			w,
@@ -1390,28 +1522,37 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		NextMarker:  result.NextMarker,
 	}
 
-	if encodingType == "url" {
-		resp.EncodingType = "url"
+	if encodingType != "" {
+		resp.EncodingType = encodingType
+		resp.Delimiter = h.listEncode(delimiter)
+		if !h.options.Ceph {
+			resp.Prefix = h.listEncode(prefix)
+		}
+		resp.Marker = h.listEncode(marker)
+		resp.NextMarker = h.listEncode(resp.NextMarker)
 	}
 
+	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Objects {
 		key := obj.Key
-		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+		if encodingType != "" {
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
 			storageClass = "STANDARD"
 		}
 		info := backend.ObjectInfo{
-			Key:          key,
-			LastModified: obj.LastModified.Format(time.RFC3339),
-			ETag:         obj.ETag,
-			Size:         obj.Size,
-			StorageClass: storageClass,
-			Owner:        listingOwner(obj),
+			RestoreStatus: listedRestoreStatus(obj, includeRestore),
+			Key:           key,
+			LastModified:  obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
+			ETag:          obj.ETag,
+			Size:          obj.Size,
+			StorageClass:  storageClass,
+			Owner:         listingOwner(obj),
 		}
-		if optionalAttrs["ChecksumAlgorithm"] && obj.ChecksumAlgorithm != "" {
+		if obj.ChecksumAlgorithm != "" {
+			info.ChecksumType = obj.ChecksumType
 			info.ChecksumAlgorithm = []string{obj.ChecksumAlgorithm}
 		}
 		resp.Contents = append(resp.Contents, info)
@@ -1419,8 +1560,8 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
-		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+		if encodingType != "" {
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
@@ -1450,28 +1591,33 @@ func (h *Handler) handleListObjectVersions(
 	versionIdMarker := query.Get("version-id-marker")
 	encodingType := query.Get("encoding-type")
 
-	maxKeys := 1000
-	if maxKeysStr := query.Get("max-keys"); maxKeysStr != "" {
-		parsed, err := strconv.Atoi(maxKeysStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-keys must be a non-negative integer.",
-			)
-			return
-		}
-		maxKeys = min(parsed, maxListKeys)
+	maxKeys, ok := listLimit(w, r)
+	if !ok {
+		return
 	}
 
+	if query.Has("version-id-marker") {
+		var message string
+		switch {
+		case !query.Has("key-marker"):
+			message = "A version-id marker cannot be specified without a key marker."
+		case versionIdMarker == "":
+			message = "A version-id marker cannot be empty."
+		case versionIdMarker != backend.NullVersionId && len(versionIdMarker) != 32:
+			message = "Invalid version id specified"
+		}
+		if message != "" {
+			backend.WriteInvalidArgument(w, "version-id-marker", &versionIdMarker, message)
+			return
+		}
+	}
 	result, err := h.backend.ListObjectVersions(
 		bucketName,
 		prefix,
 		delimiter,
 		keyMarker,
 		versionIdMarker,
-		maxKeys,
+		min(maxKeys, maxListKeys),
 	)
 	if err != nil {
 		backend.WriteError(
@@ -1496,13 +1642,18 @@ func (h *Handler) handleListObjectVersions(
 		MaxKeys:             maxKeys,
 	}
 
-	if encodingType == "url" {
-		resp.EncodingType = "url"
+	if encodingType != "" {
+		resp.EncodingType = encodingType
+		resp.Delimiter = s3URLEncode(delimiter)
+		resp.Prefix = s3URLEncode(prefix)
+		resp.KeyMarker = s3URLEncode(keyMarker)
+		resp.NextKeyMarker = s3URLEncode(resp.NextKeyMarker)
 	}
 
+	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Versions {
 		key := obj.Key
-		if encodingType == "url" {
+		if encodingType != "" {
 			key = s3URLEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
@@ -1510,10 +1661,12 @@ func (h *Handler) handleListObjectVersions(
 			storageClass = "STANDARD"
 		}
 		resp.Versions = append(resp.Versions, backend.VersionInfo{
+			RestoreStatus:     listedRestoreStatus(obj, includeRestore),
+			ChecksumAlgorithm: obj.ChecksumAlgorithm, ChecksumType: obj.ChecksumType,
 			Key:          key,
 			VersionId:    obj.VersionId,
 			IsLatest:     obj.IsLatest,
-			LastModified: obj.LastModified.Format(time.RFC3339),
+			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
 			ETag:         obj.ETag,
 			Size:         obj.Size,
 			StorageClass: storageClass,
@@ -1523,21 +1676,21 @@ func (h *Handler) handleListObjectVersions(
 
 	for _, obj := range result.DeleteMarkers {
 		key := obj.Key
-		if encodingType == "url" {
+		if encodingType != "" {
 			key = s3URLEncode(obj.Key)
 		}
 		resp.DeleteMarkers = append(resp.DeleteMarkers, backend.DeleteMarker{
 			Key:          key,
 			VersionId:    obj.VersionId,
 			IsLatest:     obj.IsLatest,
-			LastModified: obj.LastModified.Format(time.RFC3339),
+			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
 			Owner:        listingOwner(obj),
 		})
 	}
 
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
-		if encodingType == "url" {
+		if encodingType != "" {
 			cpValue = s3URLEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
@@ -1581,8 +1734,7 @@ func (h *Handler) handleGetBucketVersioning(
 		resp.Status = status.String()
 	}
 
-	// Only include MfaDelete if it's enabled
-	if mfaDelete == backend.MFADeleteEnabled {
+	if mfaDelete != backend.MFADeleteDisabled {
 		resp.MFADelete = mfaDelete.String()
 	}
 
@@ -1614,50 +1766,52 @@ func (h *Handler) handlePutBucketVersioning(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
+	var doc struct {
+		XMLName   xml.Name `xml:"VersioningConfiguration"`
+		Status    []string
+		MfaDelete []string
+		Unknown   []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Status) > 1 || len(doc.MfaDelete) > 1 ||
+		len(doc.Unknown) > 0 ||
+		len(doc.Status) == 1 && doc.Status[0] != "Enabled" && doc.Status[0] != "Suspended" ||
+		len(doc.MfaDelete) == 1 && doc.MfaDelete[0] != "Enabled" && doc.MfaDelete[0] != "Disabled" {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
 	var config backend.VersioningConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
+	if len(doc.Status) == 1 {
+		config.Status = doc.Status[0]
 	}
-
-	// Validate Status field
-	if config.Status != "" && config.Status != "Enabled" && config.Status != "Suspended" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
+	if len(doc.MfaDelete) == 1 {
+		config.MFADelete = doc.MfaDelete[0]
 	}
-
-	if config.MFADelete != "" && config.MFADelete != "Enabled" &&
-		config.MFADelete != "Disabled" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
-	}
-
 	status := backend.ParseVersioningStatus(config.Status)
 	_, currentMFADelete, _ := h.backend.GetBucketVersioning(bucketName)
 	mfaDelete := currentMFADelete
 	if config.MFADelete != "" {
 		mfaDelete = backend.ParseMFADeleteStatus(config.MFADelete)
+		if config.MFADelete == "Disabled" {
+			mfaDelete = backend.MFADeleteExplicitlyDisabled
+		}
 	}
 
 	// AWS requires x-amz-mfa to change the MfaDelete state, and to change
 	// the versioning state while MFA Delete is enabled.
-	if mfaDelete != currentMFADelete || currentMFADelete == backend.MFADeleteEnabled {
+	if mfaDelete == backend.MFADeleteEnabled || currentMFADelete == backend.MFADeleteEnabled {
 		mfaHeader := r.Header.Get("x-amz-mfa")
+		if mfaHeader == "" && config.MFADelete != "" {
+			backend.WriteError(
+				w,
+				403,
+				"AccessDenied",
+				"Mfa Authentication must be used for this request",
+			)
+			return
+		}
 		if err := validateMFAHeader(mfaHeader); err != nil {
 			backend.WriteError(
 				w,
@@ -1670,6 +1824,15 @@ func (h *Handler) handlePutBucketVersioning(
 	}
 
 	err = h.hooks.setBucketVersioning(h, bucketName, status, mfaDelete)
+	if errors.Is(err, backend.ErrReplicationConfigured) {
+		backend.WriteError(
+			w,
+			http.StatusConflict,
+			"InvalidBucketState",
+			replicationConfiguredMessage,
+		)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -1683,7 +1846,7 @@ func (h *Handler) handlePutBucketVersioning(
 				w,
 				http.StatusConflict,
 				"InvalidBucketState",
-				"Cannot suspend versioning on a bucket with Object Lock enabled.",
+				"An Object Lock configuration is present on this bucket, so the versioning state cannot be changed.",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -1809,16 +1972,7 @@ func (h *Handler) handleGetBucketTagging(
 	resp := backend.Tagging{
 		Xmlns: backend.S3Xmlns,
 	}
-	// Sort keys for deterministic output
-	keys := make([]string, 0, len(tags))
-	for k := range tags {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		resp.TagSet = append(resp.TagSet, backend.Tag{Key: k, Value: tags[k]})
-	}
-
+	resp.TagSet = sortedTags(tags)
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
 	output, err := h.hooks.xmlMarshal(resp)
@@ -1847,33 +2001,32 @@ func (h *Handler) handlePutBucketTagging(
 		return
 	}
 
-	var tagging backend.Tagging
-	if err := xml.Unmarshal(body, &tagging); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if !checkContentMD5(w, r, body) {
 		return
 	}
-
-	// Convert to map
-	tags := make(map[string]string)
-	for _, tag := range tagging.TagSet {
-		if tag.Key == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidTag",
-				"The tag key cannot be empty.",
-			)
-			return
+	var tagging struct {
+		XMLName xml.Name `xml:"Tagging"`
+		TagSet  []struct {
+			Tag     []bucketTag
+			Unknown []struct{} `xml:",any"`
 		}
-		tags[tag.Key] = tag.Value
+		Unknown []struct{} `xml:",any"`
 	}
-
+	if xml.Unmarshal(body, &tagging) != nil || len(tagging.TagSet) != 1 ||
+		len(tagging.Unknown) > 0 ||
+		len(tagging.TagSet[0].Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	tags, valid := bucketTags(w, tagging.TagSet[0].Tag, false)
+	if !valid {
+		return
+	}
 	err = h.hooks.putBucketTagging(h, bucketName, tags)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", abacTaggingMessage)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -1898,6 +2051,10 @@ func (h *Handler) handleDeleteBucketTagging(
 	bucketName string,
 ) {
 	err := h.hooks.deleteBucketTagging(h, bucketName)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", abacTaggingMessage)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -1968,7 +2125,14 @@ func (h *Handler) handlePutBucketPolicy(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	if config != nil && config.BlockPublicPolicy && backend.IsPolicyPublic(string(body)) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		h.denyAccess(
+			w,
+			r,
+			"s3:PutBucketPolicy",
+			bucketName,
+			"",
+			"because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.",
+		)
 		return
 	}
 
@@ -1986,12 +2150,16 @@ func (h *Handler) handlePutBucketPolicy(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrMalformedPolicy) {
-			message := "This policy contains invalid Json."
+			resp := backend.ErrorResponse{
+				Code:    "MalformedPolicy",
+				Message: "This policy contains invalid Json.",
+			}
 			var validationErr *backend.PolicyValidationError
 			if errors.As(err, &validationErr) {
-				message = validationErr.Message
+				resp.Message = validationErr.Message
+				resp.Detail = validationErr.Detail
 			}
-			backend.WriteError(w, http.StatusBadRequest, "MalformedPolicy", message)
+			backend.WriteDetailedError(w, 400, resp)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
@@ -2018,16 +2186,11 @@ func (h *Handler) handleGetBucketPolicyStatus(
 		return
 	}
 
-	config := h.getBucketPublicAccessBlock(bucketName)
-	ignorePublicACLs := config != nil && config.IgnorePublicAcls
-
-	isPublic := backend.IsPolicyPublic(bucket.Policy)
-	if !ignorePublicACLs {
-		acl, err := h.backend.GetBucketACL(bucketName)
-		if err == nil && isPublicACL(acl) {
-			isPublic = true
-		}
+	if bucket.Policy == "" && !h.options.Ceph {
+		backend.WriteError(w, 404, "NoSuchBucketPolicy", "The bucket policy does not exist")
+		return
 	}
+	isPublic := backend.IsPolicyPublic(bucket.Policy) || h.options.Ceph && isPublicACL(bucket.ACL)
 
 	resp := backend.PolicyStatus{
 		Xmlns:    backend.S3Xmlns,
@@ -2091,7 +2254,7 @@ func (h *Handler) handleGetBucketACL(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	ignorePublicACLs := config != nil && config.IgnorePublicAcls
-	acl = effectiveACLForResponse(acl, ignorePublicACLs)
+	acl = h.aclResponse(acl, ignorePublicACLs)
 
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -2109,99 +2272,7 @@ func (h *Handler) handlePutBucketACL(
 	r *http.Request,
 	bucketName string,
 ) {
-	config := h.getBucketPublicAccessBlock(bucketName)
-
-	// Check for canned ACL header first
-	cannedACL := r.Header.Get("x-amz-acl")
-	if cannedACL != "" {
-		if !backend.IsValidCannedACL(cannedACL) {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid canned ACL.")
-			return
-		}
-		bucketOwner := h.bucketOwner(bucketName)
-		acl := backend.CannedACLToPolicyForOwner(cannedACL, bucketOwner, bucketOwner)
-		if config != nil && config.BlockPublicAcls && isPublicACL(acl) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-		if err := h.hooks.putBucketACL(h, bucketName, acl); err != nil {
-			if errors.Is(err, backend.ErrBucketNotFound) {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchBucket",
-					"The specified bucket does not exist.",
-				)
-			} else if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"AccessControlListNotSupported",
-					"The bucket does not allow ACLs",
-				)
-			} else {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			}
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// Parse ACL from request body
-	defer func() { _ = r.Body.Close() }()
-	body, err := h.hooks.readAll(r.Body)
-	if err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidRequest",
-			"Failed to read request body.",
-		)
-		return
-	}
-
-	var acl backend.AccessControlPolicy
-	if err := xml.Unmarshal(body, &acl); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedACLError",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
-	}
-	if aclErr := normalizeAndValidateACL(&acl); aclErr != nil {
-		backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
-		return
-	}
-	if config != nil && config.BlockPublicAcls && isPublicACL(&acl) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-		return
-	}
-
-	if err := h.hooks.putBucketACL(h, bucketName, &acl); err != nil {
-		if errors.Is(err, backend.ErrBucketNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchBucket",
-				"The specified bucket does not exist.",
-			)
-		} else if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"AccessControlListNotSupported",
-				"The bucket does not allow ACLs",
-			)
-		} else {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-		}
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
+	h.putACL(w, r, bucketName, "")
 }
 
 func (h *Handler) handleGetBucketOwnershipControls(
@@ -2256,15 +2327,27 @@ func (h *Handler) handlePutBucketOwnershipControls(
 		)
 		return
 	}
-	var controls backend.OwnershipControls
-	if err := xml.Unmarshal(body, &controls); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if len(body) == 0 {
+		backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
 		return
+	}
+	var doc struct {
+		XMLName xml.Name `xml:"OwnershipControls"`
+		Rule    []struct {
+			ObjectOwnership []string
+			Unknown         []struct{} `xml:",any"`
+		}
+		Unknown []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Rule) != 1 ||
+		len(doc.Rule[0].ObjectOwnership) != 1 ||
+		len(doc.Rule[0].Unknown) > 0 ||
+		len(doc.Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	controls := backend.OwnershipControls{
+		Rules: []backend.OwnershipControlsRule{{ObjectOwnership: doc.Rule[0].ObjectOwnership[0]}},
 	}
 	if err := h.hooks.putBucketOwnershipControls(h, bucketName, &controls); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -2285,8 +2368,8 @@ func (h *Handler) handlePutBucketOwnershipControls(
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
-				"InvalidRequest",
-				"Invalid ownership controls.",
+				"MalformedXML",
+				malformedConfig.Message,
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -2362,16 +2445,19 @@ func (h *Handler) handlePutBucketRequestPayment(
 		)
 		return
 	}
-	var cfg backend.RequestPaymentConfiguration
-	if err := xml.Unmarshal(body, &cfg); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if !checkContentMD5(w, r, body) {
 		return
 	}
+	var doc struct {
+		XMLName xml.Name `xml:"RequestPaymentConfiguration"`
+		Payer   []string
+		Unknown []struct{} `xml:",any"`
+	}
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Payer) != 1 || len(doc.Unknown) > 0 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	cfg := backend.RequestPaymentConfiguration{Payer: doc.Payer[0]}
 	if err := h.hooks.putBucketRequestPayment(h, bucketName, &cfg); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -2462,65 +2548,16 @@ func (h *Handler) handlePutBucketLogging(
 		return
 	}
 	var status backend.BucketLoggingStatus
-	if len(body) > 0 {
-		if err := xml.Unmarshal(body, &status); err != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"MalformedXML",
-				"The XML you provided was not well-formed or did not validate against our published schema.",
-			)
-			return
-		}
+	if !checkContentMD5(w, r, body) {
+		return
 	}
-	if status.LoggingEnabled != nil {
-		resolvedTargetBucket := h.resolveLoggingTargetBucketName(
-			extractAccessKey(r),
-			status.LoggingEnabled.TargetBucket,
-		)
-		if resolvedTargetBucket == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid bucket logging configuration.",
-			)
-			return
-		}
-		status.LoggingEnabled.TargetBucket = resolvedTargetBucket
-
-		if format := status.LoggingEnabled.TargetObjectKeyFormat; format != nil &&
-			format.PartitionedPrefix != nil {
-			src := format.PartitionedPrefix.PartitionDateSource
-			if src != "" && src != "DeliveryTime" && src != "EventTime" {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"MalformedXML",
-					"The XML you provided was not well-formed or did not validate against our published schema.",
-				)
-				return
-			}
-		}
-
-		allowed, errCode := h.bucketLoggingTargetAllowed(
-			bucketName,
-			resolvedTargetBucket,
-			status.LoggingEnabled.TargetPrefix,
-		)
-		if !allowed {
-			if errCode == "NoSuchKey" {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
-			} else {
-				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			}
-			return
-		}
+	if xml.Unmarshal(body, &status) != nil {
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
+		return
+	}
+	if status.LoggingEnabled != nil &&
+		!h.validateLoggingDestination(w, sourceBucket, status.LoggingEnabled) {
+		return
 	}
 	if err := h.hooks.putBucketLogging(h, bucketName, &status); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -2531,12 +2568,11 @@ func (h *Handler) handlePutBucketLogging(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrObjectNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
+			var target string
+			if status.LoggingEnabled != nil {
+				target = status.LoggingEnabled.TargetBucket
+			}
+			missingLoggingTarget(w, target)
 		} else if errors.Is(err, backend.ErrInvalidRequest) {
 			backend.WriteError(
 				w,
@@ -2691,7 +2727,7 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 		return false, "NoSuchKey"
 	}
 
-	if strings.TrimSpace(targetBucket.Policy) == "" {
+	if targetBucket.RequestPaymentPayer == backend.RequestPayerRequester {
 		return false, "AccessDenied"
 	}
 
@@ -2706,20 +2742,19 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 			"aws:sourceaccount": {sourceAccount},
 		},
 	}
-	if backend.EvaluateBucketPolicyAccess(targetBucket.Policy, ctx) != backend.PolicyEffectAllow {
+	effect := backend.EvaluateBucketPolicyAccess(targetBucket.Policy, ctx)
+	if effect == backend.PolicyEffectDeny ||
+		effect != backend.PolicyEffectAllow && !permitsLogDelivery(targetBucket) {
 		return false, "AccessDenied"
 	}
 	return true, ""
 }
 
 func sourceAccountIDForLogging(accessKey string) string {
-	switch accessKey {
-	case "root-access-key":
-		return "123456789012"
-	case "altroot-access-key":
-		return "210987654321"
+	if accessKey == "" {
+		return backend.DefaultOwner().ID
 	}
-	return backend.OwnerForAccessKey(accessKey).ID
+	return backend.PrincipalForAccessKey(accessKey).AccountID
 }
 
 // handleGetBucketLifecycleConfiguration handles GetBucketLifecycleConfiguration requests.
@@ -2751,6 +2786,9 @@ func (h *Handler) handleGetBucketLifecycleConfiguration(
 	}
 
 	config.Xmlns = backend.S3Xmlns
+	if !strings.HasSuffix(bucketName, "--x-s3") {
+		w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
+	}
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
 	output, err := h.hooks.xmlMarshal(config)
@@ -2767,6 +2805,10 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 	r *http.Request,
 	bucketName string,
 ) {
+	if _, ok := h.backend.GetBucket(bucketName); !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
 	defer func() { _ = r.Body.Close() }()
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
@@ -2779,21 +2821,27 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
 	var config backend.LifecycleConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if xml.Unmarshal(body, &config) != nil {
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 		return
 	}
-	if code, message, ok := validateLifecycleConfiguration(&config); !ok {
-		backend.WriteError(w, http.StatusBadRequest, code, message)
+	if strings.HasSuffix(bucketName, "--x-s3") {
+		if msg := directoryLifecycleError(r, &config); msg != "" {
+			backend.WriteError(w, 501, "NotImplemented", msg)
+			return
+		}
+	}
+	if err := validateLifecycleXML(body, &config); err != nil {
+		backend.WriteDetailedError(w, 400, *err)
 		return
 	}
-
+	if !h.validateLifecycleRequest(w, r, &config) {
+		return
+	}
 	if err := h.hooks.putBucketLifecycleConfiguration(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -2808,100 +2856,10 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		return
 	}
 
+	if !strings.HasSuffix(bucketName, "--x-s3") {
+		w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
+	}
 	w.WriteHeader(http.StatusOK)
-}
-
-func validateLifecycleConfiguration(config *backend.LifecycleConfiguration) (string, string, bool) {
-	if config == nil {
-		return "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", false
-	}
-
-	seenIDs := make(map[string]struct{}, len(config.Rules))
-	for _, rule := range config.Rules {
-		if rule.Status != backend.LifecycleStatusEnabled &&
-			rule.Status != backend.LifecycleStatusDisabled {
-			return "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", false
-		}
-
-		if rule.ID != "" {
-			if len(rule.ID) > 255 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if _, exists := seenIDs[rule.ID]; exists {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			seenIDs[rule.ID] = struct{}{}
-		}
-
-		if rule.Expiration != nil {
-			if rule.Expiration.Days < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-
-			hasDate := strings.TrimSpace(rule.Expiration.Date) != ""
-			hasDays := rule.Expiration.Days > 0
-			hasDeleteMarkerOnly := rule.Expiration.ExpiredObjectDeleteMarker
-
-			if hasDeleteMarkerOnly {
-				if hasDays || hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-			} else {
-				if !hasDays && !hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-				if hasDays && hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-				if hasDate {
-					if _, err := parseLifecycleExpirationDate(rule.Expiration.Date); err != nil {
-						return "InvalidArgument", "Invalid argument", false
-					}
-				}
-			}
-		}
-
-		for _, transition := range rule.Transition {
-			hasDate := strings.TrimSpace(transition.Date) != ""
-			hasDays := transition.Days > 0
-			if transition.Days < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if !hasDate && !hasDays {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if hasDate && hasDays {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if strings.TrimSpace(transition.StorageClass) == "" {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if hasDate {
-				if _, err := parseLifecycleExpirationDate(transition.Date); err != nil {
-					return "InvalidArgument", "Invalid argument", false
-				}
-			}
-		}
-
-		for _, transition := range rule.NoncurrentVersionTransition {
-			if transition.NoncurrentDays <= 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if strings.TrimSpace(transition.StorageClass) == "" {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if transition.NewerNoncurrentVersions < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-		}
-
-		if rule.NoncurrentVersionExpiration != nil &&
-			rule.NoncurrentVersionExpiration.NoncurrentDays <= 0 {
-			return "InvalidArgument", "Invalid argument", false
-		}
-	}
-
-	return "", "", true
 }
 
 func parseLifecycleExpirationDate(value string) (time.Time, error) {
@@ -2950,28 +2908,33 @@ func (h *Handler) handleGetBucketEncryption(
 	_ *http.Request,
 	bucketName string,
 ) {
-	config, err := h.hooks.getBucketEncryption(h, bucketName)
-	if err != nil {
-		if errors.Is(err, backend.ErrBucketNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchBucket",
-				"The specified bucket does not exist.",
-			)
-		} else if errors.Is(err, backend.ErrServerSideEncryptionConfigurationNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"ServerSideEncryptionConfigurationNotFoundError",
-				"The server side encryption configuration was not found.",
-			)
-		} else {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-		}
+	// Legacy bucket names are valid on reads even when they no longer
+	// satisfy all of the rules for new buckets.
+	if len(bucketName) < 3 {
+		backend.WriteError(w, 400, "InvalidBucketName", "The specified bucket is not valid.")
 		return
 	}
-
+	config, err := h.hooks.getBucketEncryption(h, bucketName)
+	if errors.Is(err, backend.ErrServerSideEncryptionConfigurationNotFound) {
+		if h.options.Ceph {
+			backend.WriteError(
+				w,
+				404,
+				"ServerSideEncryptionConfigurationNotFoundError",
+				"The server side encryption configuration was not found",
+			)
+			return
+		}
+		config = &backend.ServerSideEncryptionConfiguration{
+			Rules: []backend.ServerSideEncryptionRule{defaultEncryptionRule()},
+		}
+	} else if errors.Is(err, backend.ErrBucketNotFound) {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	} else if err != nil {
+		backend.WriteError(w, 500, "InternalError", err.Error())
+		return
+	}
 	config.Xmlns = backend.S3Xmlns
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -2989,6 +2952,11 @@ func (h *Handler) handlePutBucketEncryption(
 	r *http.Request,
 	bucketName string,
 ) {
+	bucket, ok := h.backend.GetBucket(bucketName)
+	if !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
 	defer func() { _ = r.Body.Close() }()
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
@@ -3001,6 +2969,9 @@ func (h *Handler) handlePutBucketEncryption(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
 	var config backend.ServerSideEncryptionConfiguration
 	if err := xml.Unmarshal(body, &config); err != nil {
 		backend.WriteError(
@@ -3012,7 +2983,21 @@ func (h *Handler) handlePutBucketEncryption(
 		return
 	}
 
+	if problem := normalizeEncryption(&config); problem != nil {
+		backend.WriteDetailedError(w, 400, *problem)
+		return
+	}
+	if bucket.DirectoryZone != "" {
+		if problem := h.directoryDefaultKey(r, &config); problem != nil {
+			backend.WriteDetailedError(w, 400, *problem)
+			return
+		}
+	}
 	if err := h.hooks.putBucketEncryption(h, bucketName, &config); err != nil {
+		if errors.Is(err, backend.ErrDirectoryKeyChange) {
+			backend.WriteError(w, 400, "InvalidRequest", directoryKeyChange)
+			return
+		}
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,
@@ -3110,8 +3095,11 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 
+	if !validateObjectPayload(w, r, body) {
+		return
+	}
 	var config backend.CORSConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
+	if err := xml.Unmarshal(body, &config); err != nil || len(config.Unknown) != 0 {
 		backend.WriteError(
 			w,
 			http.StatusBadRequest,
@@ -3121,6 +3109,14 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 
+	if _, exists := h.backend.GetBucket(bucketName); !exists {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	if problem := validateCORS(config.CORSRules); problem != nil {
+		backend.WriteError(w, 400, problem.Code, problem.Message)
+		return
+	}
 	if err := h.hooks.putBucketCORS(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -3230,6 +3226,21 @@ func (h *Handler) handlePutBucketWebsite(
 		return
 	}
 
+	if _, ok := h.backend.GetBucket(bucketName); !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	if !checkContentMD5(w, r, body) {
+		return
+	}
+	if !websiteShape(body) {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	if e := validateWebsite(&config); e != nil {
+		backend.WriteDetailedError(w, 400, *e)
+		return
+	}
 	if err := h.hooks.putBucketWebsite(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -3328,18 +3339,24 @@ func (h *Handler) handlePutPublicAccessBlock(
 		return
 	}
 
-	var config backend.PublicAccessBlockConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if len(body) == 0 {
+		backend.WriteError(w, 400, "MissingRequestBodyError", "Request Body is empty")
 		return
 	}
-
-	if err := h.hooks.putPublicAccessBlock(h, bucketName, &config); err != nil {
+	config, ok := decodePublicAccessBlock(body)
+	if !ok {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	if config == nil {
+		if _, exists := h.backend.GetBucket(bucketName); !exists {
+			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		} else {
+			backend.WriteError(w, 400, "InvalidRequest", "Must specify at least one configuration.")
+		}
+		return
+	}
+	if err := h.hooks.putPublicAccessBlock(h, bucketName, config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,
@@ -3378,4 +3395,39 @@ func (h *Handler) handleDeletePublicAccessBlock(
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+const replicationConfiguredMessage = "A replication configuration is present on this bucket, so you cannot change the versioning state. To change the versioning state, first delete the replication configuration."
+
+const abacTaggingMessage = "This S3 general purpose bucket has attribute-based access control (ABAC) enabled. To add tags to this bucket, initiate a TagResource request. To delete tags from this bucket, initiate an UntagResource request."
+
+func listedRestoreStatus(obj *backend.Object, requested bool) *backend.RestoreStatus {
+	if !requested || obj.RestoreExpiryDate == nil {
+		return nil
+	}
+	now := time.Now()
+	if !obj.RestoreExpiryDate.After(now) {
+		return nil
+	}
+	if obj.RestoreReadyAt.After(now) {
+		return &backend.RestoreStatus{IsRestoreInProgress: true}
+	}
+	return &backend.RestoreStatus{
+		RestoreExpiryDate: obj.RestoreExpiryDate.UTC().Format(s3Timestamp),
+	}
+}
+
+func sortedTags(tags map[string]string) []backend.Tag {
+	var result []backend.Tag
+	// Sort keys for deterministic output
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		result = append(result, backend.Tag{Key: k, Value: tags[k]})
+	}
+
+	return result
 }

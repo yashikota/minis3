@@ -23,8 +23,7 @@ type handlerHooks struct {
 	getObjectVersionForLogging         func(h *Handler, bucketName, key, versionID string) (*backend.Object, error)
 	putObjectForLogging                func(h *Handler, bucketName, key string, data []byte, opts backend.PutObjectOptions) (*backend.Object, error)
 	getBucketACL                       func(h *Handler, bucketName string) (*backend.AccessControlPolicy, error)
-	createBucketWithObjectLock         func(h *Handler, bucketName string) error
-	createBucket                       func(h *Handler, bucketName string) error
+	createBucket                       func(h *Handler, bucketName string, opts backend.CreateBucketOptions) error
 	putBucketACL                       func(h *Handler, bucketName string, acl *backend.AccessControlPolicy) error
 	deleteBucket                       func(h *Handler, bucketName string) error
 	getBucketUsage                     func(h *Handler, bucketName string) (int, int64, error)
@@ -65,16 +64,15 @@ type handlerHooks struct {
 	putObjectACL                       func(h *Handler, bucketName, key, versionID string, acl *backend.AccessControlPolicy) error
 	copyObject                         func(h *Handler, srcBucket, srcKey, srcVersionID, dstBucket, dstKey string, opts backend.CopyObjectOptions) (*backend.Object, string, error)
 	getObjectACL                       func(h *Handler, bucketName, key, versionID string) (*backend.AccessControlPolicy, error)
-	restoreObject                      func(h *Handler, bucketName, key, versionID string, days int) (*backend.RestoreObjectResult, error)
+	restoreObject                      func(h *Handler, bucketName, key, versionID string, req backend.RestoreRequest) (*backend.RestoreObjectResult, error)
 	createMultipartUpload              func(h *Handler, bucketName, key string, opts backend.CreateMultipartUploadOptions) (*backend.MultipartUpload, error)
 	uploadPart                         func(h *Handler, bucketName, key, uploadID string, partNumber int, data []byte) (*backend.PartInfo, error)
-	completeMultipartUpload            func(h *Handler, bucketName, key, uploadID string, parts []backend.CompletePart) (*backend.Object, error)
-	getObjectForMultipartCompletion    func(h *Handler, bucketName, key string) (*backend.Object, error)
+	completeMultipartUpload            func(h *Handler, bucketName, key, uploadID string, parts []backend.CompletePart, check backend.CompletionCheck) (*backend.Object, error)
 	getCompletedUploadObject           func(h *Handler, bucketName, key, uploadID string) (*backend.Object, bool)
 	abortMultipartUpload               func(h *Handler, bucketName, key, uploadID string) error
 	listMultipartUploads               func(h *Handler, bucketName string, opts backend.ListMultipartUploadsOptions) (*backend.ListMultipartUploadsInternalResult, error)
 	listParts                          func(h *Handler, bucketName, key, uploadID string, opts backend.ListPartsOptions) (*backend.ListPartsInternalResult, *backend.MultipartUpload, error)
-	copyPart                           func(h *Handler, srcBucket, srcKey, srcVersionID, dstBucket, dstKey, uploadID string, partNumber int, rangeStart, rangeEnd int64) (*backend.PartInfo, error)
+	copyPart                           func(h *Handler, source *backend.Object, dstBucket, dstKey, uploadID string, partNumber int, rangeStart, rangeEnd int64) (*backend.PartInfo, error)
 	decodeURI                          func(s string) (string, error)
 	getObjectLockConfiguration         func(h *Handler, bucketName string) (*backend.ObjectLockConfiguration, error)
 	putObjectLockConfiguration         func(h *Handler, bucketName string, config *backend.ObjectLockConfiguration) error
@@ -129,11 +127,8 @@ func defaultHooks() handlerHooks {
 		) (*backend.AccessControlPolicy, error) {
 			return h.backend.GetBucketACL(bucketName)
 		},
-		createBucketWithObjectLock: func(h *Handler, bucketName string) error {
-			return h.backend.CreateBucketWithObjectLock(bucketName)
-		},
-		createBucket: func(h *Handler, bucketName string) error {
-			return h.backend.CreateBucket(bucketName)
+		createBucket: func(h *Handler, bucketName string, opts backend.CreateBucketOptions) error {
+			return h.backend.CreateGeneralBucket(bucketName, opts)
 		},
 		putBucketACL: func(
 			h *Handler,
@@ -187,7 +182,10 @@ func defaultHooks() handlerHooks {
 			return h.backend.GetBucketPolicy(bucketName)
 		},
 		putBucketPolicy: func(h *Handler, bucketName, policy string, denySelfAccess bool) error {
-			return h.backend.PutBucketPolicy(bucketName, policy, denySelfAccess)
+			if h.options.Ceph {
+				return h.backend.PutBucketPolicy(bucketName, policy, denySelfAccess)
+			}
+			return h.backend.PutS3BucketPolicy(bucketName, policy, denySelfAccess)
 		},
 		deleteBucketPolicy: func(h *Handler, bucketName string) error {
 			return h.backend.DeleteBucketPolicy(bucketName)
@@ -345,9 +343,9 @@ func defaultHooks() handlerHooks {
 		restoreObject: func(
 			h *Handler,
 			bucketName, key, versionID string,
-			days int,
+			req backend.RestoreRequest,
 		) (*backend.RestoreObjectResult, error) {
-			return h.backend.RestoreObject(bucketName, key, versionID, days)
+			return h.backend.StartRestore(bucketName, key, versionID, req)
 		},
 		createMultipartUpload: func(
 			h *Handler,
@@ -367,15 +365,9 @@ func defaultHooks() handlerHooks {
 		completeMultipartUpload: func(
 			h *Handler,
 			bucketName, key, uploadID string,
-			parts []backend.CompletePart,
+			parts []backend.CompletePart, check backend.CompletionCheck,
 		) (*backend.Object, error) {
-			return h.backend.CompleteMultipartUpload(bucketName, key, uploadID, parts)
-		},
-		getObjectForMultipartCompletion: func(
-			h *Handler,
-			bucketName, key string,
-		) (*backend.Object, error) {
-			return h.backend.GetObject(bucketName, key)
+			return h.backend.CompleteMultipartUploadChecked(bucketName, key, uploadID, parts, check)
 		},
 		getCompletedUploadObject: func(
 			h *Handler,
@@ -403,23 +395,14 @@ func defaultHooks() handlerHooks {
 		) (*backend.ListPartsInternalResult, *backend.MultipartUpload, error) {
 			return h.backend.ListParts(bucketName, key, uploadID, opts)
 		},
-		copyPart: func(
-			h *Handler,
-			srcBucket, srcKey, srcVersionID, dstBucket, dstKey, uploadID string,
-			partNumber int,
-			rangeStart, rangeEnd int64,
-		) (*backend.PartInfo, error) {
-			return h.backend.CopyPart(
-				srcBucket,
-				srcKey,
-				srcVersionID,
-				dstBucket,
-				dstKey,
-				uploadID,
-				partNumber,
-				rangeStart,
-				rangeEnd,
-			)
+		copyPart: func(h *Handler, source *backend.Object, bucket, key, id string, partNumber int, start, end int64) (*backend.PartInfo, error) {
+			// Copy the exact version checked by authorization, SSE-C and If-*.
+			// Re-reading a mutable key here could copy a replacement object.
+			data, err := source.CopyRange(start, end)
+			if err != nil {
+				return nil, err
+			}
+			return h.backend.UploadPartBody(bucket, key, id, partNumber, data)
 		},
 		decodeURI: decodeURI,
 		getObjectLockConfiguration: func(

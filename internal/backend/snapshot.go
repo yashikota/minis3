@@ -64,12 +64,13 @@ func cloneObject(o *Object) *Object {
 	c.Owner = clonePointer(o.Owner)
 	c.ACL = cloneACL(o.ACL)
 	c.Tags = maps.Clone(o.Tags)
+	c.Annotations = maps.Clone(o.Annotations)
 	c.Metadata = maps.Clone(o.Metadata)
-	c.Expires = clonePointer(o.Expires)
 	c.RetainUntilDate = clonePointer(o.RetainUntilDate)
 	c.RestoreExpiryDate = clonePointer(o.RestoreExpiryDate)
 	c.CloudTransitionedAt = clonePointer(o.CloudTransitionedAt)
 	c.Parts = slices.Clone(o.Parts)
+	c.Replicas = slices.Clone(o.Replicas)
 	return &c
 }
 

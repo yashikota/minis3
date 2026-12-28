@@ -14,7 +14,50 @@ import (
 
 // handleService handles service-level operations (ListBuckets).
 func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
-	if action := iamAction(r); action != "" {
+	action := iamAction(r)
+	if action, ok := strings.CutPrefix(
+		r.Header.Get("X-Amz-Target"),
+		"Logs_20140328.",
+	); ok &&
+		r.Method == "POST" {
+		h.handleLogGroup(w, r, action)
+		return
+	}
+	if _, ok := h.backend.RoleSession(extractAccessKey(r)); ok && action != "GetCallerIdentity" {
+		writeIAMError(w, 403, "AccessDenied", "Access denied")
+		return
+	}
+	if op, ok := strings.CutPrefix(
+		r.Header.Get("X-Amz-Target"),
+		"AmazonSQS.",
+	); ok &&
+		r.Method == http.MethodPost {
+		h.handleQueue(w, r, op)
+		return
+	}
+	if action != "" {
+		switch action {
+		case "CreateStack",
+			"DescribeStacks",
+			"DeleteStack",
+			"DescribeStackResource",
+			"DescribeStackResources",
+			"ListStacks",
+			"UpdateStack",
+			"DescribeStackEvents":
+			h.handleBucketStack(w, r, action)
+			return
+		case "DescribeRegions":
+			describeRegions(w)
+			return
+		case "CreateTopic", "SetTopicAttributes", "DeleteTopic":
+			h.handleTopic(w, r, action)
+			return
+		}
+		if action == "DescribeAvailabilityZones" {
+			describeAvailabilityZones(w, r)
+			return
+		}
 		h.handleIAMAction(w, r, action)
 		return
 	}
@@ -31,27 +74,64 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 
 	query := r.URL.Query()
 
+	_, service := signingScope(r)
+	if service == "s3express" || query.Get("x-id") == "ListDirectoryBuckets" ||
+		query.Has("max-directory-buckets") {
+		h.listDirectoryBuckets(w, r)
+		return
+	}
+
 	// Parse query parameters per S3 ListBuckets API
 	opts := backend.ListBucketsOptions{
 		Prefix:            query.Get("prefix"),
 		ContinuationToken: query.Get("continuation-token"),
 	}
 
-	// Parse max-buckets (valid range: 0-10000, 0 returns empty result with truncation)
-	if maxBucketsStr := query.Get("max-buckets"); maxBucketsStr != "" {
-		maxBuckets, err := strconv.Atoi(maxBucketsStr)
-		if err != nil || maxBuckets < 0 || maxBuckets > 10000 {
-			backend.WriteError(
+	if raw := query.Get("max-buckets"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil {
+			backend.WriteInvalidArgument(
 				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-buckets must be an integer between 0 and 10000.",
+				"max-buckets",
+				&raw,
+				"Provided max-buckets not an integer or within integer range",
 			)
 			return
 		}
-		opts.MaxBuckets = maxBuckets
+		if n < 1 || n > 10000 {
+			backend.WriteInvalidArgument(
+				w,
+				"max-buckets",
+				&raw,
+				"Argument max-buckets must be an integer between 1 and 10000",
+			)
+			return
+		}
+		opts.MaxBuckets = int(n)
 	}
-
+	region := query.Get("bucket-region")
+	if query.Has("bucket-region") && !validRegion(region) {
+		backend.WriteInvalidArgument(
+			w,
+			"bucket-region",
+			nil,
+			fmt.Sprintf("Argument value %s is not a valid AWS Region", region),
+		)
+		return
+	}
+	if signed, _ := signingScope(r); region != "" && signed != "" && signed != region {
+		backend.WriteInvalidArgument(
+			w,
+			"bucket-region",
+			nil,
+			"Requests with bucket-region specified must be made to the corresponding regional endpoint",
+		)
+		return
+	}
+	marker, ok := pageMarker(w, "", opts.ContinuationToken)
+	if !ok {
+		return
+	}
 	accessKey := extractAccessKey(r)
 	type bucketView struct {
 		name   string
@@ -60,7 +140,13 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	allBuckets := h.backend.ListBuckets()
 	views := make([]bucketView, 0, len(allBuckets))
 	for _, b := range allBuckets {
+		if b.DirectoryZone != "" {
+			continue
+		}
 		if accessKey != "" && b.OwnerAccessKey != accessKey {
+			continue
+		}
+		if region != "" && bucketRegion(b.Location) != region {
 			continue
 		}
 		displayName := displayBucketName(b.Name)
@@ -75,12 +161,12 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	startIdx := 0
 	if opts.ContinuationToken != "" {
 		startIdx = sort.Search(len(views), func(i int) bool {
-			return views[i].name > opts.ContinuationToken
+			return views[i].name > marker
 		})
 	}
 	maxBuckets := opts.MaxBuckets
 	if maxBuckets <= 0 {
-		maxBuckets = 1000
+		maxBuckets = 10000
 	}
 	endIdx := startIdx + maxBuckets
 	if endIdx > len(views) {
@@ -89,7 +175,7 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	isTruncated := endIdx < len(views)
 
 	resp := backend.ListAllMyBucketsResult{
-		Owner:  &backend.Owner{ID: "minis3", DisplayName: "minis3"},
+		Owner:  backend.OwnerForAccessKey(accessKey),
 		Prefix: opts.Prefix,
 	}
 	if query.Has("usage") {
@@ -102,15 +188,33 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	endpoint, _ := signingScope(r)
+	includeRegion := query.Has("prefix") || query.Has("bucket-region") ||
+		query.Has("max-buckets") ||
+		query.Has("continuation-token")
 	for _, view := range views[startIdx:endIdx] {
+		var listedRegion string
+		if includeRegion {
+			listedRegion = bucketRegion(view.bucket.Location)
+		}
+		created := view.bucket.CreationDate
+		if endpoint != "" && endpoint != "us-east-1" &&
+			!view.bucket.ConfigurationModified.IsZero() {
+			created = view.bucket.ConfigurationModified
+		}
+
 		resp.Buckets = append(resp.Buckets, backend.BucketInfo{
-			Name:         view.name,
-			CreationDate: view.bucket.CreationDate.Format(time.RFC3339),
+			Name: view.name,
+			CreationDate: created.UTC().
+				Truncate(time.Second).
+				Format(s3Timestamp),
+			BucketRegion: listedRegion,
+			BucketArn:    bucketARN(view.name),
 		})
 	}
 
 	if isTruncated && endIdx > startIdx {
-		resp.ContinuationToken = views[endIdx-1].name
+		resp.ContinuationToken = pageToken("", views[endIdx-1].name)
 	}
 
 	w.Header().Set("Content-Type", "application/xml")
@@ -138,12 +242,26 @@ func iamAction(r *http.Request) string {
 
 func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action string) {
 	switch action {
+	case "ListRoles",
+		"CreateRole",
+		"DeleteRole",
+		"GetRole",
+		"AttachRolePolicy", "DetachRolePolicy", "PutRolePolicy",
+		"GetRolePolicy",
+		"DeleteRolePolicy",
+		"ListRolePolicies",
+		"AssumeRole":
+		h.handleRoleAction(w, r, action)
+	case "GetCallerIdentity":
+		h.handleGetCallerIdentity(w, r)
 	case "GetUser":
 		h.handleIAMGetUser(w, r)
 	case "CreateUser":
 		h.handleIAMCreateUser(w, r)
 	case "CreateAccessKey":
 		h.handleIAMCreateAccessKey(w, r)
+	case "UpdateAccessKey":
+		h.handleIAMUpdateAccessKey(w, r)
 	case "DeleteAccessKey":
 		h.handleIAMDeleteAccessKey(w, r)
 	case "DeleteUser":
@@ -162,10 +280,20 @@ func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action
 		h.handleIAMDeleteUserPolicy(w, r)
 	case "ListAttachedUserPolicies":
 		h.handleIAMListAttachedUserPolicies(w, r)
+	case "ListGroupsForUser":
+		if _, err := h.backend.ListIAMUserPolicies(iamFormValue(r, "UserName")); err != nil {
+			writeIAMError(w, 404, "NoSuchEntity", "The user cannot be found.")
+			return
+		}
+		h.writeIAMResponse(w, struct {
+			XMLName                 xml.Name `xml:"ListGroupsForUserResponse"`
+			Xmlns                   string   `xml:"xmlns,attr"`
+			ListGroupsForUserResult iamListGroupsResult
+			ResponseMetadata        iamResponseMetadata
+		}{Xmlns: iamXmlns, ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()}})
 	case "ListGroups":
 		h.handleIAMListGroups(w, r)
-	case "ListRoles":
-		h.handleIAMListRoles(w, r)
+
 	case "ListOpenIDConnectProviders":
 		h.handleIAMListOpenIDConnectProviders(w, r)
 	default:
@@ -228,7 +356,7 @@ func (h *Handler) handleIAMGetUser(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 		ResponseMetadata: iamResponseMetadata{
-			RequestID: generateRequestId(),
+			RequestID: backend.NewUUID(),
 		},
 	}
 	h.writeIAMResponse(w, resp)
@@ -273,7 +401,7 @@ func writeIAMError(w http.ResponseWriter, status int, code, message string) {
 		errorType,
 		code,
 		message,
-		generateRequestId(),
+		backend.NewUUID(),
 	)
 }
 
@@ -297,7 +425,16 @@ func (h *Handler) handleIAMCreateUser(w http.ResponseWriter, r *http.Request) {
 		path = "/"
 	}
 
-	user, err := h.backend.CreateIAMUser(userName, path)
+	var user *backend.IAMUser
+	var err error
+	if account := h.backend.PrincipalForAccessKey(
+		extractAccessKey(r),
+	).AccountID; validExpectedOwner(account) &&
+		len(account) == 12 {
+		user, err = h.backend.CreateIAMUserInAccount(account, userName, path)
+	} else {
+		user, err = h.backend.CreateIAMUser(userName, path)
+	}
 	if err != nil {
 		writeIAMError(w, http.StatusConflict, "EntityAlreadyExists",
 			"User with name "+userName+" already exists.")
@@ -315,9 +452,8 @@ func (h *Handler) handleIAMCreateUser(w http.ResponseWriter, r *http.Request) {
 				CreateDate: user.CreateDate.Format(time.RFC3339),
 			},
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
-	w.WriteHeader(http.StatusCreated)
 	h.writeIAMResponse(w, resp)
 }
 
@@ -363,9 +499,38 @@ func (h *Handler) handleIAMCreateAccessKey(w http.ResponseWriter, r *http.Reques
 				CreateDate:      key.CreateDate.Format(time.RFC3339),
 			},
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
-	w.WriteHeader(http.StatusCreated)
+	h.writeIAMResponse(w, resp)
+}
+
+func (h *Handler) handleIAMUpdateAccessKey(w http.ResponseWriter, r *http.Request) {
+	caller := h.backend.PrincipalForAccessKey(extractAccessKey(r))
+	if caller.Anonymous || caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
+		writeIAMError(w, 403, "AccessDenied", "Access denied")
+		return
+	}
+	err := h.backend.UpdateIAMAccessKey(
+		caller.AccountID,
+		iamFormValue(r, "UserName"),
+		iamFormValue(r, "AccessKeyId"),
+		iamFormValue(r, "Status"),
+	)
+	if err == backend.ErrInvalidRequest {
+		writeIAMError(w, 400, "ValidationError", "Status must be Active or Inactive.")
+		return
+	}
+	if err != nil {
+		writeIAMError(w, 404, "NoSuchEntity", "The access key cannot be found.")
+		return
+	}
+	var resp struct {
+		XMLName          xml.Name `xml:"UpdateAccessKeyResponse"`
+		Xmlns            string   `xml:"xmlns,attr"`
+		ResponseMetadata iamResponseMetadata
+	}
+	resp.Xmlns = iamXmlns
+	resp.ResponseMetadata.RequestID = backend.NewUUID()
 	h.writeIAMResponse(w, resp)
 }
 
@@ -385,7 +550,7 @@ func (h *Handler) handleIAMDeleteAccessKey(w http.ResponseWriter, r *http.Reques
 
 	resp := iamDeleteAccessKeyResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -405,7 +570,7 @@ func (h *Handler) handleIAMDeleteUser(w http.ResponseWriter, r *http.Request) {
 
 	resp := iamDeleteUserResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -441,7 +606,7 @@ func (h *Handler) handleIAMPutUserPolicy(w http.ResponseWriter, r *http.Request)
 
 	resp := iamPutUserPolicyResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -479,7 +644,7 @@ func (h *Handler) handleIAMGetUserPolicy(w http.ResponseWriter, r *http.Request)
 			PolicyName:     policyName,
 			PolicyDocument: document,
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -504,7 +669,7 @@ func (h *Handler) handleIAMDeleteUserPolicy(w http.ResponseWriter, r *http.Reque
 
 	resp := iamDeleteUserPolicyResponse{
 		Xmlns:            iamXmlns,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -549,7 +714,7 @@ func (h *Handler) handleIAMListUsers(w http.ResponseWriter, r *http.Request) {
 	resp := iamListUsersResponse{
 		Xmlns:            iamXmlns,
 		ListUsersResult:  result,
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -592,7 +757,7 @@ func (h *Handler) handleIAMListAccessKeys(w http.ResponseWriter, r *http.Request
 	resp := iamListAccessKeysResponse{
 		Xmlns:                iamXmlns,
 		ListAccessKeysResult: result,
-		ResponseMetadata:     iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata:     iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -626,7 +791,7 @@ func (h *Handler) handleIAMListUserPolicies(w http.ResponseWriter, r *http.Reque
 			PolicyNames: members,
 			IsTruncated: false,
 		},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -647,7 +812,7 @@ func (h *Handler) handleIAMListAttachedUserPolicies(w http.ResponseWriter, r *ht
 	resp := iamListAttachedUserPoliciesResponse{
 		Xmlns:                          iamXmlns,
 		ListAttachedUserPoliciesResult: iamListAttachedUserPoliciesResult{IsTruncated: false},
-		ResponseMetadata:               iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata:               iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -668,7 +833,7 @@ func (h *Handler) handleIAMListGroups(w http.ResponseWriter, r *http.Request) {
 	resp := iamListGroupsResponse{
 		Xmlns:            iamXmlns,
 		ListGroupsResult: iamListGroupsResult{IsTruncated: false},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -681,15 +846,20 @@ type iamListRolesResponse struct {
 }
 
 type iamListRolesResult struct {
-	Roles       []string `xml:"Roles>member,omitempty"`
-	IsTruncated bool     `xml:"IsTruncated"`
+	Roles       []backend.IAMRole `xml:"Roles>member,omitempty"`
+	IsTruncated bool              `xml:"IsTruncated"`
 }
 
 func (h *Handler) handleIAMListRoles(w http.ResponseWriter, r *http.Request) {
 	resp := iamListRolesResponse{
-		Xmlns:            iamXmlns,
-		ListRolesResult:  iamListRolesResult{IsTruncated: false},
-		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
+		Xmlns: iamXmlns,
+		ListRolesResult: iamListRolesResult{
+			Roles: h.backend.ListRoles(
+				h.backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID,
+				iamFormValue(r, "PathPrefix"),
+			),
+		},
+		ResponseMetadata: iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
 	h.writeIAMResponse(w, resp)
 }
@@ -709,7 +879,32 @@ func (h *Handler) handleIAMListOpenIDConnectProviders(w http.ResponseWriter, r *
 	resp := iamListOpenIDConnectProvidersResponse{
 		Xmlns:                            iamXmlns,
 		ListOpenIDConnectProvidersResult: iamListOpenIDConnectProvidersResult{},
-		ResponseMetadata:                 iamResponseMetadata{RequestID: generateRequestId()},
+		ResponseMetadata:                 iamResponseMetadata{RequestID: backend.NewUUID()},
 	}
+	h.writeIAMResponse(w, resp)
+}
+
+func (h *Handler) handleGetCallerIdentity(w http.ResponseWriter, r *http.Request) {
+	principal := h.backend.PrincipalForAccessKey(extractAccessKey(r))
+	account, arn, user := principal.AccountID, principal.ARN, principal.AccessKey
+	if principal.Anonymous || principal.CanonicalID == backend.DefaultOwner().ID {
+		account = backend.DefaultAccountID
+		arn = "arn:aws:iam::" + account + ":root"
+		user = account
+	}
+	var resp struct {
+		XMLName  xml.Name            `xml:"GetCallerIdentityResponse"`
+		Xmlns    string              `xml:"xmlns,attr"`
+		UserID   string              `xml:"GetCallerIdentityResult>UserId"`
+		Account  string              `xml:"GetCallerIdentityResult>Account"`
+		ARN      string              `xml:"GetCallerIdentityResult>Arn"`
+		Metadata iamResponseMetadata `xml:"ResponseMetadata"`
+	}
+	resp.Xmlns = "https://sts.amazonaws.com/doc/2011-06-15/"
+	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
+		account, arn, user = s.Account, s.AssumedARN(), s.RoleID+":"+s.SessionName
+	}
+	resp.Account, resp.ARN, resp.UserID = account, arn, user
+	resp.Metadata.RequestID = w.Header().Get("x-amz-request-id")
 	h.writeIAMResponse(w, resp)
 }

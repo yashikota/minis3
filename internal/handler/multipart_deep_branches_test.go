@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustPublicWriteBucket(t, b, "mp-sse", "minis3-access-key")
+	allowSSECForTest(t, b, "mp-sse")
 
 	t.Run("upload part echoes sse-kms headers", func(t *testing.T) {
 		uploadID := createMultipartUpload(
@@ -25,7 +27,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 			map[string]string{
 				"Authorization":                               authHeader("minis3-access-key"),
 				"x-amz-server-side-encryption":                "aws:kms",
-				"x-amz-server-side-encryption-aws-kms-key-id": "kms-key-1",
+				"x-amz-server-side-encryption-aws-kms-key-id": "alias/aws/s3",
 			},
 		)
 		w := doRequest(
@@ -42,7 +44,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 			t.Fatalf("unexpected sse header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-aws-kms-key-id"); got != "kms-key-1" {
+			Get("x-amz-server-side-encryption-aws-kms-key-id"); !strings.Contains(got, ":key/") {
 			t.Fatalf("unexpected kms key header: %q", got)
 		}
 	})
@@ -51,8 +53,8 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 		headers := map[string]string{
 			"Authorization": authHeader("minis3-access-key"),
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
-			"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-			"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+			"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+			"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 		}
 		uploadID := createMultipartUpload(t, h, "mp-sse", "ssec", headers)
 		w := doRequest(
@@ -70,7 +72,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 			t.Fatalf("unexpected sse-c algorithm header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-customer-key-md5"); got != "Xr4ilOzQ4PCOq3aQ0qbuaQ==" {
+			Get("x-amz-server-side-encryption-customer-key-md5"); got != "hRasmdxgYDKV3nvbahU1MA==" {
 			t.Fatalf("unexpected sse-c md5 header: %q", got)
 		}
 	})
@@ -132,7 +134,7 @@ func TestCompleteMultipartUploadAdditionalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPost,
 				fmt.Sprintf("http://example.test/mp-gone/gone?uploadId=%s", uploadID),
-				`<CompleteMultipartUpload></CompleteMultipartUpload>`,
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"x"</ETag></Part></CompleteMultipartUpload>`,
 				nil,
 			),
 		)
@@ -226,6 +228,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 	mustCreateBucket(t, b, "src-copy-branch")
 	mustPutObject(t, b, "src-copy-branch", "src", "source-data")
 	mustPublicWriteBucket(t, b, "dst-copy-branch", "dst-owner")
+	allowSSECForTest(t, b, "dst-copy-branch")
 
 	t.Run("source access denied", func(t *testing.T) {
 		b.SetBucketOwner("src-copy-branch", "src-owner")
@@ -271,8 +274,8 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 					"Authorization":     authHeader("dst-owner"),
 					"x-amz-copy-source": "/src-copy-branch/src",
 					"x-amz-server-side-encryption-customer-algorithm": "AES256",
-					"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-					"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+					"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+					"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 				},
 			),
 		)
@@ -332,7 +335,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			map[string]string{
 				"Authorization":                               authHeader("dst-owner"),
 				"x-amz-server-side-encryption":                "aws:kms",
-				"x-amz-server-side-encryption-aws-kms-key-id": "kms-key-1",
+				"x-amz-server-side-encryption-aws-kms-key-id": "alias/aws/s3",
 			},
 		)
 		w := doRequest(
@@ -347,9 +350,6 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 				map[string]string{
 					"Authorization":     authHeader("dst-owner"),
 					"x-amz-copy-source": "/src-copy-branch/src",
-					"x-amz-server-side-encryption-customer-algorithm": "AES256",
-					"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-					"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
 				},
 			),
 		)
@@ -358,7 +358,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			t.Fatalf("unexpected sse header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-aws-kms-key-id"); got != "kms-key-1" {
+			Get("x-amz-server-side-encryption-aws-kms-key-id"); !strings.Contains(got, ":key/") {
 			t.Fatalf("unexpected kms key id header: %q", got)
 		}
 	})
@@ -380,12 +380,12 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			map[string]string{
 				"Authorization": authHeader("dst-owner"),
 				"x-amz-server-side-encryption-customer-algorithm": "AES256",
-				"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-				"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+				"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+				"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 			},
 		)
 		if upload, ok := b.GetUpload(uploadID); !ok ||
-			upload.SSECustomerKeyMD5 != "Xr4ilOzQ4PCOq3aQ0qbuaQ==" {
+			upload.SSECustomerKeyMD5 != "hRasmdxgYDKV3nvbahU1MA==" {
 			t.Fatalf(
 				"unexpected upload sse-c state: ok=%v algo=%q md5=%q",
 				ok,
@@ -406,8 +406,8 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 					"Authorization":     authHeader("dst-owner"),
 					"x-amz-copy-source": "/src-copy-branch/src",
 					"x-amz-server-side-encryption-customer-algorithm": "AES256",
-					"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-					"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+					"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+					"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 				},
 			),
 		)
@@ -417,7 +417,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			t.Fatalf("unexpected sse-c algorithm header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-customer-key-md5"); got != "Xr4ilOzQ4PCOq3aQ0qbuaQ==" {
+			Get("x-amz-server-side-encryption-customer-key-md5"); got != "hRasmdxgYDKV3nvbahU1MA==" {
 			t.Fatalf("unexpected sse-c md5 header: %q", got)
 		}
 	})

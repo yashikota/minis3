@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -31,14 +32,14 @@ func TestPutObjectObjectLockValidation(t *testing.T) {
 			date:       future,
 			withDate:   true,
 			wantStatus: http.StatusBadRequest,
-			wantCode:   "InvalidRequest",
+			wantCode:   "InvalidArgument",
 		},
 		{
 			name:       "mode without date",
 			mode:       backend.RetentionModeGovernance,
 			withDate:   false,
 			wantStatus: http.StatusBadRequest,
-			wantCode:   "InvalidRequest",
+			wantCode:   "InvalidArgument",
 		},
 		{
 			name:       "unparsable date",
@@ -68,6 +69,7 @@ func TestPutObjectObjectLockValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			headers := map[string]string{
 				"Authorization": authHeader("minis3-access-key"),
+				"Content-MD5":   "jXd/OF09/siBXSD3SWAm3A==",
 			}
 			if tc.mode != "" {
 				headers["x-amz-object-lock-mode"] = tc.mode
@@ -104,14 +106,14 @@ func TestCreateMultipartObjectLockValidation(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"invalid mode FOO", "FOO", future, true, http.StatusBadRequest, "InvalidRequest"},
+		{"invalid mode FOO", "FOO", future, true, http.StatusBadRequest, "InvalidArgument"},
 		{
 			"mode without date",
 			backend.RetentionModeGovernance,
 			"",
 			false,
 			http.StatusBadRequest,
-			"InvalidRequest",
+			"InvalidArgument",
 		},
 		{
 			"unparsable date",
@@ -187,14 +189,14 @@ func TestCopyObjectObjectLockValidation(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"invalid mode FOO", "FOO", future, true, http.StatusBadRequest, "InvalidRequest"},
+		{"invalid mode FOO", "FOO", future, true, http.StatusBadRequest, "InvalidArgument"},
 		{
 			"mode without date",
 			backend.RetentionModeGovernance,
 			"",
 			false,
 			http.StatusBadRequest,
-			"InvalidRequest",
+			"InvalidArgument",
 		},
 		{
 			"unparsable date",
@@ -244,5 +246,31 @@ func TestCopyObjectObjectLockValidation(t *testing.T) {
 				requireS3ErrorCode(t, w, tc.wantCode)
 			}
 		})
+	}
+}
+
+func TestInvalidRetentionPeriodProfiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ceph bool
+		code string
+	}{{false, "InvalidArgument"}, {true, "InvalidRetentionPeriod"}} {
+		h, _ := newTestHandler(t)
+		h.options.Ceph = tc.ceph
+		for _, unit := range []string{"Days", "Years"} {
+			body := fmt.Sprintf(
+				"<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><%s>0</%s></DefaultRetention></Rule></ObjectLockConfiguration>",
+				unit,
+				unit,
+			)
+			w := httptest.NewRecorder()
+			h.handlePutObjectLockConfiguration(
+				w,
+				newRequest("PUT", "http://example.test/retention?object-lock", body, nil),
+				"retention",
+			)
+			requireStatus(t, w, 400)
+			requireS3ErrorCode(t, w, tc.code)
+		}
 	}
 }

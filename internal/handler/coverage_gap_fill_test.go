@@ -135,11 +135,11 @@ func TestCoverageGapBucketHelpersAndCreateBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, wEnforcedACL, http.StatusBadRequest)
-		requireS3ErrorCode(t, wEnforcedACL, "AccessControlListNotSupported")
+		requireS3ErrorCode(t, wEnforcedACL, "InvalidBucketAclWithObjectOwnership")
 
 		origCreateBucket := h.hooks.createBucket
-		h.hooks.createBucket = func(*Handler, string) error {
-			return nil
+		h.hooks.createBucket = func(*Handler, string, backend.CreateBucketOptions) error {
+			return errors.New("create failed")
 		}
 		t.Cleanup(func() {
 			h.hooks.createBucket = origCreateBucket
@@ -178,7 +178,7 @@ func TestCoverageGapBucketHelpersAndCreateBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, wCreateACL, http.StatusBadRequest)
-		requireS3ErrorCode(t, wCreateACL, "AccessControlListNotSupported")
+		requireS3ErrorCode(t, wCreateACL, "InvalidBucketAclWithObjectOwnership")
 
 		mustCreateBucket(t, b, "bucket-put-acl")
 		b.SetBucketOwner("bucket-put-acl", "minis3-access-key")
@@ -272,7 +272,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 					"Authorization":                authHeader("minis3-access-key"),
 					"x-amz-acl":                    string(backend.ACLBucketOwnerFull),
 					"x-amz-sdk-checksum-algorithm": "SHA256",
-					"x-amz-checksum-type":          "FULL_OBJECT",
+					"x-amz-checksum-type":          "COMPOSITE",
 					"x-amz-checksum-crc32":         "c1",
 					"x-amz-checksum-crc32c":        "c2",
 					"x-amz-checksum-crc64nvme":     "c3",
@@ -286,8 +286,8 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 		if got := wCreate.Header().Get("x-amz-checksum-algorithm"); got != "SHA256" {
 			t.Fatalf("x-amz-checksum-algorithm = %q, want SHA256", got)
 		}
-		if got := wCreate.Header().Get("x-amz-checksum-type"); got != "FULL_OBJECT" {
-			t.Fatalf("x-amz-checksum-type = %q, want FULL_OBJECT", got)
+		if got := wCreate.Header().Get("x-amz-checksum-type"); got != "COMPOSITE" {
+			t.Fatalf("x-amz-checksum-type = %q, want COMPOSITE", got)
 		}
 	})
 
@@ -310,7 +310,13 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/mp-gap/u?uploadId=fake&partNumber=1",
+				"http://example.test/mp-gap/u?uploadId="+createMultipartUpload(
+					t,
+					h,
+					"mp-gap",
+					"u",
+					map[string]string{"Authorization": authHeader("minis3-access-key")},
+				)+"&partNumber=1",
 				"p",
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
@@ -335,7 +341,13 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPost,
-				"http://example.test/mp-gap/noobj?uploadId=u1",
+				"http://example.test/mp-gap/noobj?uploadId="+createMultipartUpload(
+					t,
+					h,
+					"mp-gap",
+					"noobj",
+					map[string]string{"Authorization": authHeader("minis3-access-key")},
+				),
 				completeBody,
 				map[string]string{
 					"Authorization": authHeader("minis3-access-key"),
@@ -351,7 +363,13 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPost,
-				"http://example.test/mp-gap/exists?uploadId=u2",
+				"http://example.test/mp-gap/exists?uploadId="+createMultipartUpload(
+					t,
+					h,
+					"mp-gap",
+					"exists",
+					map[string]string{"Authorization": authHeader("minis3-access-key")},
+				),
 				completeBody,
 				map[string]string{
 					"Authorization": authHeader("minis3-access-key"),
@@ -378,8 +396,8 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 				},
 			),
 		)
-		requireStatus(t, wIfNoneMatch, http.StatusPreconditionFailed)
-		requireS3ErrorCode(t, wIfNoneMatch, "PreconditionFailed")
+		requireStatus(t, wIfNoneMatch, http.StatusNotImplemented)
+		requireS3ErrorCode(t, wIfNoneMatch, "NotImplemented")
 
 		uploadID := createMultipartUpload(
 			t,
@@ -412,12 +430,12 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			newRequest(
 				http.MethodPost,
 				fmt.Sprintf("http://example.test/mp-gap/checksum?uploadId=%s", uploadID),
-				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag+`</ETag><ChecksumSHA256>bad</ChecksumSHA256></Part></CompleteMultipartUpload>`,
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag+`</ETag><ChecksumSHA256>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ChecksumSHA256></Part></CompleteMultipartUpload>`,
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
 		requireStatus(t, wBadPartDigest, http.StatusBadRequest)
-		requireS3ErrorCode(t, wBadPartDigest, "BadDigest")
+		requireS3ErrorCode(t, wBadPartDigest, "InvalidPart")
 
 		uploadID2 := createMultipartUpload(
 			t,
@@ -449,10 +467,12 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			newRequest(
 				http.MethodPost,
 				fmt.Sprintf("http://example.test/mp-gap/checksum2?uploadId=%s", uploadID2),
-				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag2+`</ETag></Part></CompleteMultipartUpload>`,
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag2+`</ETag><ChecksumSHA256>`+wPart2.Header().
+					Get("x-amz-checksum-sha256")+
+					`</ChecksumSHA256></Part></CompleteMultipartUpload>`,
 				map[string]string{
 					"Authorization":         authHeader("minis3-access-key"),
-					"x-amz-checksum-sha256": "wrong",
+					"x-amz-checksum-sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 				},
 			),
 		)
@@ -520,10 +540,11 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wUnknownAlgo, http.StatusOK)
+		requireStatus(t, wUnknownAlgo, http.StatusBadRequest)
+		requireS3ErrorCode(t, wUnknownAlgo, "InvalidRequest")
 
 		origComplete := h.hooks.completeMultipartUpload
-		h.hooks.completeMultipartUpload = func(*Handler, string, string, string, []backend.CompletePart) (*backend.Object, error) {
+		h.hooks.completeMultipartUpload = func(*Handler, string, string, string, []backend.CompletePart, backend.CompletionCheck) (*backend.Object, error) {
 			return nil, backend.ErrBadDigest
 		}
 		t.Cleanup(func() {
@@ -567,8 +588,8 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 			h,
 			newRequest(http.MethodGet, "http://example.test/obj-gap/k?torrent", "", nil),
 		)
-		requireStatus(t, wTorrent, http.StatusNotFound)
-		requireS3ErrorCode(t, wTorrent, "NoSuchKey")
+		requireStatus(t, wTorrent, http.StatusMethodNotAllowed)
+		requireS3ErrorCode(t, wTorrent, "MethodNotAllowed")
 	})
 
 	t.Run("put object and copy acl branches", func(t *testing.T) {
@@ -712,11 +733,11 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/dst-copy-gap/k2",
+				"http://example.test/dst-copy-gap/k2?acl",
 				"",
 				map[string]string{
-					"Authorization":     authHeader("minis3-access-key"),
-					"x-amz-copy-source": "/src-copy-gap/k",
+					"Authorization": authHeader("minis3-access-key"),
+					"x-amz-acl":     "private",
 				},
 			),
 		)
@@ -754,7 +775,8 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 				map[string]string{"If-Match": `"mismatch"`},
 			),
 		)
-		requireStatus(t, wDeleteWithPrecond, http.StatusNoContent)
+		requireStatus(t, wDeleteWithPrecond, http.StatusNotFound)
+		requireS3ErrorCode(t, wDeleteWithPrecond, "NoSuchKey")
 
 		mustPutObject(t, b, "obj-attrs-gap", "precond", "v")
 		wDeletePrecondFail := doRequest(
@@ -1169,12 +1191,12 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 		)
 		requireStatus(t, wCreateWithOwnership, http.StatusOK)
 
-		origPutOwnership := h.hooks.putBucketOwnershipControls
-		h.hooks.putBucketOwnershipControls = func(*Handler, string, *backend.OwnershipControls) error {
+		origCreate := h.hooks.createBucket
+		h.hooks.createBucket = func(*Handler, string, backend.CreateBucketOptions) error {
 			return errors.New("create ownership boom")
 		}
 		t.Cleanup(func() {
-			h.hooks.putBucketOwnershipControls = origPutOwnership
+			h.hooks.createBucket = origCreate
 		})
 		wCreateWithOwnershipErr := doRequest(
 			h,
@@ -1190,7 +1212,7 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 		)
 		requireStatus(t, wCreateWithOwnershipErr, http.StatusInternalServerError)
 		requireS3ErrorCode(t, wCreateWithOwnershipErr, "InternalError")
-		h.hooks.putBucketOwnershipControls = origPutOwnership
+		h.hooks.createBucket = origCreate
 
 		wNoBucketPutOwnership := doRequest(
 			h,
@@ -1217,7 +1239,7 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 		requireS3ErrorCode(t, wNoBucketPutLogging, "NoSuchBucket")
 
 		origGetOwnership := h.hooks.getBucketOwnershipControls
-		origPutOwnership = h.hooks.putBucketOwnershipControls
+		origPutOwnership := h.hooks.putBucketOwnershipControls
 		origDeleteOwnership := h.hooks.deleteBucketOwnershipControls
 		origGetPayment := h.hooks.getBucketRequestPayment
 		origPutPayment := h.hooks.putBucketRequestPayment
@@ -1407,8 +1429,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wPutLoggingNoKey, http.StatusNotFound)
-		requireS3ErrorCode(t, wPutLoggingNoKey, "NoSuchKey")
+		requireStatus(t, wPutLoggingNoKey, http.StatusBadRequest)
+		requireS3ErrorCode(t, wPutLoggingNoKey, "InvalidTargetBucketForLogging")
 
 		h.hooks.putBucketLogging = func(*Handler, string, *backend.BucketLoggingStatus) error {
 			return errors.New("put logging boom")
@@ -1438,8 +1460,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wDeleteLoggingErr, http.StatusInternalServerError)
-		requireS3ErrorCode(t, wDeleteLoggingErr, "InternalError")
+		requireStatus(t, wDeleteLoggingErr, http.StatusMethodNotAllowed)
+		requireS3ErrorCode(t, wDeleteLoggingErr, "MethodNotAllowed")
 	})
 
 	t.Run("post object form and remaining multipart/object branches", func(t *testing.T) {
@@ -1579,7 +1601,7 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 			"obj",
 			map[string]string{
 				"Authorization":            authHeader("minis3-access-key"),
-				"x-amz-checksum-algorithm": "SHA256",
+				"x-amz-checksum-algorithm": "CRC32",
 				"x-amz-checksum-type":      "FULL_OBJECT",
 			},
 		)
@@ -1665,9 +1687,12 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj-left/acl-fail",
-				"v",
-				map[string]string{"Authorization": authHeader("minis3-access-key")},
+				"http://example.test/obj-left/acl-fail?acl",
+				"",
+				map[string]string{
+					"Authorization": authHeader("minis3-access-key"),
+					"x-amz-acl":     "private",
+				},
 			),
 		)
 		requireStatus(t, wPutACLFail, http.StatusBadRequest)
@@ -1696,8 +1721,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wMissingPart, http.StatusBadRequest)
-		requireS3ErrorCode(t, wMissingPart, "InvalidPart")
+		requireStatus(t, wMissingPart, http.StatusRequestedRangeNotSatisfiable)
+		requireS3ErrorCode(t, wMissingPart, "InvalidPartNumber")
 
 		if err := b.SetBucketVersioning(
 			"obj-left",
@@ -1950,8 +1975,8 @@ func TestCoverageGapObjectPartAndDeleteMarkerBranches(t *testing.T) {
 			map[string]string{"Authorization": authHeader("minis3-access-key")},
 		),
 	)
-	requireStatus(t, wMissingPart, http.StatusBadRequest)
-	requireS3ErrorCode(t, wMissingPart, "InvalidPart")
+	requireStatus(t, wMissingPart, http.StatusRequestedRangeNotSatisfiable)
+	requireS3ErrorCode(t, wMissingPart, "InvalidPartNumber")
 
 	if err := b.SetBucketVersioning(
 		"obj-part-branch",

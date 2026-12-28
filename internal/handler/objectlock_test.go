@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func TestObjectLockConfigurationHandlers(t *testing.T) {
 			newRequest(http.MethodPut, "http://example.test/lock-bucket?object-lock", payload, nil),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidRetentionPeriod")
+		requireS3ErrorCode(t, w, "InvalidArgument")
 	})
 
 	t.Run("put object lock config invalid mode", func(t *testing.T) {
@@ -244,7 +245,7 @@ func TestObjectRetentionHandlers(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/lock-bucket/locked?retention&versionId=nope",
+				"http://example.test/lock-bucket/locked?retention&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -381,7 +382,7 @@ func TestObjectLegalHoldHandlers(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/lock-bucket/obj?legal-hold&versionId=nope",
+				"http://example.test/lock-bucket/obj?legal-hold&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -414,4 +415,41 @@ func TestObjectLegalHoldHandlers(t *testing.T) {
 		requireStatus(t, w, http.StatusNotFound)
 		requireS3ErrorCode(t, w, "NoSuchBucket")
 	})
+}
+
+func TestComplianceVersionDeleteDenial(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const bucket = "retain-version"
+	mustCreateObjectLockBucket(t, b, bucket)
+	until := time.Now().Add(time.Hour)
+	obj, err := b.PutObject(
+		bucket,
+		"data",
+		[]byte("protected"),
+		backend.PutObjectOptions{RetentionMode: "COMPLIANCE", RetainUntilDate: &until},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := doRequest(
+		h,
+		newRequest(
+			http.MethodDelete,
+			"http://example.test/"+bucket+"/data?versionId="+obj.VersionId,
+			"",
+			map[string]string{"x-amz-bypass-governance-retention": "true"},
+		),
+	)
+	requireStatus(t, w, 403)
+	requireS3ErrorCode(t, w, "AccessDenied")
+	if !strings.Contains(
+		w.Body.String(),
+		"<Message>Access Denied because object protected by object lock.</Message>",
+	) {
+		t.Fatal(w.Body.String())
+	}
+	if _, err = b.GetObjectVersion(bucket, "data", obj.VersionId); err != nil {
+		t.Fatal(err)
+	}
 }

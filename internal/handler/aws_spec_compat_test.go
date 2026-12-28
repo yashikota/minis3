@@ -64,7 +64,7 @@ func TestCreateBucketWithCannedACLPreservesRequesterOwner(t *testing.T) {
 			"",
 			map[string]string{
 				"Authorization": authHeader("owner-ak"),
-				"x-amz-acl":     "public-read",
+				"x-amz-acl":     "log-delivery-write", "x-amz-object-ownership": "ObjectWriter",
 			},
 		),
 	)
@@ -89,9 +89,8 @@ func TestCreateBucketWithCannedACLPreservesRequesterOwner(t *testing.T) {
 	if !aclHasOwnerFullControl(acl, owner.ID) {
 		t.Fatalf("expected owner full control grant in ACL: %+v", acl.AccessControlList.Grants)
 	}
-	if !aclHasPublicGrant(acl) {
-		t.Fatalf(
-			"expected public grant for canned ACL public-read: %+v",
+	if isPublicACL(acl) || len(acl.AccessControlList.Grants) != 3 {
+		t.Fatalf("expected owner and log delivery grants: %+v",
 			acl.AccessControlList.Grants,
 		)
 	}

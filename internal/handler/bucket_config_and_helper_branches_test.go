@@ -213,7 +213,7 @@ func TestBucketConfigAndTaggingBranches(t *testing.T) {
 		requireStatus(t, wPutMalformed, http.StatusBadRequest)
 		requireS3ErrorCode(t, wPutMalformed, "MalformedXML")
 
-		payload := "<LifecycleConfiguration><Rule><ID>r1</ID><Status>Enabled</Status></Rule></LifecycleConfiguration>"
+		payload := "<LifecycleConfiguration><Rule><Filter/><ID>r1</ID><Status>Enabled</Status><Expiration><Days>30</Days></Expiration></Rule></LifecycleConfiguration>"
 		wPutMissingBucket := doRequest(
 			h,
 			newRequest(http.MethodPut, "http://example.test/no-such-cfg?lifecycle", payload, nil),
@@ -245,8 +245,7 @@ func TestBucketConfigAndTaggingBranches(t *testing.T) {
 			h,
 			newRequest(http.MethodGet, "http://example.test/cfg-branch?encryption", "", nil),
 		)
-		requireStatus(t, wGetNoConfig, http.StatusNotFound)
-		requireS3ErrorCode(t, wGetNoConfig, "ServerSideEncryptionConfigurationNotFoundError")
+		requireStatus(t, wGetNoConfig, http.StatusOK)
 
 		wGetNoBucket := doRequest(
 			h,

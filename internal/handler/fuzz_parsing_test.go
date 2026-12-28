@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"strconv"
 	"testing"
 
 	"github.com/yashikota/minis3/internal/backend"
@@ -25,6 +26,9 @@ func FuzzParseRangeHeader(f *testing.F) {
 	f.Add("bytes=9999999999-", int64(100))
 	f.Add("bytes=-9999999999", int64(100))
 	f.Add("bytes=0-9223372036854775807", int64(100))
+	f.Add("bytes=0-9223372036854775808", int64(100))
+	f.Add("bytes=9223372036854775808-", int64(100))
+	f.Add("bytes=-9227000000000000000", int64(100))
 	f.Add("BYTES=0-10", int64(100))
 	f.Add("bytes=0-1,3-4", int64(10))
 	f.Add("bytes=1-0", int64(10))
@@ -155,7 +159,10 @@ func referenceRange(header string, size int64) (int64, int64, error) {
 		return 0, 0, errRangeIgnored
 	}
 	if m[3] != "" {
-		suffix := saturatingInt64(m[3])
+		suffix, err := strconv.ParseInt(m[3], 10, 64)
+		if err != nil {
+			return 0, 0, errRangeIgnored
+		}
 		if suffix == 0 || size == 0 {
 			return 0, 0, backend.ErrInvalidRange
 		}
@@ -164,11 +171,15 @@ func referenceRange(header string, size int64) (int64, int64, error) {
 		}
 		return size - suffix, size - 1, nil
 	}
-	first, last := saturatingInt64(m[1]), int64(math.MaxInt64)
-	if m[2] != "" {
-		last = saturatingInt64(m[2])
+	first, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, 0, errRangeIgnored
 	}
-	if last < first {
+	last := int64(math.MaxInt64)
+	if m[2] != "" {
+		last, err = strconv.ParseInt(m[2], 10, 64)
+	}
+	if err != nil || last < first {
 		return 0, 0, errRangeIgnored
 	}
 	if first >= size {

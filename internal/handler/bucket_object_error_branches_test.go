@@ -159,8 +159,7 @@ func TestBucketErrorBranches(t *testing.T) {
 			h,
 			newRequest(http.MethodGet, "http://example.test/bucket-errors?encryption", "", nil),
 		)
-		requireStatus(t, wGet, http.StatusNotFound)
-		requireS3ErrorCode(t, wGet, "ServerSideEncryptionConfigurationNotFoundError")
+		requireStatus(t, wGet, http.StatusOK)
 		wPutMissing := doRequest(
 			h,
 			newRequest(
@@ -292,7 +291,12 @@ func TestObjectErrorBranches(t *testing.T) {
 		}
 		wVersion := doRequest(
 			h,
-			newRequest(http.MethodGet, "http://example.test/obj/k?acl&versionId=missing", "", nil),
+			newRequest(
+				http.MethodGet,
+				"http://example.test/obj/k?acl&versionId="+backend.GenerateVersionId(),
+				"",
+				nil,
+			),
 		)
 		requireStatus(t, wVersion, http.StatusNotFound)
 		requireS3ErrorCode(t, wVersion, "NoSuchVersion")
@@ -304,7 +308,7 @@ func TestObjectErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj/k?tagging&versionId=missing",
+				"http://example.test/obj/k?tagging&versionId="+backend.GenerateVersionId(),
 				payload,
 				nil,
 			),
@@ -315,7 +319,7 @@ func TestObjectErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/obj/k?tagging&versionId=missing",
+				"http://example.test/obj/k?tagging&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -326,7 +330,7 @@ func TestObjectErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodDelete,
-				"http://example.test/obj/k?tagging&versionId=missing",
+				"http://example.test/obj/k?tagging&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),

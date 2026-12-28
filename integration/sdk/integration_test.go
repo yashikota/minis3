@@ -576,11 +576,17 @@ func TestListObjectsV2(t *testing.T) {
 			}
 		}
 
+		first, err := client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{
+			Bucket: aws.String(priorityBucket), Delimiter: aws.String("/"), MaxKeys: aws.Int32(1),
+		})
+		if err != nil || first.NextContinuationToken == nil {
+			t.Fatalf("first page missing continuation token: %v", err)
+		}
 		resp, err := client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{
 			Bucket:            aws.String(priorityBucket),
 			Delimiter:         aws.String("/"),
 			MaxKeys:           aws.Int32(1),
-			ContinuationToken: aws.String("asdf"),
+			ContinuationToken: first.NextContinuationToken,
 			StartAfter:        aws.String("zzz"),
 		})
 		if err != nil {
@@ -592,8 +598,12 @@ func TestListObjectsV2(t *testing.T) {
 				resp.CommonPrefixes,
 			)
 		}
-		if resp.ContinuationToken == nil || *resp.ContinuationToken != "asdf" {
-			t.Fatalf("expected ContinuationToken=asdf in response, got %v", resp.ContinuationToken)
+		if resp.ContinuationToken == nil ||
+			*resp.ContinuationToken != *first.NextContinuationToken {
+			t.Fatalf(
+				"expected echoed ContinuationToken in response, got %v",
+				resp.ContinuationToken,
+			)
 		}
 	})
 
@@ -915,13 +925,14 @@ func TestBucketOperations(t *testing.T) {
 	// 7. Test: CreateBucket with LocationConstraint
 	t.Run("CreateBucketWithLocationConstraint", func(t *testing.T) {
 		bucketName := "test-location-constraint"
+		regional := func(o *s3.Options) { o.Region = string(types.BucketLocationConstraintApNortheast1) }
 		t.Cleanup(func() {
 			client.DeleteBucket(context.TODO(), &s3.DeleteBucketInput{
 				Bucket: aws.String(bucketName),
-			})
+			}, regional)
 		})
 
-		// Create bucket with LocationConstraint (should be accepted but ignored in mock)
+		// Create bucket with LocationConstraint
 		_, err := client.CreateBucket(context.TODO(), &s3.CreateBucketInput{
 			Bucket: aws.String(bucketName),
 			CreateBucketConfiguration: &types.CreateBucketConfiguration{
@@ -932,12 +943,15 @@ func TestBucketOperations(t *testing.T) {
 			t.Fatalf("CreateBucket with LocationConstraint failed: %v", err)
 		}
 
-		// Verify bucket was created
-		_, err = client.HeadBucket(context.TODO(), &s3.HeadBucketInput{
+		// Sign the read in the region selected at creation.
+		head, err := client.HeadBucket(context.TODO(), &s3.HeadBucketInput{
 			Bucket: aws.String(bucketName),
-		})
+		}, regional)
 		if err != nil {
 			t.Fatalf("HeadBucket failed: %v", err)
+		}
+		if aws.ToString(head.BucketRegion) != "ap-northeast-1" {
+			t.Fatalf("unexpected bucket region %q", aws.ToString(head.BucketRegion))
 		}
 	})
 
@@ -1508,6 +1522,8 @@ func TestDeleteObjectsWithVersioning(t *testing.T) {
 			Bucket: aws.String(bucketName),
 			Delete: &types.Delete{
 				Objects: []types.ObjectIdentifier{
+					// A previously deleted version is well-formed but absent.
+					{Key: aws.String(key), VersionId: aws.String(versionIds[1])},
 					{Key: aws.String(key), VersionId: aws.String("nonexistent-version-id")},
 				},
 			},
@@ -1516,12 +1532,11 @@ func TestDeleteObjectsWithVersioning(t *testing.T) {
 			t.Fatalf("DeleteObjects should succeed even for non-existent version: %v", err)
 		}
 
-		// S3 returns success for non-existent versions
-		if len(deleteResp.Deleted) != 1 {
-			t.Errorf(
-				"Expected 1 deleted entry (even for non-existent), got %d",
-				len(deleteResp.Deleted),
-			)
+		if len(deleteResp.Deleted) != 1 || aws.ToString(deleteResp.Deleted[0].VersionId) != versionIds[1] {
+			t.Fatalf("expected idempotent deletion of %s: %+v", versionIds[1], deleteResp.Deleted)
+		}
+		if len(deleteResp.Errors) != 1 || aws.ToString(deleteResp.Errors[0].Code) != "NoSuchVersion" || aws.ToString(deleteResp.Errors[0].VersionId) != "nonexistent-version-id" {
+			t.Fatalf("expected a per-entry error for the malformed version: %+v", deleteResp.Errors)
 		}
 	})
 
@@ -1606,6 +1621,12 @@ func TestBucketPolicy(t *testing.T) {
 	})
 
 	t.Run("PutAndGetPolicy", func(t *testing.T) {
+		if _, err := client.DeletePublicAccessBlock(
+			context.TODO(),
+			&s3.DeletePublicAccessBlockInput{Bucket: aws.String(bucketName)},
+		); err != nil {
+			t.Fatal(err)
+		}
 		_, err := client.PutBucketPolicy(context.TODO(), &s3.PutBucketPolicyInput{
 			Bucket: aws.String(bucketName),
 			Policy: aws.String(policy),
@@ -2050,18 +2071,23 @@ func TestBucketEncryption(t *testing.T) {
 		t.Fatalf("CreateBucket failed: %v", err)
 	}
 
-	t.Run("NoEncryptionInitially", func(t *testing.T) {
-		_, err := client.GetBucketEncryption(context.TODO(), &s3.GetBucketEncryptionInput{
-			Bucket: aws.String(bucketName),
-		})
-		// Should return ServerSideEncryptionConfigurationNotFoundError
-		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) ||
-			apiErr.ErrorCode() != "ServerSideEncryptionConfigurationNotFoundError" {
-			t.Errorf("Expected ServerSideEncryptionConfigurationNotFoundError, got: %v", err)
+	assertDefaultEncryption := func(t *testing.T) {
+		t.Helper()
+		resp, err := client.GetBucketEncryption(
+			context.TODO(),
+			&s3.GetBucketEncryptionInput{Bucket: aws.String(bucketName)},
+		)
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-
+		rules := resp.ServerSideEncryptionConfiguration.Rules
+		if len(rules) != 1 ||
+			rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm != "AES256" ||
+			aws.ToBool(rules[0].BucketKeyEnabled) {
+			t.Fatalf("unexpected encryption defaults: %+v", rules)
+		}
+	}
+	t.Run("DefaultEncryptionInitially", assertDefaultEncryption)
 	t.Run("PutAndGetEncryption", func(t *testing.T) {
 		_, err := client.PutBucketEncryption(context.TODO(), &s3.PutBucketEncryptionInput{
 			Bucket: aws.String(bucketName),
@@ -2114,17 +2140,7 @@ func TestBucketEncryption(t *testing.T) {
 			t.Fatalf("DeleteBucketEncryption failed: %v", err)
 		}
 
-		_, err = client.GetBucketEncryption(context.TODO(), &s3.GetBucketEncryptionInput{
-			Bucket: aws.String(bucketName),
-		})
-		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) ||
-			apiErr.ErrorCode() != "ServerSideEncryptionConfigurationNotFoundError" {
-			t.Errorf(
-				"Expected ServerSideEncryptionConfigurationNotFoundError after delete, got: %v",
-				err,
-			)
-		}
+		assertDefaultEncryption(t)
 	})
 }
 
@@ -2347,17 +2363,32 @@ func TestConditionalHeaders(t *testing.T) {
 	})
 
 	t.Run("IfModifiedSince_NotModified", func(t *testing.T) {
-		// Use a future time - object should not have been modified since then
-		futureTime := lastModified.Add(1 * 24 * 60 * 60 * 1e9) // Add 1 day
-		_, err := client.GetObject(context.TODO(), &s3.GetObjectInput{
-			Bucket:          aws.String(bucketName),
-			Key:             aws.String(key),
-			IfModifiedSince: aws.Time(futureTime),
+		_, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+			Bucket: aws.String(bucketName), Key: aws.String(key), IfModifiedSince: &lastModified,
 		})
-		if err == nil {
-			t.Fatal("Expected 304 Not Modified for If-Modified-Since with future time")
+		var response interface{ HTTPStatusCode() int }
+		if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusNotModified {
+			t.Fatalf("expected 304 at Last-Modified, got %v", err)
 		}
-		t.Logf("Got expected condition response for If-Modified-Since: %v", err)
+	})
+
+	t.Run("IfModifiedSince_FutureDateIgnored", func(t *testing.T) {
+		// S3 ignores future dates, as recorded by txt-conditional-date-headers-and-precedence.
+		resp, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+			Bucket: aws.String(
+				bucketName,
+			),
+			Key:             aws.String(key),
+			IfModifiedSince: aws.Time(lastModified.Add(24 * time.Hour)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		got, err := io.ReadAll(resp.Body)
+		if err != nil || string(got) != content {
+			t.Fatalf("expected original content, got %q, %v", got, err)
+		}
 	})
 
 	t.Run("IfUnmodifiedSince_Success", func(t *testing.T) {
@@ -2774,18 +2805,21 @@ func TestPublicAccessBlock(t *testing.T) {
 		t.Fatalf("CreateBucket failed: %v", err)
 	}
 
-	t.Run("NoPublicAccessBlockInitially", func(t *testing.T) {
-		_, err := client.GetPublicAccessBlock(context.TODO(), &s3.GetPublicAccessBlockInput{
-			Bucket: aws.String(bucketName),
-		})
-		// Should return NoSuchPublicAccessBlockConfiguration
-		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) ||
-			apiErr.ErrorCode() != "NoSuchPublicAccessBlockConfiguration" {
-			t.Errorf("Expected NoSuchPublicAccessBlockConfiguration, got: %v", err)
+	t.Run("PublicAccessBlockedInitially", func(t *testing.T) {
+		resp, err := client.GetPublicAccessBlock(
+			context.TODO(),
+			&s3.GetPublicAccessBlockInput{Bucket: aws.String(bucketName)},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := resp.PublicAccessBlockConfiguration
+		if c == nil || !aws.ToBool(c.BlockPublicAcls) || !aws.ToBool(c.BlockPublicPolicy) ||
+			!aws.ToBool(c.IgnorePublicAcls) ||
+			!aws.ToBool(c.RestrictPublicBuckets) {
+			t.Fatalf("expected all four public access protections, got %+v", c)
 		}
 	})
-
 	t.Run("PutAndGetPublicAccessBlock", func(t *testing.T) {
 		_, err := client.PutPublicAccessBlock(context.TODO(), &s3.PutPublicAccessBlockInput{
 			Bucket: aws.String(bucketName),
@@ -3466,7 +3500,7 @@ func TestCopyObjectWithObjectLock(t *testing.T) {
 		t.Fatalf("CopyObject failed: %v", err)
 	}
 
-	// Verify copied object has lock fields
+	// Retention and legal holds apply to the source version only.
 	resp, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String("dst.txt"),
@@ -3476,11 +3510,20 @@ func TestCopyObjectWithObjectLock(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.ObjectLockMode != types.ObjectLockModeGovernance {
-		t.Errorf("expected ObjectLockMode GOVERNANCE, got %v", resp.ObjectLockMode)
+	if resp.ObjectLockMode != "" || resp.ObjectLockRetainUntilDate != nil ||
+		resp.ObjectLockLegalHoldStatus != "" {
+		t.Fatal("copy inherited lock settings from the source version")
 	}
-	if resp.ObjectLockLegalHoldStatus != types.ObjectLockLegalHoldStatusOn {
-		t.Errorf("expected LegalHoldStatus ON, got %v", resp.ObjectLockLegalHoldStatus)
+	src, err := client.HeadObject(
+		ctx,
+		&s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("src.txt")},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.ObjectLockMode != types.ObjectLockModeGovernance ||
+		src.ObjectLockLegalHoldStatus != types.ObjectLockLegalHoldStatusOn {
+		t.Fatal("copy changed source protection")
 	}
 }
 
@@ -3968,10 +4011,10 @@ func TestPartNumber(t *testing.T) {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
-	// HeadObject should show parts count
+	// S3 reports PartsCount when HeadObject requests a specific part.
 	headResp, err := client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
+		Key:    aws.String(key), PartNumber: aws.Int32(1),
 	})
 	if err != nil {
 		t.Fatalf("HeadObject failed: %v", err)

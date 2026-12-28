@@ -29,6 +29,8 @@ type Owner struct {
 }
 
 type BucketInfo struct {
+	BucketArn    string `xml:"BucketArn,omitempty"`
+	BucketRegion string `xml:"BucketRegion,omitempty"`
 	Name         string `xml:"Name"`
 	CreationDate string `xml:"CreationDate"`
 }
@@ -48,6 +50,7 @@ type ListBucketsResult struct {
 }
 
 type CopyObjectResult struct {
+	GetObjectAttributesChecksum
 	XMLName      xml.Name `xml:"CopyObjectResult"`
 	ETag         string   `xml:"ETag"`
 	LastModified string   `xml:"LastModified"`
@@ -89,12 +92,61 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
-	XMLName   xml.Name `xml:"Error"`
-	Code      string   `xml:"Code"`
-	Message   string   `xml:"Message"`
-	Resource  string   `xml:"Resource"`
-	RequestID string   `xml:"RequestId"`
-	HostId    string   `xml:"HostId"` // optional but common
+	QueryParameter             string `xml:"QueryParameter,omitempty"`
+	Region                     string `xml:"Region,omitempty"`
+	SignatureProvided          string `xml:"SignatureProvided,omitempty"`
+	HeadersNotSigned           string `xml:"HeadersNotSigned,omitempty"`
+	CanonicalRequest           string `xml:"CanonicalRequest,omitempty"`
+	StringToSign               string `xml:"StringToSign,omitempty"`
+	RequestTime                string `xml:"RequestTime,omitempty"`
+	MaxAllowedSkewMilliseconds int64  `xml:"MaxAllowedSkewMilliseconds,omitempty"`
+	ServerTime                 string `xml:"ServerTime,omitempty"`
+	AmzExpires                 string `xml:"X-Amz-Expires,omitempty"`
+	Expires                    string `xml:"Expires,omitempty"`
+
+	BucketNamespace       string   `xml:"BucketNamespace,omitempty"`
+	LocationConstraint    string   `xml:"LocationConstraint,omitempty"`
+	Detail                string   `xml:"Detail,omitempty"`
+	TargetBucket          string   `xml:"TargetBucket,omitempty"`
+	ClientComputedSHA256  string   `xml:"ClientComputedContentSHA256,omitempty"`
+	ComputedSHA256        string   `xml:"S3ComputedContentSHA256,omitempty"`
+	Method                string   `xml:"Method,omitempty"`
+	ResourceType          string   `xml:"ResourceType,omitempty"`
+	AnnotationName        string   `xml:"AnnotationName,omitempty"`
+	TagKey                *string  `xml:"TagKey,omitempty"`
+	TagValue              *string  `xml:"TagValue,omitempty"`
+	Header                string   `xml:"Header,omitempty"`
+	AdditionalMessage     string   `xml:"additionalMessage,omitempty"`
+	ContentMD5            *string  `xml:"Content-MD5,omitempty"`
+	ExpectedDigest        string   `xml:"ExpectedDigest,omitempty"`
+	CalculatedDigest      string   `xml:"CalculatedDigest,omitempty"`
+	PartNumber            int      `xml:"PartNumber,omitempty"`
+	ETag                  string   `xml:"ETag,omitempty"`
+	ProposedSize          *int64   `xml:"ProposedSize,omitempty"`
+	MinSizeAllowed        int      `xml:"MinSizeAllowed,omitempty"`
+	ArgumentName1         string   `xml:"ArgumentName1,omitempty"`
+	ArgumentValue1        string   `xml:"ArgumentValue1,omitempty"`
+	RangeRequested        string   `xml:"RangeRequested,omitempty"`
+	ActualObjectSize      *int64   `xml:"ActualObjectSize,omitempty"`
+	PartNumberRequested   int      `xml:"PartNumberRequested,omitempty"`
+	ActualPartCount       int      `xml:"ActualPartCount,omitempty"`
+	MaxSizeAllowed        int      `xml:"MaxSizeAllowed,omitempty"`
+	Size                  int      `xml:"Size,omitempty"`
+	Condition             string   `xml:"Condition,omitempty"`
+	StorageClass          string   `xml:"StorageClass,omitempty"`
+	StorageClassRequested string   `xml:"StorageClassRequested,omitempty"`
+	ArgumentValue         *string  `xml:"ArgumentValue,omitempty"`
+	ArgumentName          string   `xml:"ArgumentName,omitempty"`
+	UploadId              *string  `xml:"UploadId,omitempty"`
+	VersionId             string   `xml:"VersionId,omitempty"`
+	Key                   string   `xml:"Key,omitempty"`
+	BucketName            string   `xml:"BucketName,omitempty"`
+	XMLName               xml.Name `xml:"Error"`
+	Code                  string   `xml:"Code"`
+	Message               string   `xml:"Message"`
+	Resource              string   `xml:"Resource,omitempty"`
+	RequestID             string   `xml:"RequestId"`
+	HostId                string   `xml:"HostId"` // optional but common
 }
 
 // DeleteObjectsResult represents the result of deleting a single object in batch delete.
@@ -129,9 +181,13 @@ type ListObjectsV2Result struct {
 	IsTruncated           bool
 	KeyCount              int
 	NextContinuationToken string
+	// LastScannedKey includes keys consumed by the last common prefix. It
+	// lets the REST cursor resume correctly if the delimiter changes.
+	LastScannedKey string
 }
 
 type ObjectInfo struct {
+	ChecksumType      string         `xml:"ChecksumType,omitempty"`
 	Key               string         `xml:"Key"`
 	LastModified      string         `xml:"LastModified"`
 	ETag              string         `xml:"ETag"`
@@ -150,8 +206,10 @@ type RestoreStatus struct {
 
 // RestoreRequest represents the XML body for POST /{key}?restore.
 type RestoreRequest struct {
+	Unknown              []struct{}            `xml:",any"`
+	Description          string                `xml:"Description,omitempty"`
 	XMLName              xml.Name              `xml:"RestoreRequest"`
-	Days                 int                   `xml:"Days,omitempty"`
+	Days                 *int                  `xml:"Days,omitempty"`
 	GlacierJobParameters *GlacierJobParameters `xml:"GlacierJobParameters,omitempty"`
 }
 
@@ -282,14 +340,17 @@ type ListVersionsResult struct {
 
 // VersionInfo represents a single version in ListObjectVersions.
 type VersionInfo struct {
-	Key          string `xml:"Key"`
-	VersionId    string `xml:"VersionId"`
-	IsLatest     bool   `xml:"IsLatest"`
-	LastModified string `xml:"LastModified"`
-	ETag         string `xml:"ETag"`
-	Size         int64  `xml:"Size"`
-	StorageClass string `xml:"StorageClass"`
-	Owner        *Owner `xml:"Owner,omitempty"`
+	RestoreStatus     *RestoreStatus `xml:"RestoreStatus,omitempty"`
+	ChecksumAlgorithm string         `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType      string         `xml:"ChecksumType,omitempty"`
+	Key               string         `xml:"Key"`
+	VersionId         string         `xml:"VersionId"`
+	IsLatest          bool           `xml:"IsLatest"`
+	LastModified      string         `xml:"LastModified"`
+	ETag              string         `xml:"ETag"`
+	Size              int64          `xml:"Size"`
+	StorageClass      string         `xml:"StorageClass"`
+	Owner             *Owner         `xml:"Owner,omitempty"`
 }
 
 // DeleteMarker represents a delete marker in ListObjectVersions.
@@ -433,36 +494,47 @@ const (
 
 // MultipartUpload represents an in-progress multipart upload.
 type MultipartUpload struct {
-	UploadId             string
-	Bucket               string
-	Key                  string
-	Initiator            *Owner
-	Owner                *Owner
-	Initiated            string // RFC3339 formatted time
-	Parts                map[int]*PartInfo
-	ContentType          string
-	Metadata             map[string]string
-	Tags                 map[string]string
-	CacheControl         string
-	Expires              *time.Time
-	ContentEncoding      string
-	ContentLanguage      string
-	ContentDisposition   string
-	RetentionMode        string
-	RetainUntilDate      *time.Time
-	LegalHoldStatus      string
-	StorageClass         string
-	ServerSideEncryption string
-	SSEKMSKeyId          string
-	SSECustomerAlgorithm string
-	SSECustomerKeyMD5    string
-	ChecksumAlgorithm    string
-	ChecksumType         string
-	ChecksumCRC32        string
-	ChecksumCRC32C       string
-	ChecksumCRC64NVME    string
-	ChecksumSHA1         string
-	ChecksumSHA256       string
+	VersionId string
+	ACL       *AccessControlPolicy
+	KMSSettings
+	UploadId                string
+	Bucket                  string
+	Key                     string
+	Initiator               *Owner
+	Owner                   *Owner
+	Initiated               string // RFC3339 formatted time
+	Parts                   map[int]*PartInfo
+	WebsiteRedirectLocation string
+	ContentTypeSet          bool
+	ContentType             string
+	Metadata                map[string]string
+	Tags                    map[string]string
+	CacheControl            string
+	Expires                 string
+	ContentEncoding         string
+	ContentLanguage         string
+	ContentDisposition      string
+	RetentionMode           string
+	RetainUntilDate         *time.Time
+	EventHold               EventHold
+	LegalHoldStatus         string
+	StorageClass            string
+	ServerSideEncryption    string
+	SSEKMSKeyId             string
+	SSECustomerAlgorithm    string
+	SSECustomerKeyMD5       string
+	ChecksumAlgorithm       string
+	ChecksumType            string
+	ChecksumCRC32           string
+	ChecksumCRC32C          string
+	ChecksumCRC64NVME       string
+	ChecksumSHA1            string
+	ChecksumSHA256          string
+	ChecksumMD5             string
+	ChecksumSHA512          string
+	ChecksumXXHASH3         string
+	ChecksumXXHASH64        string
+	ChecksumXXHASH128       string
 }
 
 // PartInfo represents an uploaded part.
@@ -470,6 +542,7 @@ type PartInfo struct {
 	PartNumber        int
 	ETag              string
 	Size              int64
+	segments          [][]byte // immutable, used instead of Data for segmented bodies
 	Data              []byte
 	LastModified      string // RFC3339 formatted time
 	ChecksumCRC32     string
@@ -477,6 +550,11 @@ type PartInfo struct {
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
 	ChecksumSHA256    string
+	ChecksumMD5       string
+	ChecksumSHA512    string
+	ChecksumXXHASH3   string
+	ChecksumXXHASH64  string
+	ChecksumXXHASH128 string
 }
 
 // InitiateMultipartUploadResult is the XML response for CreateMultipartUpload.
@@ -505,6 +583,11 @@ type CompletePart struct {
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
 }
 
 // CompleteMultipartUploadResult is the XML response for CompleteMultipartUpload.
@@ -520,6 +603,11 @@ type CompleteMultipartUploadResult struct {
 	ChecksumCRC64NVME string   `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string   `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string   `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string   `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string   `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string   `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string   `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string   `xml:"ChecksumXXHASH128,omitempty"`
 	ChecksumType      string   `xml:"ChecksumType,omitempty"`
 }
 
@@ -530,8 +618,8 @@ type ListMultipartUploadsResult struct {
 	Bucket             string         `xml:"Bucket"`
 	KeyMarker          string         `xml:"KeyMarker"`
 	UploadIdMarker     string         `xml:"UploadIdMarker"`
-	NextKeyMarker      string         `xml:"NextKeyMarker,omitempty"`
-	NextUploadIdMarker string         `xml:"NextUploadIdMarker,omitempty"`
+	NextKeyMarker      string         `xml:"NextKeyMarker"`
+	NextUploadIdMarker string         `xml:"NextUploadIdMarker"`
 	MaxUploads         int            `xml:"MaxUploads"`
 	IsTruncated        bool           `xml:"IsTruncated"`
 	Uploads            []UploadInfo   `xml:"Upload,omitempty"`
@@ -543,16 +631,21 @@ type ListMultipartUploadsResult struct {
 
 // UploadInfo represents an upload in ListMultipartUploads response.
 type UploadInfo struct {
-	Key          string `xml:"Key"`
-	UploadId     string `xml:"UploadId"`
-	Initiator    *Owner `xml:"Initiator"`
-	Owner        *Owner `xml:"Owner"`
-	StorageClass string `xml:"StorageClass"`
-	Initiated    string `xml:"Initiated"`
+	ChecksumAlgorithm string `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType      string `xml:"ChecksumType,omitempty"`
+	Key               string `xml:"Key"`
+	UploadId          string `xml:"UploadId"`
+	Initiator         *Owner `xml:"Initiator"`
+	Owner             *Owner `xml:"Owner"`
+	StorageClass      string `xml:"StorageClass"`
+	Initiated         string `xml:"Initiated"`
 }
 
 // ListPartsResult is the XML response for ListParts.
 type ListPartsResult struct {
+	EncodingType         string     `xml:"EncodingType,omitempty"`
+	ChecksumAlgorithm    string     `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType         string     `xml:"ChecksumType,omitempty"`
 	XMLName              xml.Name   `xml:"ListPartsResult"`
 	Xmlns                string     `xml:"xmlns,attr,omitempty"`
 	Bucket               string     `xml:"Bucket"`
@@ -562,7 +655,7 @@ type ListPartsResult struct {
 	Owner                *Owner     `xml:"Owner"`
 	StorageClass         string     `xml:"StorageClass"`
 	PartNumberMarker     int        `xml:"PartNumberMarker"`
-	NextPartNumberMarker int        `xml:"NextPartNumberMarker,omitempty"`
+	NextPartNumberMarker int        `xml:"NextPartNumberMarker"`
 	MaxParts             int        `xml:"MaxParts"`
 	IsTruncated          bool       `xml:"IsTruncated"`
 	Parts                []PartItem `xml:"Part,omitempty"`
@@ -579,6 +672,11 @@ type PartItem struct {
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
 }
 
 // ObjectLockConfiguration represents the bucket's Object Lock configuration.
@@ -596,17 +694,21 @@ type ObjectLockRule struct {
 
 // DefaultRetention represents the default retention settings.
 type DefaultRetention struct {
-	Mode  string `xml:"Mode,omitempty"` // GOVERNANCE or COMPLIANCE
-	Days  int    `xml:"Days,omitempty"`
-	Years int    `xml:"Years,omitempty"`
+	DefaultEventHold *EventHoldDuration `xml:"DefaultEventHold,omitempty"`
+	Mode             string             `xml:"Mode,omitempty"` // GOVERNANCE or COMPLIANCE
+	Days             int                `xml:"Days,omitempty"`
+	Years            int                `xml:"Years,omitempty"`
 }
 
 // ObjectLockRetention represents the retention settings for an object.
 type ObjectLockRetention struct {
-	XMLName         xml.Name `xml:"Retention"`
-	Xmlns           string   `xml:"xmlns,attr,omitempty"`
-	Mode            string   `xml:"Mode,omitempty"`
-	RetainUntilDate string   `xml:"RetainUntilDate,omitempty"`
+	Unknown           []struct{}         `xml:",any"`
+	XMLName           xml.Name           `xml:"Retention"`
+	Xmlns             string             `xml:"xmlns,attr,omitempty"`
+	Mode              string             `xml:"Mode,omitempty"`
+	RetainUntilDate   string             `xml:"RetainUntilDate,omitempty"`
+	EventHold         string             `xml:"EventHold,omitempty"`
+	EventHoldDuration *EventHoldDuration `xml:"EventHoldDuration,omitempty"`
 }
 
 // ObjectLockLegalHold represents the legal hold status for an object.
@@ -632,6 +734,18 @@ const (
 
 // CopyPartResult is the XML response for UploadPartCopy.
 type CopyPartResult struct {
+	Xmlns             string `xml:"xmlns,attr,omitempty"`
+	ChecksumCRC32     string `xml:"ChecksumCRC32,omitempty"`
+	ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
+	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
+	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
+
 	XMLName      xml.Name `xml:"CopyPartResult"`
 	ETag         string   `xml:"ETag"`
 	LastModified string   `xml:"LastModified"`
@@ -655,6 +769,11 @@ type GetObjectAttributesChecksum struct {
 	ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
 }
 
@@ -662,7 +781,7 @@ type GetObjectAttributesChecksum struct {
 type GetObjectAttributesObjectParts struct {
 	IsTruncated          bool                          `xml:"IsTruncated"`
 	MaxParts             int                           `xml:"MaxParts"`
-	NextPartNumberMarker int                           `xml:"NextPartNumberMarker,omitempty"`
+	NextPartNumberMarker int                           `xml:"NextPartNumberMarker"`
 	PartNumberMarker     int                           `xml:"PartNumberMarker"`
 	PartsCount           int                           `xml:"PartsCount,omitempty"`
 	TotalPartsCount      int                           `xml:"TotalPartsCount,omitempty"`
@@ -677,6 +796,11 @@ type GetObjectAttributesPartItem struct {
 	ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
 }
 
@@ -689,9 +813,10 @@ const (
 
 // LifecycleConfiguration represents bucket lifecycle rules.
 type LifecycleConfiguration struct {
-	XMLName xml.Name        `xml:"LifecycleConfiguration"`
-	Xmlns   string          `xml:"xmlns,attr,omitempty"`
-	Rules   []LifecycleRule `xml:"Rule"`
+	TransitionDefaultMinimumObjectSize string          `xml:"-"`
+	XMLName                            xml.Name        `xml:"LifecycleConfiguration"`
+	Xmlns                              string          `xml:"xmlns,attr,omitempty"`
+	Rules                              []LifecycleRule `xml:"Rule"`
 }
 
 // LifecycleRule represents a single lifecycle rule.
@@ -709,23 +834,26 @@ type LifecycleRule struct {
 
 // LifecycleFilter specifies which objects the rule applies to.
 type LifecycleFilter struct {
-	Prefix                string              `xml:"Prefix,omitempty"`
-	Tag                   *Tag                `xml:"Tag,omitempty"`
-	And                   *LifecycleFilterAnd `xml:"And,omitempty"`
-	ObjectSizeGreaterThan int64               `xml:"ObjectSizeGreaterThan,omitempty"`
-	ObjectSizeLessThan    int64               `xml:"ObjectSizeLessThan,omitempty"`
+	PrefixSet, GreaterThanSet, LessThanSet bool                `xml:"-"`
+	Prefix                                 string              `xml:"Prefix,omitempty"`
+	Tag                                    *Tag                `xml:"Tag,omitempty"`
+	And                                    *LifecycleFilterAnd `xml:"And,omitempty"`
+	ObjectSizeGreaterThan                  int64               `xml:"ObjectSizeGreaterThan,omitempty"`
+	ObjectSizeLessThan                     int64               `xml:"ObjectSizeLessThan,omitempty"`
 }
 
 // LifecycleFilterAnd represents AND logic for filter conditions.
 type LifecycleFilterAnd struct {
-	Prefix                string `xml:"Prefix,omitempty"`
-	Tags                  []Tag  `xml:"Tag,omitempty"`
-	ObjectSizeGreaterThan int64  `xml:"ObjectSizeGreaterThan,omitempty"`
-	ObjectSizeLessThan    int64  `xml:"ObjectSizeLessThan,omitempty"`
+	PrefixSet, GreaterThanSet, LessThanSet bool   `xml:"-"`
+	Prefix                                 string `xml:"Prefix,omitempty"`
+	Tags                                   []Tag  `xml:"Tag,omitempty"`
+	ObjectSizeGreaterThan                  int64  `xml:"ObjectSizeGreaterThan,omitempty"`
+	ObjectSizeLessThan                     int64  `xml:"ObjectSizeLessThan,omitempty"`
 }
 
 // LifecycleExpiration defines when objects expire.
 type LifecycleExpiration struct {
+	MarkerSet                 bool   `xml:"-"`
 	Days                      int    `xml:"Days,omitempty"`
 	Date                      string `xml:"Date,omitempty"`
 	ExpiredObjectDeleteMarker bool   `xml:"ExpiredObjectDeleteMarker,omitempty"`
@@ -733,6 +861,7 @@ type LifecycleExpiration struct {
 
 // LifecycleTransition defines when objects transition to a different storage class.
 type LifecycleTransition struct {
+	DaysSet      bool   `xml:"-"`
 	Days         int    `xml:"Days,omitempty"`
 	Date         string `xml:"Date,omitempty"`
 	StorageClass string `xml:"StorageClass"`
@@ -740,13 +869,15 @@ type LifecycleTransition struct {
 
 // NoncurrentVersionExpiration defines when noncurrent versions expire.
 type NoncurrentVersionExpiration struct {
-	NoncurrentDays          int `xml:"NoncurrentDays,omitempty"`
-	NewerNoncurrentVersions int `xml:"NewerNoncurrentVersions,omitempty"`
+	NewerSet                bool `xml:"-"`
+	NoncurrentDays          int  `xml:"NoncurrentDays,omitempty"`
+	NewerNoncurrentVersions int  `xml:"NewerNoncurrentVersions,omitempty"`
 }
 
 // NoncurrentVersionTransition defines when noncurrent versions transition.
 type NoncurrentVersionTransition struct {
-	NoncurrentDays          int    `xml:"NoncurrentDays,omitempty"`
+	DaysSet, NewerSet       bool   `xml:"-"`
+	NoncurrentDays          int    `xml:"NoncurrentDays"`
 	StorageClass            string `xml:"StorageClass"`
 	NewerNoncurrentVersions int    `xml:"NewerNoncurrentVersions,omitempty"`
 }
@@ -771,8 +902,10 @@ type ServerSideEncryptionConfiguration struct {
 
 // ServerSideEncryptionRule represents a single encryption rule.
 type ServerSideEncryptionRule struct {
+	BlockedEncryptionTypes             *BlockedEncryptionTypes        `xml:"BlockedEncryptionTypes,omitempty"`
+	Unknown                            []struct{}                     `xml:",any"`
 	ApplyServerSideEncryptionByDefault *ServerSideEncryptionByDefault `xml:"ApplyServerSideEncryptionByDefault,omitempty"`
-	BucketKeyEnabled                   bool                           `xml:"BucketKeyEnabled,omitempty"`
+	BucketKeyEnabled                   bool                           `xml:"BucketKeyEnabled"`
 }
 
 // ServerSideEncryptionByDefault represents the default encryption settings.
@@ -790,6 +923,7 @@ const (
 
 // CORSConfiguration represents bucket CORS settings.
 type CORSConfiguration struct {
+	Unknown   []struct{} `xml:",any"`
 	XMLName   xml.Name   `xml:"CORSConfiguration"`
 	Xmlns     string     `xml:"xmlns,attr,omitempty"`
 	CORSRules []CORSRule `xml:"CORSRule"`
@@ -797,12 +931,13 @@ type CORSConfiguration struct {
 
 // CORSRule represents a single CORS rule.
 type CORSRule struct {
-	ID             string   `xml:"ID,omitempty"`
-	AllowedHeaders []string `xml:"AllowedHeader,omitempty"`
-	AllowedMethods []string `xml:"AllowedMethod"`
-	AllowedOrigins []string `xml:"AllowedOrigin"`
-	ExposeHeaders  []string `xml:"ExposeHeader,omitempty"`
-	MaxAgeSeconds  int      `xml:"MaxAgeSeconds,omitempty"`
+	Unknown        []struct{} `xml:",any"`
+	ID             string     `xml:"ID,omitempty"`
+	AllowedHeaders []string   `xml:"AllowedHeader,omitempty"`
+	AllowedMethods []string   `xml:"AllowedMethod"`
+	AllowedOrigins []string   `xml:"AllowedOrigin"`
+	ExposeHeaders  []string   `xml:"ExposeHeader,omitempty"`
+	MaxAgeSeconds  int        `xml:"MaxAgeSeconds,omitempty"`
 }
 
 // WebsiteConfiguration represents bucket static website hosting settings.
@@ -813,6 +948,26 @@ type WebsiteConfiguration struct {
 	ErrorDocument         *ErrorDocument         `xml:"ErrorDocument,omitempty"`
 	RedirectAllRequestsTo *RedirectAllRequestsTo `xml:"RedirectAllRequestsTo,omitempty"`
 	RoutingRules          []RoutingRule          `xml:"RoutingRules>RoutingRule,omitempty"`
+}
+
+// MarshalXML omits the RoutingRules container when no rules are configured.
+// The encoding/xml nested field tag otherwise emits an empty parent element.
+func (c WebsiteConfiguration) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	type rules struct {
+		Items []RoutingRule `xml:"RoutingRule"`
+	}
+	doc := struct {
+		XMLName               xml.Name               `xml:"WebsiteConfiguration"`
+		Xmlns                 string                 `xml:"xmlns,attr,omitempty"`
+		IndexDocument         *IndexDocument         `xml:",omitempty"`
+		ErrorDocument         *ErrorDocument         `xml:",omitempty"`
+		RedirectAllRequestsTo *RedirectAllRequestsTo `xml:",omitempty"`
+		RoutingRules          *rules                 `xml:",omitempty"`
+	}{Xmlns: c.Xmlns, IndexDocument: c.IndexDocument, ErrorDocument: c.ErrorDocument, RedirectAllRequestsTo: c.RedirectAllRequestsTo}
+	if len(c.RoutingRules) > 0 {
+		doc.RoutingRules = &rules{c.RoutingRules}
+	}
+	return e.Encode(doc)
 }
 
 // IndexDocument specifies the index document for the website.
@@ -839,17 +994,17 @@ type RoutingRule struct {
 
 // RoutingRuleCondition specifies when a routing rule applies.
 type RoutingRuleCondition struct {
-	HttpErrorCodeReturnedEquals string `xml:"HttpErrorCodeReturnedEquals,omitempty"`
+	HttpErrorCodeReturnedEquals *int   `xml:"HttpErrorCodeReturnedEquals,omitempty"`
 	KeyPrefixEquals             string `xml:"KeyPrefixEquals,omitempty"`
 }
 
 // RoutingRuleRedirect specifies where to redirect.
 type RoutingRuleRedirect struct {
-	HostName             string `xml:"HostName,omitempty"`
-	HttpRedirectCode     string `xml:"HttpRedirectCode,omitempty"`
-	Protocol             string `xml:"Protocol,omitempty"`
-	ReplaceKeyPrefixWith string `xml:"ReplaceKeyPrefixWith,omitempty"`
-	ReplaceKeyWith       string `xml:"ReplaceKeyWith,omitempty"`
+	HostName             *string `xml:"HostName,omitempty"`
+	HttpRedirectCode     *int    `xml:"HttpRedirectCode,omitempty"`
+	Protocol             string  `xml:"Protocol,omitempty"`
+	ReplaceKeyPrefixWith string  `xml:"ReplaceKeyPrefixWith,omitempty"`
+	ReplaceKeyWith       string  `xml:"ReplaceKeyWith,omitempty"`
 }
 
 // PublicAccessBlockConfiguration represents bucket public access block settings.
@@ -886,4 +1041,8 @@ type PutBucketLoggingResult struct {
 // IsArchivedStorageClass returns true if the storage class is an archived tier.
 func IsArchivedStorageClass(sc string) bool {
 	return sc == "GLACIER" || sc == "DEEP_ARCHIVE"
+}
+
+type BlockedEncryptionTypes struct {
+	Types []string `xml:"EncryptionType"`
 }

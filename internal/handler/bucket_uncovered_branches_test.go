@@ -243,9 +243,13 @@ func TestBucketHelperUncoveredBranches(t *testing.T) {
 			},
 		}
 		for i, cfg := range cases {
+			want := "InvalidArgument"
+			if i == 1 || i == 2 || i == 4 || i == 5 {
+				want = "MalformedXML"
+			}
 			if code, _, ok := validateLifecycleConfiguration(&cfg); ok ||
-				code != "InvalidArgument" {
-				t.Fatalf("case %d should fail InvalidArgument: ok=%v code=%s", i, ok, code)
+				code != want {
+				t.Fatalf("case %d should fail %s: ok=%v code=%s", i, want, ok, code)
 			}
 		}
 
@@ -310,14 +314,14 @@ func TestBucketCreateHeadAndPostUncoveredBranches(t *testing.T) {
 			h.hooks.putBucketACL = origPutACL
 		}()
 
-		h.hooks.createBucket = func(*Handler, string) error { return backend.ErrBucketAlreadyOwnedByYou }
+		h.hooks.createBucket = func(*Handler, string, backend.CreateBucketOptions) error { return backend.ErrBucketAlreadyOwnedByYou }
 		wOwned := doRequest(
 			h,
 			newRequest(http.MethodPut, "http://example.test/create-owned", "", nil),
 		)
 		requireStatus(t, wOwned, http.StatusOK)
 
-		h.hooks.createBucket = func(*Handler, string) error { return backend.ErrBucketAlreadyExists }
+		h.hooks.createBucket = func(*Handler, string, backend.CreateBucketOptions) error { return backend.ErrBucketAlreadyExists }
 		wExists := doRequest(
 			h,
 			newRequest(http.MethodPut, "http://example.test/create-exists", "", nil),
@@ -325,7 +329,7 @@ func TestBucketCreateHeadAndPostUncoveredBranches(t *testing.T) {
 		requireStatus(t, wExists, http.StatusConflict)
 		requireS3ErrorCode(t, wExists, "BucketAlreadyExists")
 
-		h.hooks.createBucket = func(*Handler, string) error { return errors.New("create boom") }
+		h.hooks.createBucket = func(*Handler, string, backend.CreateBucketOptions) error { return errors.New("create boom") }
 		wInternal := doRequest(
 			h,
 			newRequest(http.MethodPut, "http://example.test/create-internal", "", nil),
@@ -348,35 +352,21 @@ func TestBucketCreateHeadAndPostUncoveredBranches(t *testing.T) {
 		requireStatus(t, wACLParse, http.StatusBadRequest)
 		requireS3ErrorCode(t, wACLParse, "InvalidArgument")
 
-		h.hooks.putBucketACL = func(*Handler, string, *backend.AccessControlPolicy) error {
-			return errors.New("put acl boom")
-		}
-		wACLInternal := doRequest(
-			h,
-			newRequest(http.MethodPut, "http://example.test/create-acl-internal", "", nil),
-		)
-		requireStatus(t, wACLInternal, http.StatusInternalServerError)
-		requireS3ErrorCode(t, wACLInternal, "InternalError")
-
-		count := 0
-		h.hooks.putBucketACL = func(*Handler, string, *backend.AccessControlPolicy) error {
-			count++
-			return nil
-		}
 		wCannedACL := doRequest(
 			h,
 			newRequest(
 				http.MethodPut,
 				"http://example.test/create-canned-acl",
 				"",
-				map[string]string{
-					"x-amz-acl": "public-read",
-				},
+				map[string]string{"x-amz-acl": "public-read"},
 			),
 		)
-		requireStatus(t, wCannedACL, http.StatusOK)
-		if count != 1 {
-			t.Fatalf("expected PutBucketACL to be called once, got %d", count)
+		requireStatus(t, wCannedACL, 400)
+		requireS3ErrorCode(t, wCannedACL, "InvalidBucketAclWithObjectOwnership")
+		for _, name := range []string{"create-acl-parse", "create-canned-acl"} {
+			if _, ok := b.GetBucket(name); ok {
+				t.Fatalf("invalid ACL created %s", name)
+			}
 		}
 	})
 
@@ -846,7 +836,7 @@ func TestBucketListVersioningAndConfigInternalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/no-bucket-for-acl?acl",
-				`<AccessControlPolicy><AccessControlList><Grant><Grantee><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`,
+				`<AccessControlPolicy><Owner><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`,
 				ownerHeaders,
 			),
 		)
@@ -861,7 +851,7 @@ func TestBucketListVersioningAndConfigInternalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/cfg-err?acl",
-				`<AccessControlPolicy><AccessControlList><Grant><Grantee><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`,
+				`<AccessControlPolicy><Owner><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`,
 				ownerHeaders,
 			),
 		)
@@ -889,7 +879,7 @@ func TestBucketListVersioningAndConfigInternalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/cfg-err?lifecycle",
-				`<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>-1</Days></Expiration></Rule></LifecycleConfiguration>`,
+				`<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status><Expiration><Days>-1</Days></Expiration></Rule></LifecycleConfiguration>`,
 				ownerHeaders,
 			),
 		)
@@ -904,7 +894,7 @@ func TestBucketListVersioningAndConfigInternalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/cfg-err?lifecycle",
-				`<LifecycleConfiguration><Rule><ID>r</ID><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>`,
+				`<LifecycleConfiguration><Rule><Filter/><ID>r</ID><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>`,
 				ownerHeaders,
 			),
 		)

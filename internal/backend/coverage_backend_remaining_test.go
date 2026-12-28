@@ -200,8 +200,8 @@ func TestBackendBucketControlsAndLoggingCoverage(t *testing.T) {
 	}
 	if err := b.PutBucketLogging("src-controls", &BucketLoggingStatus{
 		LoggingEnabled: &LoggingEnabled{TargetBucket: "src-controls", TargetPrefix: "logs/"},
-	}); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("PutBucketLogging same target bucket = %v, want ErrInvalidRequest", err)
+	}); err != nil {
+		t.Fatalf("PutBucketLogging same target bucket = %v, want nil", err)
 	}
 
 	dstBucket := liveBucket(t, b, "dst-controls")
@@ -210,8 +210,8 @@ func TestBackendBucketControlsAndLoggingCoverage(t *testing.T) {
 	}
 	if err := b.PutBucketLogging("src-controls", &BucketLoggingStatus{
 		LoggingEnabled: &LoggingEnabled{TargetBucket: "dst-controls", TargetPrefix: "logs/"},
-	}); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("PutBucketLogging target with logging enabled = %v, want ErrInvalidRequest", err)
+	}); err != nil {
+		t.Fatalf("PutBucketLogging target with logging enabled = %v, want nil", err)
 	}
 	dstBucket.LoggingConfiguration = nil
 
@@ -224,8 +224,8 @@ func TestBackendBucketControlsAndLoggingCoverage(t *testing.T) {
 	}
 	if err := b.PutBucketLogging("src-controls", &BucketLoggingStatus{
 		LoggingEnabled: &LoggingEnabled{TargetBucket: "dst-controls", TargetPrefix: "logs/"},
-	}); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("PutBucketLogging encrypted target = %v, want ErrInvalidRequest", err)
+	}); err != nil {
+		t.Fatalf("PutBucketLogging encrypted target = %v, want nil", err)
 	}
 	dstBucket.EncryptionConfiguration = nil
 
@@ -237,8 +237,8 @@ func TestBackendBucketControlsAndLoggingCoverage(t *testing.T) {
 	}
 	if err := b.PutBucketLogging("src-controls", &BucketLoggingStatus{
 		LoggingEnabled: &LoggingEnabled{TargetBucket: "dst-controls", TargetPrefix: "logs/"},
-	}); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("PutBucketLogging requester-pays target = %v, want ErrInvalidRequest", err)
+	}); err != nil {
+		t.Fatalf("PutBucketLogging requester-pays target = %v, want nil", err)
 	}
 	if err := b.PutBucketRequestPayment(
 		"dst-controls",
@@ -252,35 +252,14 @@ func TestBackendBucketControlsAndLoggingCoverage(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutBucketLogging success failed: %v", err)
 	}
-	// Manually sparse config to cover GetBucketLogging normalization.
-	srcBucket = liveBucket(t, b, "src-controls")
-	srcBucket.LoggingConfiguration = &BucketLoggingStatus{LoggingEnabled: &LoggingEnabled{
-		TargetBucket: "dst-controls",
-		TargetPrefix: "logs/",
-	}}
 	afterPut, err := b.GetBucketLogging("src-controls")
 	if err != nil || afterPut == nil || afterPut.LoggingEnabled == nil {
-		t.Fatalf("GetBucketLogging after put = (%+v,%v), want enabled config", afterPut, err)
+		t.Fatalf("GetBucketLogging after put = (%+v,%v)", afterPut, err)
 	}
-	if afterPut.LoggingEnabled.TargetObjectKeyFormat == nil ||
-		afterPut.LoggingEnabled.TargetObjectKeyFormat.SimplePrefix == nil {
-		t.Fatalf("TargetObjectKeyFormat should default to SimplePrefix, got %+v", afterPut)
+	if l := afterPut.LoggingEnabled; l.TargetObjectKeyFormat != nil || l.LoggingType != "" ||
+		l.ObjectRollTime != 0 {
+		t.Fatalf("delivery defaults leaked into configuration: %+v", l)
 	}
-	if afterPut.LoggingEnabled.LoggingType != BucketLoggingTypeStandard {
-		t.Fatalf(
-			"LoggingType default = %q, want %q",
-			afterPut.LoggingEnabled.LoggingType,
-			BucketLoggingTypeStandard,
-		)
-	}
-	if afterPut.LoggingEnabled.ObjectRollTime != DefaultObjectRollTime {
-		t.Fatalf(
-			"ObjectRollTime default = %d, want %d",
-			afterPut.LoggingEnabled.ObjectRollTime,
-			DefaultObjectRollTime,
-		)
-	}
-
 	srcBucket = liveBucket(t, b, "src-controls")
 	firstModified := srcBucket.LoggingConfigModifiedAt
 	if err := b.PutBucketLogging("src-controls", &BucketLoggingStatus{
@@ -678,11 +657,8 @@ func TestBackendObjectACLAndDeletePreconditionHelpersCoverage(t *testing.T) {
 	if !matchesDeleteETag("abc", etag) {
 		t.Fatal("matchesDeleteETag(unquoted candidate) should match quoted ETag")
 	}
-	if !matchesDeleteETag("\"x\", abc, \"y\"", etag) {
-		t.Fatal("matchesDeleteETag(list candidate) should match when one candidate matches")
-	}
-	if !matchesDeleteETag(", ,\"abc\"", etag) {
-		t.Fatal("matchesDeleteETag should skip empty candidates and still match")
+	if matchesDeleteETag(`"x", abc, "y"`, etag) || matchesDeleteETag(`, ,"abc"`, etag) {
+		t.Fatal("DeleteObject accepts only one entity tag")
 	}
 	if !matchesDeleteETag("abc", "abc") {
 		t.Fatal("matchesDeleteETag should match raw candidate and raw ETag")
@@ -750,19 +726,19 @@ func TestBackendRestoreAndLifecycleHelperCoverage(t *testing.T) {
 	}
 
 	t.Setenv("MINIS3_CLOUD_ALLOW_READ_THROUGH", "")
-	if !cloudAllowReadThrough() {
-		t.Fatal("cloudAllowReadThrough default should be true")
+	if cloudAllowReadThrough() {
+		t.Fatal("cloudAllowReadThrough default should be false")
 	}
 	t.Setenv("MINIS3_CLOUD_ALLOW_READ_THROUGH", "false")
 	if cloudAllowReadThrough() {
 		t.Fatal("cloudAllowReadThrough(false) should be false")
 	}
 	t.Setenv("MINIS3_CLOUD_ALLOW_READ_THROUGH", "bad")
-	if !cloudAllowReadThrough() {
-		t.Fatal("cloudAllowReadThrough(invalid) should fallback to true")
+	if cloudAllowReadThrough() {
+		t.Fatal("cloudAllowReadThrough(invalid) should fallback to false")
 	}
-	if !CloudAllowReadThrough() {
-		t.Fatal("CloudAllowReadThrough wrapper should return true with invalid env fallback")
+	if CloudAllowReadThrough() {
+		t.Fatal("CloudAllowReadThrough wrapper should return false with invalid env fallback")
 	}
 
 	t.Setenv("MINIS3_CLOUD_TARGET_STORAGE_CLASS", "")

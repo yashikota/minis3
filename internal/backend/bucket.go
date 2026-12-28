@@ -2,6 +2,7 @@ package backend
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -106,25 +107,116 @@ func (b *Backend) CreateBucket(name string) error {
 		return err
 	}
 
+	return b.insertBucket(&Bucket{Name: name})
+}
+
+// CreateBucketOptions is the validated initial state of a general purpose bucket.
+type CreateBucketOptions struct {
+	LegacyPublicAccess         bool
+	Owner, Location, Ownership string
+	Tags                       map[string]string
+	ACL                        *AccessControlPolicy
+	ObjectLock                 bool
+}
+
+// CreateGeneralBucket publishes a fully configured bucket in a single critical section.
+func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) error {
+	if err := ValidateBucketName(name); err != nil {
+		return err
+	}
+	if opts.Ownership == "" {
+		opts.Ownership = ObjectOwnershipBucketOwnerEnforced
+	}
+	owner := OwnerForAccessKey(opts.Owner)
+	if opts.ACL == nil {
+		opts.ACL = NewDefaultACLForOwner(owner)
+	}
+	bucket := &Bucket{
+		Name:              name,
+		Location:          opts.Location,
+		OwnerAccessKey:    opts.Owner,
+		ObjectOwnership:   opts.Ownership,
+		ACL:               normalizeACL(opts.ACL),
+		Tags:              snapshot(opts.Tags),
+		ObjectLockEnabled: opts.ObjectLock,
+		PublicAccessBlock: &PublicAccessBlockConfiguration{
+			BlockPublicAcls:       true,
+			BlockPublicPolicy:     true,
+			IgnorePublicAcls:      true,
+			RestrictPublicBuckets: true,
+		},
+	}
+	if opts.LegacyPublicAccess {
+		bucket.PublicAccessBlock = nil
+	}
+	if opts.Ownership == ObjectOwnershipBucketOwnerEnforced &&
+		!bucketACLCompatibleWithOwnerEnforced(bucket) {
+		return ErrInvalidBucketAclWithObjectOwnership
+	}
+	return b.insertBucket(bucket)
+}
+
+func (b *Backend) DirectoryBucketARN(name, region, owner string) string {
+	return fmt.Sprintf(
+		"arn:aws:s3express:%s:%s:bucket/%s",
+		region,
+		b.PrincipalForAccessKey(owner).AccountID,
+		name,
+	)
+}
+
+// CreateDirectoryBucket publishes the zonal identity, ownership and encryption
+// defaults together, before a client can create a session against this bucket.
+func (b *Backend) CreateDirectoryBucket(
+	name, zone, region, owner string,
+	tags map[string]string,
+) error {
+	base, ok := strings.CutSuffix(name, "--"+zone+"--x-s3")
+	if !ok || len(name) > 63 || zone == "" || region == "" || strings.Contains(base, ".") ||
+		!bucketNameRegex.MatchString(base) ||
+		strings.HasPrefix(base, "xn--") {
+		return ErrInvalidBucketName
+	}
+	return b.insertBucket(&Bucket{
+		Name:           name,
+		DirectoryZone:  zone,
+		DirectoryARN:   b.DirectoryBucketARN(name, region, owner),
+		Location:       region,
+		OwnerAccessKey: owner,
+		Tags:           snapshot(tags),
+		ACL: NewDefaultACLForOwner(
+			OwnerForAccessKey(owner),
+		),
+		ObjectOwnership:     ObjectOwnershipBucketOwnerEnforced,
+		DefaultStorageClass: "EXPRESS_ONEZONE",
+		EncryptionConfiguration: &ServerSideEncryptionConfiguration{
+			Xmlns: S3Xmlns,
+			Rules: []ServerSideEncryptionRule{
+				{
+					ApplyServerSideEncryptionByDefault: &ServerSideEncryptionByDefault{
+						SSEAlgorithm: SSEAlgorithmAES256,
+					},
+				},
+			},
+		},
+	})
+}
+
+func (b *Backend) insertBucket(bucket *Bucket) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	if _, exists := b.buckets[name]; exists {
-		// In minis3 (single-user mock), existing bucket means "already owned by you"
+	if _, exists := b.buckets[bucket.Name]; exists {
 		return ErrBucketAlreadyOwnedByYou
 	}
-
-	b.buckets[name] = &Bucket{
-		Name:             name,
-		CreationDate:     time.Now().UTC(),
-		VersioningStatus: VersioningUnset,
-		MFADelete:        MFADeleteDisabled,
-		Objects:          make(map[string]*ObjectVersions),
-		// Keep ownership controls unset by default. ACLs remain enabled unless
-		// ObjectOwnership is explicitly configured to BucketOwnerEnforced.
-		ObjectOwnership:     "",
-		RequestPaymentPayer: RequestPayerBucketOwner,
+	bucket.CreationDate = time.Now().UTC()
+	bucket.VersioningStatus = VersioningUnset
+	if bucket.ObjectLockEnabled {
+		bucket.VersioningStatus = VersioningEnabled
 	}
+	bucket.MFADelete = MFADeleteDisabled
+	bucket.Objects = make(map[string]*ObjectVersions)
+	bucket.RequestPaymentPayer = RequestPayerBucketOwner
+	b.buckets[bucket.Name] = bucket
 	return nil
 }
 
@@ -156,17 +248,33 @@ func (b *Backend) GetBucket(name string) (*Bucket, bool) {
 func (b *Backend) DeleteBucket(name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.deleteBucketLocked(name)
+}
 
+func (b *Backend) deleteBucketLocked(name string) error {
 	bucket, exists := b.buckets[name]
 	if !exists {
 		return ErrBucketNotFound
 	}
 
+	for _, p := range b.accessPoints {
+		if p.Bucket == name {
+			return ErrAccessPointsAttached
+		}
+	}
 	if len(bucket.Objects) > 0 {
 		return ErrBucketNotEmpty
 	}
 
+	if bucket.DirectoryZone != "" {
+		for _, u := range b.uploads {
+			if u.Bucket == name {
+				return ErrBucketNotEmpty
+			}
+		}
+	}
 	delete(b.buckets, name)
+	delete(b.renames, name)
 	b.purgeBucketUploadsLocked(name)
 	return nil
 }
@@ -198,7 +306,13 @@ func (b *Backend) ForceDeleteBucket(name string) error {
 		return ErrBucketNotFound
 	}
 
+	for arn, p := range b.accessPoints {
+		if p.Bucket == name {
+			delete(b.accessPoints, arn)
+		}
+	}
 	delete(b.buckets, name)
+	delete(b.renames, name)
 	b.purgeBucketUploadsLocked(name)
 	return nil
 }
@@ -313,6 +427,9 @@ func (b *Backend) SetBucketVersioning(
 		return ErrBucketNotFound
 	}
 
+	if bucket.Replication != nil && status == VersioningSuspended {
+		return ErrReplicationConfigured
+	}
 	// Cannot suspend versioning on Object Lock enabled buckets
 	if bucket.ObjectLockEnabled && status == VersioningSuspended {
 		return ErrObjectLockNotEnabled
@@ -403,6 +520,9 @@ func (b *Backend) PutBucketTagging(bucketName string, tags map[string]string) er
 		return ErrBucketNotFound
 	}
 
+	if bucket.ABACEnabled {
+		return ErrABACTagging
+	}
 	bucket.Tags = snapshot(tags)
 	return nil
 }
@@ -417,6 +537,9 @@ func (b *Backend) DeleteBucketTagging(bucketName string) error {
 		return ErrBucketNotFound
 	}
 
+	if bucket.ABACEnabled {
+		return ErrABACTagging
+	}
 	bucket.Tags = nil
 	return nil
 }
@@ -440,6 +563,16 @@ func (b *Backend) GetBucketPolicy(bucketName string) (string, error) {
 
 // PutBucketPolicy sets the bucket policy.
 func (b *Backend) PutBucketPolicy(bucketName, policy string, denySelfAccess bool) error {
+	return b.putBucketPolicy(bucketName, policy, denySelfAccess, false)
+}
+
+// PutS3BucketPolicy enforces S3 resource and principal constraints while
+// publishing the document atomically with respect to bucket and role changes.
+func (b *Backend) PutS3BucketPolicy(bucketName, policy string, denySelfAccess bool) error {
+	return b.putBucketPolicy(bucketName, policy, denySelfAccess, true)
+}
+
+func (b *Backend) putBucketPolicy(bucketName, policy string, denySelfAccess, strict bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -448,7 +581,11 @@ func (b *Backend) PutBucketPolicy(bucketName, policy string, denySelfAccess bool
 		return ErrBucketNotFound
 	}
 
-	if err := ValidateBucketPolicy(policy, bucketName); err != nil {
+	var roles map[string]*IAMRole
+	if strict {
+		roles = b.iamRoles
+	}
+	if err := validateBucketPolicy(policy, bucketName, roles, bucket.DirectoryARN); err != nil {
 		return err
 	}
 
@@ -630,6 +767,16 @@ func CannedACLToPolicyForOwner(cannedACL string, owner, bucketOwner *Owner) *Acc
 			newGroupGrant(AllUsersURI, PermissionWrite))
 	case ACLAuthenticatedRead:
 		grants = append(grants, newGroupGrant(AuthenticatedUsersURI, PermissionRead))
+	case ACLExecRead:
+		// This canned ACL grants EC2 access to read an AMI bundle.
+		grants = append(grants, newCanonicalGrant(&ec2BundleReader, PermissionRead))
+	case ACLLogDeliveryWrite:
+		const uri = "http://acs.amazonaws.com/groups/s3/LogDelivery"
+		grants = append(
+			grants,
+			newGroupGrant(uri, PermissionWrite),
+			newGroupGrant(uri, PermissionReadACP),
+		)
 	case ACLBucketOwnerRead:
 		if bucketOwner.ID != owner.ID {
 			grants = append(grants, newCanonicalGrant(bucketOwner, PermissionRead))
@@ -772,6 +919,13 @@ func (b *Backend) PutObjectACL(bucketName, key, versionId string, acl *AccessCon
 	}
 
 	obj.ACL = normalizeACL(acl)
+	b.syncReplicaMetadataLocked(
+		bucketName,
+		obj,
+		"GetObjectVersionAcl",
+		"ReplicateObject",
+		func(replica *Object) { replica.ACL = snapshot(obj.ACL) },
+	)
 	return nil
 }
 
@@ -816,7 +970,7 @@ func (b *Backend) PutBucketOwnershipControls(bucketName string, controls *Owners
 	if !exists {
 		return ErrBucketNotFound
 	}
-	if controls == nil || len(controls.Rules) == 0 {
+	if controls == nil || len(controls.Rules) != 1 {
 		return ErrInvalidRequest
 	}
 	mode := controls.Rules[0].ObjectOwnership
@@ -839,19 +993,20 @@ func bucketACLCompatibleWithOwnerEnforced(bucket *Bucket) bool {
 	if bucket == nil {
 		return true
 	}
-	acl := bucket.ACL
+	return OwnerOnlyBucketACL(bucket.ACL, OwnerForAccessKey(bucket.OwnerAccessKey).ID)
+}
+
+// OwnerOnlyBucketACL checks compatibility with bucket owner enforcement.
+func OwnerOnlyBucketACL(acl *AccessControlPolicy, id string) bool {
 	if acl == nil {
 		return true
 	}
-	owner := OwnerForAccessKey(bucket.OwnerAccessKey)
-	for _, grant := range acl.AccessControlList.Grants {
-		if grant.Grantee == nil {
+	for _, g := range acl.AccessControlList.Grants {
+		if g.Grantee == nil {
 			continue
 		}
-		if grant.Grantee.URI != "" {
-			return false
-		}
-		if grant.Grantee.ID != "" && grant.Grantee.ID != owner.ID {
+		if g.Grantee.URI != "" || g.Grantee.ID != id ||
+			g.Permission != "" && g.Permission != PermissionFullControl {
 			return false
 		}
 	}
@@ -884,19 +1039,6 @@ func (b *Backend) GetBucketLogging(bucketName string) (*BucketLoggingStatus, err
 		return &BucketLoggingStatus{Xmlns: S3Xmlns}, nil
 	}
 	resp := *snapshot(bucket.LoggingConfiguration)
-	if resp.LoggingEnabled != nil {
-		if resp.LoggingEnabled.TargetObjectKeyFormat == nil {
-			resp.LoggingEnabled.TargetObjectKeyFormat = &TargetObjectKeyFormat{
-				SimplePrefix: &SimplePrefix{},
-			}
-		}
-		if resp.LoggingEnabled.LoggingType == "" {
-			resp.LoggingEnabled.LoggingType = BucketLoggingTypeStandard
-		}
-		if resp.LoggingEnabled.ObjectRollTime <= 0 {
-			resp.LoggingEnabled.ObjectRollTime = DefaultObjectRollTime
-		}
-	}
 	resp.Xmlns = S3Xmlns
 	return &resp, nil
 }
@@ -916,45 +1058,11 @@ func (b *Backend) PutBucketLogging(bucketName string, status *BucketLoggingStatu
 		bucket.LoggingObjectKey = ""
 		return nil
 	}
-	target, ok := b.buckets[status.LoggingEnabled.TargetBucket]
-	if !ok {
+	if _, ok := b.buckets[status.LoggingEnabled.TargetBucket]; !ok {
 		return ErrObjectNotFound
 	}
-	if target.Name == bucket.Name {
-		return ErrInvalidRequest
-	}
-	if target.LoggingConfiguration != nil {
-		return ErrInvalidRequest
-	}
-	if target.EncryptionConfiguration != nil {
-		return ErrInvalidRequest
-	}
-	if target.RequestPaymentPayer == RequestPayerRequester {
-		return ErrInvalidRequest
-	}
-	next := &BucketLoggingStatus{
-		LoggingEnabled: &LoggingEnabled{
-			TargetBucket:     status.LoggingEnabled.TargetBucket,
-			TargetPrefix:     status.LoggingEnabled.TargetPrefix,
-			LoggingType:      status.LoggingEnabled.LoggingType,
-			ObjectRollTime:   status.LoggingEnabled.ObjectRollTime,
-			RecordsBatchSize: status.LoggingEnabled.RecordsBatchSize,
-			Filter:           snapshot(status.LoggingEnabled.Filter),
-			// TargetGrants are accepted in requests but not persisted.
-			TargetObjectKeyFormat: snapshot(status.LoggingEnabled.TargetObjectKeyFormat),
-		},
-	}
-	if next.LoggingEnabled.TargetObjectKeyFormat == nil {
-		next.LoggingEnabled.TargetObjectKeyFormat = &TargetObjectKeyFormat{
-			SimplePrefix: &SimplePrefix{},
-		}
-	}
-	if next.LoggingEnabled.LoggingType == "" {
-		next.LoggingEnabled.LoggingType = BucketLoggingTypeStandard
-	}
-	if next.LoggingEnabled.ObjectRollTime <= 0 {
-		next.LoggingEnabled.ObjectRollTime = DefaultObjectRollTime
-	}
+	// Keep the submitted configuration. Defaults are applied at delivery only.
+	next := snapshot(status)
 	changed := !bucketLoggingConfigEqual(bucket.LoggingConfiguration, next)
 	bucket.LoggingConfiguration = next
 	if changed || bucket.LoggingConfigModifiedAt.IsZero() {
@@ -1013,7 +1121,8 @@ func bucketLoggingConfigEqual(a, b *BucketLoggingStatus) bool {
 	if aRoll != bRoll || ae.RecordsBatchSize != be.RecordsBatchSize {
 		return false
 	}
-	if !bucketLoggingFilterEqual(ae.Filter, be.Filter) {
+	if !reflect.DeepEqual(ae.TargetGrants, be.TargetGrants) ||
+		!bucketLoggingFilterEqual(ae.Filter, be.Filter) {
 		return false
 	}
 	return bucketLogKeyFormatEqual(ae.TargetObjectKeyFormat, be.TargetObjectKeyFormat)
@@ -1258,6 +1367,17 @@ func (b *Backend) PutBucketEncryption(
 		return ErrBucketNotFound
 	}
 
+	// Compare and bind under the same lock as the config update. Switching
+	// back to AES256 or deleting the default must not reset this association.
+	if bucket.DirectoryZone != "" && config != nil && len(config.Rules) == 1 {
+		if d := config.Rules[0].ApplyServerSideEncryptionByDefault; d != nil &&
+			d.SSEAlgorithm == SSEAlgorithmAWSKMS {
+			if bucket.DirectoryKeyARN != "" && d.KMSMasterKeyID != bucket.DirectoryKeyARN {
+				return ErrDirectoryKeyChange
+			}
+			bucket.DirectoryKeyARN = d.KMSMasterKeyID
+		}
+	}
 	bucket.EncryptionConfiguration = snapshot(config)
 	return nil
 }
@@ -1412,4 +1532,43 @@ func (b *Backend) DeletePublicAccessBlock(bucketName string) error {
 
 	bucket.PublicAccessBlock = nil
 	return nil
+}
+
+// RecordBucketConfigurationWrite updates the regional ListBuckets date.
+// The global (us-east-1) view always reports the original creation time.
+func (b *Backend) RecordBucketConfigurationWrite(name string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if bucket := b.buckets[name]; bucket != nil && now.After(bucket.CreationDate) &&
+		now.After(bucket.ConfigurationModified) {
+		bucket.ConfigurationModified = now
+	}
+}
+
+// ObjectACLTarget retrieves only the metadata needed to identify an ACL
+// version or delete marker, without copying the underlying object payload.
+func (b *Backend) ObjectACLTarget(bucket, key, id string) (*Object, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	obj, err := b.objectVersionLocked(bucket, key, id)
+	if err != nil {
+		return nil, err
+	}
+	return &Object{
+		VersionId:      obj.VersionId,
+		IsDeleteMarker: obj.IsDeleteMarker,
+		LastModified:   obj.LastModified,
+	}, nil
+}
+
+// DeleteStackBucket atomically checks the resource identity. Removing a stack
+// must never delete an independently recreated bucket with the same name.
+func (b *Backend) DeleteStackBucket(name, owner string, created time.Time) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	bucket := b.buckets[name]
+	if bucket == nil || bucket.OwnerAccessKey != owner || !bucket.CreationDate.Equal(created) {
+		return nil
+	}
+	return b.deleteBucketLocked(name)
 }

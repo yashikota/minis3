@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,7 +154,7 @@ func TestHandleObjectPutAdditionalBranches(t *testing.T) {
 				"data",
 				map[string]string{
 					"x-amz-server-side-encryption":                "aws:kms",
-					"x-amz-server-side-encryption-aws-kms-key-id": "kms-key-1",
+					"x-amz-server-side-encryption-aws-kms-key-id": "alias/aws/s3",
 					"x-amz-trailer":                               "x-amz-checksum-crc32c",
 					"x-amz-website-redirect-location":             "/landing.html",
 				},
@@ -167,7 +168,7 @@ func TestHandleObjectPutAdditionalBranches(t *testing.T) {
 			t.Fatalf("unexpected sse header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-aws-kms-key-id"); got != "kms-key-1" {
+			Get("x-amz-server-side-encryption-aws-kms-key-id"); !strings.Contains(got, ":key/") {
 			t.Fatalf("unexpected kms key id header: %q", got)
 		}
 		// The trailer header must infer the checksum algorithm and the
@@ -192,6 +193,7 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustCreateBucket(t, b, "obj-ssec")
+	allowSSECForTest(t, b, "obj-ssec")
 
 	keyRaw := []byte("0123456789abcdef0123456789abcdef")
 	keyB64 := base64.StdEncoding.EncodeToString(keyRaw)
@@ -224,12 +226,14 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 
 	ssecReqHeaders := map[string]string{
 		"x-amz-server-side-encryption-customer-algorithm": "AES256",
+		"x-amz-server-side-encryption-customer-key":       keyB64,
 		"x-amz-server-side-encryption-customer-key-md5":   md5B64,
 	}
 
 	t.Run("get wrong sse-c md5", func(t *testing.T) {
 		headers := map[string]string{
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
+			"x-amz-server-side-encryption-customer-key":       keyB64,
 			"x-amz-server-side-encryption-customer-key-md5":   "wrong",
 		}
 		w := doRequest(
@@ -237,12 +241,13 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 			newRequest(http.MethodGet, "http://example.test/obj-ssec/key", "", headers),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidRequest")
+		requireS3ErrorCode(t, w, "InvalidArgument")
 	})
 
 	t.Run("get conditional precondition failed", func(t *testing.T) {
 		headers := map[string]string{
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
+			"x-amz-server-side-encryption-customer-key":       keyB64,
 			"x-amz-server-side-encryption-customer-key-md5":   md5B64,
 			"If-Match": "\"other\"",
 		}
@@ -278,8 +283,8 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 				ssecReqHeaders,
 			),
 		)
-		requireStatus(t, w2, http.StatusBadRequest)
-		requireS3ErrorCode(t, w2, "InvalidPart")
+		requireStatus(t, w2, http.StatusRequestedRangeNotSatisfiable)
+		requireS3ErrorCode(t, w2, "InvalidPartNumber")
 	})
 
 	t.Run("head branch variants", func(t *testing.T) {
@@ -298,6 +303,7 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 				"",
 				map[string]string{
 					"x-amz-server-side-encryption-customer-algorithm": "AES256",
+					"x-amz-server-side-encryption-customer-key":       keyB64,
 					"x-amz-server-side-encryption-customer-key-md5":   md5B64,
 					"If-Match": "\"other\"",
 				},
@@ -324,7 +330,7 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodHead,
-				"http://example.test/obj-ssec/key?versionId=missing",
+				"http://example.test/obj-ssec/key?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -370,7 +376,7 @@ func TestHandleObjectDeleteAdditionalBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodDelete,
-				"http://example.test/delete-branches/k?versionId=missing",
+				"http://example.test/delete-branches/k?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -430,7 +436,7 @@ func TestHandleObjectDeleteAdditionalBranches(t *testing.T) {
 	})
 }
 
-func TestPutObjectRetainUntilDateTruncatesFractionalSeconds(t *testing.T) {
+func TestPutObjectRetainUntilDatePreservesMilliseconds(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustCreateObjectLockBucket(t, b, "lock-retain-truncate")
@@ -443,6 +449,7 @@ func TestPutObjectRetainUntilDateTruncatesFractionalSeconds(t *testing.T) {
 			"http://example.test/lock-retain-truncate/key",
 			"data",
 			map[string]string{
+				"Content-MD5":                         "jXd/OF09/siBXSD3SWAm3A==",
 				"x-amz-object-lock-mode":              backend.RetentionModeGovernance,
 				"x-amz-object-lock-retain-until-date": retainUntil.Format(time.RFC3339Nano),
 			},
@@ -457,10 +464,7 @@ func TestPutObjectRetainUntilDateTruncatesFractionalSeconds(t *testing.T) {
 	if obj.RetainUntilDate == nil {
 		t.Fatal("expected RetainUntilDate to be set")
 	}
-	if obj.RetainUntilDate.Nanosecond() != 0 {
-		t.Fatalf(
-			"expected retain-until date to be second-precision, got %v",
-			obj.RetainUntilDate,
-		)
+	if !obj.RetainUntilDate.Equal(retainUntil.Truncate(time.Millisecond)) {
+		t.Fatalf("lost retention precision: %v", obj.RetainUntilDate)
 	}
 }

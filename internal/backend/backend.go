@@ -34,17 +34,26 @@ type IAMAccessKey struct {
 
 // Backend holds the state of the S3 world.
 type Backend struct {
-	mu      sync.RWMutex
-	buckets map[string]*Bucket
-	uploads map[string]*MultipartUpload // key: uploadId
+	accessPoints map[string]AccessPoint
+	destinations map[string]*destination
+	sequence     uint64
+	KMS          KMSRegistry
+	mu           sync.RWMutex
+	buckets      map[string]*Bucket
+	uploads      map[string]*MultipartUpload // key: uploadId
 	// uploadSeq orders generated upload IDs (see generateUploadIdLocked).
 	uploadSeq uint64
 	// completedUploads remembers recently completed uploads so a repeated
 	// CompleteMultipartUpload for the same upload ID can succeed
 	// idempotently, as on AWS. key: uploadId
 	completedUploads map[string]*completedUpload
+	renames          map[string]map[string]renameRecord
+
+	managedTables map[string]*ManagedTableBucket
 
 	// IAM state
+	iamRoles        map[string]*IAMRole
+	roleSessions    map[string]RoleSession
 	iamUsers        map[string]*IAMUser          // key: userName
 	iamAccessKeys   map[string]*IAMAccessKey     // key: accessKeyId
 	iamKeysByUser   map[string][]string          // userName -> []accessKeyId
@@ -53,6 +62,17 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	ConfigurationModified   time.Time // Last bucket-level configuration write, for regional listings.
+	Notifications           []Notification
+	NotificationDocument    string
+	Replication             *ReplicationPlan
+	Metadata                *BucketMetadata
+	DirectoryARN            string // Immutable regional resource name for S3 Express policy evaluation
+	DirectoryKeyARN         string // The only customer managed key permitted for this bucket lifetime
+	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
+	ABACEnabled             bool
+	DefaultStorageClass     string
+	Configurations          map[string]map[string]string // Validated XML by subresource and configuration ID
 	Name                    string
 	CreationDate            time.Time
 	OwnerAccessKey          string           // Access key of the bucket creator
@@ -86,6 +106,11 @@ type ObjectVersions struct {
 
 // Object represents an S3 object with its metadata and content
 type Object struct {
+	AppendParts       int
+	ReplicationStatus string
+	Replicas          []string
+	KMSSettings
+	Annotations       map[string]Annotation
 	Key               string
 	VersionId         string // "null" for unversioned, generated ID for versioned
 	IsLatest          bool
@@ -94,13 +119,19 @@ type Object struct {
 	ETag              string
 	Size              int64
 	ContentType       string
-	Data              []byte // nil for DeleteMarker
-	ChecksumAlgorithm string // CRC32, CRC32C, SHA1, SHA256
-	ChecksumType      string // FULL_OBJECT or COMPOSITE
+	segments          [][]byte // immutable, used instead of Data for segmented bodies
+	Data              []byte   // nil for DeleteMarker
+	ChecksumAlgorithm string   // S3 checksum algorithm
+	ChecksumType      string   // FULL_OBJECT or COMPOSITE
 	ChecksumCRC32     string
 	ChecksumCRC32C    string
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
+	ChecksumMD5       string
+	ChecksumXXHASH3   string
+	ChecksumXXHASH64  string
+	ChecksumXXHASH128 string
+	ChecksumSHA512    string
 	ChecksumSHA256    string
 	Owner             *Owner
 	ACL               *AccessControlPolicy
@@ -108,13 +139,14 @@ type Object struct {
 	// Metadata fields
 	Metadata           map[string]string // x-amz-meta-* custom metadata
 	CacheControl       string            // Cache-Control header
-	Expires            *time.Time        // Expires header
+	Expires            string            // Expires header
 	ContentEncoding    string            // Content-Encoding header
 	ContentLanguage    string            // Content-Language header
 	ContentDisposition string            // Content-Disposition header
 	// Object Lock fields
 	RetentionMode   string     // GOVERNANCE or COMPLIANCE
 	RetainUntilDate *time.Time // Retention until date
+	EventHold       EventHold  // Rolling event hold
 	LegalHoldStatus string     // ON or OFF
 	// Storage class
 	StorageClass string // e.g., STANDARD, REDUCED_REDUNDANCY, etc.
@@ -126,11 +158,15 @@ type Object struct {
 	// Website redirect
 	WebsiteRedirectLocation string // x-amz-website-redirect-location
 	// Restore (GLACIER) fields
+	RestoreReadyAt      time.Time
+	RestoreDays         int
+	RestoreTier         string
 	RestoreOngoing      bool       // true while restore is in progress
 	RestoreExpiryDate   *time.Time // when the restored copy expires
 	CloudTransitionedAt *time.Time
 	// Multipart part info (populated after CompleteMultipartUpload)
-	Parts []ObjectPart
+	Parts        []ObjectPart
+	SparseUpload bool // GetPart requires consecutive numbers in the original completion request.
 }
 
 // ObjectPart represents a part of a multipart upload object.
@@ -143,22 +179,33 @@ type ObjectPart struct {
 	ChecksumCRC32C    string
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
+	ChecksumMD5       string
+	ChecksumXXHASH3   string
+	ChecksumXXHASH64  string
+	ChecksumXXHASH128 string
+	ChecksumSHA512    string
 	ChecksumSHA256    string
 }
 
 // PutObjectOptions contains options for PutObject operation.
 type PutObjectOptions struct {
+	WriteOffset          *int64
+	IfMatch, IfNoneMatch string
+	ACL                  *AccessControlPolicy
+	KMSSettings
+	ContentTypeSet          bool
 	ContentType             string
 	Metadata                map[string]string
 	Owner                   *Owner
 	CacheControl            string
-	Expires                 *time.Time
+	Expires                 string
 	ContentEncoding         string
 	ContentLanguage         string
 	ContentDisposition      string
 	Tags                    map[string]string // Inline tags from x-amz-tagging header
 	RetentionMode           string            // Object Lock retention mode (GOVERNANCE or COMPLIANCE)
 	RetainUntilDate         *time.Time        // Object Lock retain until date
+	EventHold               EventHold         // Rolling event hold
 	LegalHoldStatus         string            // Object Lock legal hold (ON or OFF)
 	StorageClass            string            // Storage class (e.g., STANDARD)
 	ServerSideEncryption    string            // Server-side encryption algorithm
@@ -166,11 +213,16 @@ type PutObjectOptions struct {
 	SSECustomerAlgorithm    string            // AES256 (for SSE-C)
 	SSECustomerKeyMD5       string            // MD5 of customer-provided key (for SSE-C)
 	WebsiteRedirectLocation string            // x-amz-website-redirect-location
-	ChecksumAlgorithm       string            // CRC32, CRC32C, SHA1, SHA256
+	ChecksumAlgorithm       string            // S3 checksum algorithm
 	ChecksumCRC32           string            // Client-provided CRC32 checksum
 	ChecksumCRC32C          string            // Client-provided CRC32C checksum
 	ChecksumCRC64NVME       string            // Client-provided CRC64NVME checksum
 	ChecksumSHA1            string            // Client-provided SHA1 checksum
+	ChecksumMD5             string            // Client-provided MD5 checksum
+	ChecksumXXHASH3         string            // Client-provided XXHASH3 checksum
+	ChecksumXXHASH64        string            // Client-provided XXHASH64 checksum
+	ChecksumXXHASH128       string            // Client-provided XXHASH128 checksum
+	ChecksumSHA512          string            // Client-provided SHA512 checksum
 	ChecksumSHA256          string            // Client-provided SHA256 checksum
 }
 
@@ -222,6 +274,9 @@ var (
 	ErrNoSuchLifecycleConfiguration = errors.New(
 		"the lifecycle configuration does not exist",
 	)
+	ErrDirectoryKeyChange = errors.New(
+		"cannot replace a directory bucket KMS key",
+	)
 	ErrServerSideEncryptionConfigurationNotFound = errors.New(
 		"the server side encryption configuration was not found",
 	)
@@ -244,6 +299,9 @@ var (
 		"bucket acl is incompatible with object ownership",
 	)
 	ErrPreconditionFailed = errors.New("precondition failed")
+	ErrInvalidWriteOffset = errors.New("invalid write offset")
+	ErrEncryptionMismatch = errors.New("encryption type mismatch")
+	ErrTooManyParts       = errors.New("too many parts")
 	ErrBadDigest          = errors.New(
 		"the content-md5 you specified did not match what we received",
 	)
@@ -260,6 +318,9 @@ func New() *Backend {
 		buckets:          make(map[string]*Bucket),
 		uploads:          make(map[string]*MultipartUpload),
 		completedUploads: make(map[string]*completedUpload),
+		managedTables:    make(map[string]*ManagedTableBucket),
+		iamRoles:         make(map[string]*IAMRole),
+		roleSessions:     make(map[string]RoleSession),
 		iamUsers:         make(map[string]*IAMUser),
 		iamAccessKeys:    make(map[string]*IAMAccessKey),
 		iamKeysByUser:    make(map[string][]string),
@@ -284,6 +345,11 @@ func generateRandomID(n int) string {
 
 // CreateIAMUser creates a new IAM user.
 func (b *Backend) CreateIAMUser(userName, path string) (*IAMUser, error) {
+	return b.CreateIAMUserInAccount(iamAccountID, userName, path)
+}
+
+// CreateIAMUserInAccount associates API-created users with their signing account.
+func (b *Backend) CreateIAMUserInAccount(account, userName, path string) (*IAMUser, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -291,8 +357,8 @@ func (b *Backend) CreateIAMUser(userName, path string) (*IAMUser, error) {
 		return nil, ErrIAMUserAlreadyExists
 	}
 
-	userID := "AID" + strings.ToUpper(generateRandomID(10))
-	arn := fmt.Sprintf("arn:aws:iam::%s:user%s%s", iamAccountID, path, userName)
+	userID := "AIDA" + rand.Text()[:17]
+	arn := fmt.Sprintf("arn:aws:iam::%s:user%s%s", account, path, userName)
 
 	user := &IAMUser{
 		UserName:   userName,
@@ -329,6 +395,23 @@ func (b *Backend) CreateIAMAccessKey(userName string) (*IAMAccessKey, error) {
 	b.iamKeysByUser[userName] = append(b.iamKeysByUser[userName], accessKeyID)
 
 	return snapshot(key), nil
+}
+
+// UpdateIAMAccessKey keeps an inactive key available for listing and reactivation.
+func (b *Backend) UpdateIAMAccessKey(account, userName, id, status string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := b.iamAccessKeys[id]
+	user := b.iamUsers[userName]
+	if key == nil || key.UserName != userName || user == nil ||
+		!strings.HasPrefix(user.Arn, "arn:aws:iam::"+account+":user/") {
+		return ErrIAMAccessKeyNotFound
+	}
+	if status != "Active" && status != "Inactive" {
+		return ErrInvalidRequest
+	}
+	key.Status = status
+	return nil
 }
 
 // DeleteIAMAccessKey deletes an access key.
@@ -498,7 +581,7 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	if k, ok := b.iamAccessKeys[accessKey]; ok {
+	if k, ok := b.iamAccessKeys[accessKey]; ok && k.Status == "Active" {
 		return k.SecretAccessKey, true
 	}
 	return "", false
@@ -509,7 +592,18 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 func (b *Backend) PrincipalForAccessKey(accessKey string) *PolicyPrincipal {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.principalForAccessKeyLocked(accessKey)
+}
 
+func (b *Backend) principalForAccessKeyLocked(accessKey string) *PolicyPrincipal {
+	if s, ok := b.roleSessions[accessKey]; ok && time.Now().Before(s.Expiration) {
+		return &PolicyPrincipal{
+			AccessKey:   accessKey,
+			AccountID:   s.Account,
+			ARN:         s.RoleARN,
+			CanonicalID: OwnerForAccessKey(accessKey).ID,
+		}
+	}
 	if k, ok := b.iamAccessKeys[accessKey]; ok {
 		if user, ok := b.iamUsers[k.UserName]; ok {
 			return PrincipalForIAMUser(user, accessKey)
@@ -531,13 +625,71 @@ func writeError(
 	xmlMarshal func(any) ([]byte, error),
 	logFatalf func(string, ...any),
 ) {
+	writeErrorResponse(
+		w,
+		code,
+		ErrorResponse{Code: s3Code, Message: message},
+		xmlMarshal,
+		logFatalf,
+	)
+}
+
+func WriteInvalidArgument(w http.ResponseWriter, name string, value *string, message string) {
+	writeErrorResponse(
+		w,
+		http.StatusBadRequest,
+		ErrorResponse{
+			Code:          "InvalidArgument",
+			Message:       message,
+			ArgumentName:  name,
+			ArgumentValue: value,
+		},
+		xml.Marshal,
+		log.Fatalf,
+	)
+}
+
+func writeErrorResponse(
+	w http.ResponseWriter,
+	code int,
+	resp ErrorResponse,
+	xmlMarshal func(any) ([]byte, error),
+	logFatalf func(string, ...any),
+) {
+	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(code)
-	// S3 errors are XML
-	resp := ErrorResponse{
-		Code:      s3Code,
-		Message:   message,
-		RequestID: w.Header().Get("x-amz-request-id"),
-		HostId:    w.Header().Get("x-amz-id-2"),
+	resp.RequestID = w.Header().Get("x-amz-request-id")
+	resp.HostId = w.Header().Get("x-amz-id-2")
+	switch resp.Code {
+	case "NoSuchCORSConfiguration":
+		resp.Message = "The CORS configuration does not exist"
+	case "NoSuchWebsiteConfiguration":
+		resp.Message = "The specified bucket does not have a website configuration"
+	case "NoSuchTagSet":
+		resp.Message = "The TagSet does not exist"
+	case "NoSuchPublicAccessBlockConfiguration":
+		resp.Message = "The public access block configuration was not found"
+	case "NoSuchBucket":
+		resp.Message = "The specified bucket does not exist"
+	case "NoSuchKey":
+		resp.Message = "The specified key does not exist."
+	case "InvalidBucketName":
+		resp.Message = "The specified bucket is not valid."
+	case "MalformedXML":
+		resp.Message = "The XML you provided was not well-formed or did not validate against our published schema"
+	case "PreconditionFailed":
+		resp.Message = "At least one of the pre-conditions you specified did not hold"
+	case "NoSuchBucketPolicy":
+		resp.Message = "The bucket policy does not exist"
+	case "NoSuchLifecycleConfiguration":
+		resp.Message = "The lifecycle configuration does not exist"
+	case "InvalidStorageClass":
+		resp.Message = "The storage class you specified is not valid"
+	case "NoSuchUpload":
+		resp.Message = "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed."
+	}
+	if details, ok := w.(interface{ PopulateError(*ErrorResponse) }); ok {
+		details.PopulateError(&resp)
 	}
 	output, err := xmlMarshal(resp)
 	if err != nil {
@@ -547,4 +699,18 @@ func writeError(
 	// Ignore write errors as we cannot recover from them here.
 	_, _ = w.Write([]byte(xml.Header))
 	_, _ = w.Write(output)
+}
+
+// WriteDetailedError includes operation-specific fields in the S3 error document.
+func WriteDetailedError(w http.ResponseWriter, status int, resp ErrorResponse) {
+	writeErrorResponse(w, status, resp, xml.Marshal, log.Fatalf)
+}
+
+// NewUUID returns a random version 4 identifier for AWS resources.
+func NewUUID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 }

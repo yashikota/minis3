@@ -156,6 +156,9 @@ func resolveS3Operation(r *http.Request, key string) s3Operation {
 }
 
 func resolveBucketOperation(method string, query url.Values) s3Operation {
+	if c, ok := configurationFor(query); ok {
+		return c.operation(method, query.Get("id"))
+	}
 	if query.Has("acl") {
 		switch method {
 		case http.MethodGet:
@@ -203,14 +206,35 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 	}
 	query := r.URL.Query()
 	method := r.Method
+	if query.Has("renameObject") && method == http.MethodPut {
+		return routerOp("RenameObject", "s3express:CreateSession")
+	}
 	if query.Has("torrent") && method == http.MethodGet {
 		return unauthorizedOp
 	}
 	if method == http.MethodPost && (query.Has("select") || query.Has("select-type")) {
-		return unauthorizedOp
+		return routerOp("SelectObjectContent", "s3:GetObject")
+	}
+	if query.Has("encryption") && method == http.MethodPut {
+		return routerOp("UpdateObjectEncryption", "s3:UpdateObjectEncryption")
 	}
 	if isUnsupportedObjectSubresource(query) {
 		return unauthorizedOp
+	}
+	if query.Has("annotation") {
+		switch method {
+		case http.MethodPut:
+			return routerOp("PutObjectAnnotation", "s3:PutObjectAnnotation")
+		case http.MethodDelete:
+			return routerOp("DeleteObjectAnnotation", "s3:DeleteObjectAnnotation")
+		case http.MethodGet:
+			if query.Has("annotationName") {
+				return routerOp("GetObjectAnnotation", "s3:GetObjectAnnotation")
+			}
+			return routerOp("ListObjectAnnotations", "s3:ListObjectAnnotations")
+		default:
+			return unauthorizedOp
+		}
 	}
 	if query.Has("tagging") {
 		switch method {
@@ -290,6 +314,9 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 		case http.MethodDelete:
 			return routerOp("AbortMultipartUpload", "s3:AbortMultipartUpload")
 		case http.MethodGet:
+			if query.Has("part") {
+				return routerOp("GetPart", "s3:GetObject")
+			}
 			if query.Get("uploadId") != "" {
 				return routerOp("ListParts", "s3:ListMultipartUploadParts")
 			}
@@ -323,6 +350,9 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 // authorizeCopySource checks read access to a copy source: s3:GetObject, or
 // s3:GetObjectVersion when a source version is named, with the source's tags.
 func (h *Handler) authorizeCopySource(r *http.Request, bucketName, key, versionID string) bool {
+	if !h.ownerMatches(bucketName, r.Header.Get("x-amz-source-expected-bucket-owner")) {
+		return false
+	}
 	action := "s3:GetObject"
 	if versionID != "" {
 		action = "s3:GetObjectVersion"
@@ -332,13 +362,19 @@ func (h *Handler) authorizeCopySource(r *http.Request, bucketName, key, versionI
 	})
 }
 
-// bypassGovernanceAllowed reports whether the request asks to bypass
-// GOVERNANCE retention (x-amz-bypass-governance-retention: true) and the
-// caller holds s3:BypassGovernanceRetention. Without the permission the
-// header is ignored, so retention still protects the object.
-func (h *Handler) bypassGovernanceAllowed(r *http.Request, bucketName, key string) bool {
+// authorizeBypass separates an ordinary write from a rejected bypass request.
+func (h *Handler) authorizeBypass(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) (bypass, allowed bool) {
 	if !strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true") {
-		return false
+		return false, true
 	}
-	return h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", key)
+	const action = "s3:BypassGovernanceRetention"
+	if !h.checkAccess(r, bucket, action, key) {
+		h.writeDeniedOperation(w, r, bucket, action, key)
+		return false, false
+	}
+	return true, true
 }
