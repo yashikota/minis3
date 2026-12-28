@@ -348,6 +348,9 @@ func (h *Handler) handleCreateMultipartUpload(
 	if !h.allowCustomerEncryption(w, r, bucketName, key) {
 		return
 	}
+	if !h.resolveObjectKMS(w, r, bucketName, key, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
+		return
+	}
 	upload, err := h.hooks.createMultipartUpload(h, bucketName, key, opts)
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -380,6 +383,9 @@ func (h *Handler) handleCreateMultipartUpload(
 	}
 
 	// Return SSE headers
+	if upload.BucketKeyEnabled {
+		w.Header().Set(encryptionHeader+"-bucket-key-enabled", "true")
+	}
 	if upload.ServerSideEncryption != "" {
 		w.Header().Set("x-amz-server-side-encryption", upload.ServerSideEncryption)
 	}

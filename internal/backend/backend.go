@@ -34,6 +34,7 @@ type IAMAccessKey struct {
 
 // Backend holds the state of the S3 world.
 type Backend struct {
+	KMS     KMSRegistry
 	mu      sync.RWMutex
 	buckets map[string]*Bucket
 	uploads map[string]*MultipartUpload // key: uploadId
@@ -91,6 +92,7 @@ type ObjectVersions struct {
 
 // Object represents an S3 object with its metadata and content
 type Object struct {
+	KMSSettings
 	Annotations       map[string]Annotation
 	Key               string
 	VersionId         string // "null" for unversioned, generated ID for versioned
@@ -164,6 +166,7 @@ type ObjectPart struct {
 
 // PutObjectOptions contains options for PutObject operation.
 type PutObjectOptions struct {
+	KMSSettings
 	ContentType             string
 	Metadata                map[string]string
 	Owner                   *Owner

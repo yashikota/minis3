@@ -3,7 +3,6 @@ package handler
 import (
 	"crypto/md5"
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -48,14 +47,6 @@ func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.Pu
 	if v := h.Get(encryptionHeader + "-bucket-key-enabled"); v != "" && !strings.EqualFold(v, "true") && !strings.EqualFold(v, "false") {
 		invalidObjectArgument(w, encryptionHeader+"-bucket-key-enabled", "Value should be either 'true' or 'false'", &v)
 		return opts, false
-	}
-	if v := h.Get(encryptionHeader + "-context"); v != "" {
-		raw, err := base64.StdEncoding.DecodeString(v)
-		var context map[string]string
-		if err != nil || json.Unmarshal(raw, &context) != nil || context == nil {
-			invalidObjectArgument(w, encryptionHeader+"-context", "The header 'x-amz-server-side-encryption-context' shall be Base64-encoded UTF-8 string holding JSON which represents a string-string map", &v)
-			return opts, false
-		}
 	}
 	if code, msg := validateSSEHeaders(r); code != "" {
 		var arg *string

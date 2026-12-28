@@ -256,7 +256,15 @@ func createDeleteMarkerUnlocked(bucket *Bucket, key string) *DeleteObjectVersion
 	}
 }
 
-func (obj *Object) applyDefaultEncryption(bucket *Bucket) {
+func (obj *Object) finalizeEncryption(bucket *Bucket) {
+	obj.applyEncryptionRule(bucket)
+	if obj.SSEKMSKeyId != "" {
+		// KMS ETags are opaque, not a digest of the plaintext.
+		obj.ETag = `"` + generateRandomID(16) + `"`
+	}
+}
+
+func (obj *Object) applyEncryptionRule(bucket *Bucket) {
 	if obj.ServerSideEncryption != "" || obj.SSECustomerAlgorithm != "" {
 		return
 	}
@@ -371,13 +379,14 @@ func (b *Backend) PutObject(
 		Tags:                    opts.Tags,
 		StorageClass:            storageClass,
 		ServerSideEncryption:    opts.ServerSideEncryption,
+		KMSSettings:             opts.KMSSettings,
 		SSEKMSKeyId:             opts.SSEKMSKeyId,
 		SSECustomerAlgorithm:    opts.SSECustomerAlgorithm,
 		SSECustomerKeyMD5:       opts.SSECustomerKeyMD5,
 		WebsiteRedirectLocation: opts.WebsiteRedirectLocation,
 	}
 
-	obj.applyDefaultEncryption(bucket)
+	obj.finalizeEncryption(bucket)
 	computed := obj.setFullChecksum(obj.ChecksumAlgorithm)
 	if provided := providedChecksumForPut(obj.ChecksumAlgorithm, opts); provided != "" && provided != computed {
 		return nil, ErrBadDigest
@@ -551,6 +560,7 @@ func (b *Backend) DeleteObjectVersion(
 
 // CopyObjectOptions contains options for CopyObject operation.
 type CopyObjectOptions struct {
+	KMSSettings
 	ExcludeAnnotations bool
 	MetadataDirective  string            // "COPY" (default) or "REPLACE"
 	Metadata           map[string]string // Used when MetadataDirective is "REPLACE"
@@ -757,10 +767,11 @@ func (b *Backend) CopyObject(
 
 	// Encryption is a property of the destination, never inherited from the source.
 	obj.ServerSideEncryption = opts.ServerSideEncryption
+	obj.KMSSettings = opts.KMSSettings
 	obj.SSEKMSKeyId = opts.SSEKMSKeyId
 	obj.SSECustomerAlgorithm = opts.SSECustomerAlgorithm
 	obj.SSECustomerKeyMD5 = opts.SSECustomerKeyMD5
-	obj.applyDefaultEncryption(dstBkt)
+	obj.finalizeEncryption(dstBkt)
 	if strings.EqualFold(dstBkt.ObjectOwnership, ObjectOwnershipBucketOwnerEnforced) {
 		obj.Owner = OwnerForAccessKey(dstBkt.OwnerAccessKey)
 		obj.ACL = NewDefaultACLForOwner(obj.Owner)

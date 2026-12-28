@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 			map[string]string{
 				"Authorization":                               authHeader("minis3-access-key"),
 				"x-amz-server-side-encryption":                "aws:kms",
-				"x-amz-server-side-encryption-aws-kms-key-id": "kms-key-1",
+				"x-amz-server-side-encryption-aws-kms-key-id": "alias/aws/s3",
 			},
 		)
 		w := doRequest(
@@ -43,7 +44,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 			t.Fatalf("unexpected sse header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-aws-kms-key-id"); got != "kms-key-1" {
+			Get("x-amz-server-side-encryption-aws-kms-key-id"); !strings.Contains(got, ":key/") {
 			t.Fatalf("unexpected kms key header: %q", got)
 		}
 	})
@@ -334,7 +335,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			map[string]string{
 				"Authorization":                               authHeader("dst-owner"),
 				"x-amz-server-side-encryption":                "aws:kms",
-				"x-amz-server-side-encryption-aws-kms-key-id": "kms-key-1",
+				"x-amz-server-side-encryption-aws-kms-key-id": "alias/aws/s3",
 			},
 		)
 		w := doRequest(
@@ -360,7 +361,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			t.Fatalf("unexpected sse header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-aws-kms-key-id"); got != "kms-key-1" {
+			Get("x-amz-server-side-encryption-aws-kms-key-id"); !strings.Contains(got, ":key/") {
 			t.Fatalf("unexpected kms key id header: %q", got)
 		}
 	})

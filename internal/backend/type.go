@@ -467,6 +467,7 @@ const (
 
 // MultipartUpload represents an in-progress multipart upload.
 type MultipartUpload struct {
+	KMSSettings
 	UploadId                string
 	Bucket                  string
 	Key                     string
