@@ -92,6 +92,8 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	ArgumentName1         string   `xml:"ArgumentName1,omitempty"`
+	ArgumentValue1        string   `xml:"ArgumentValue1,omitempty"`
 	RangeRequested        string   `xml:"RangeRequested,omitempty"`
 	ActualObjectSize      *int64   `xml:"ActualObjectSize,omitempty"`
 	PartNumberRequested   int      `xml:"PartNumberRequested,omitempty"`
