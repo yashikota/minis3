@@ -134,7 +134,7 @@ func parseObjectLockHeaders(
 			invalidObjectArgument(w, dateHeader, "The retain until date must be in the future!", &v)
 			return opts, false
 		}
-		until = until.UTC().Truncate(time.Second)
+		until = until.UTC().Truncate(time.Millisecond)
 		opts.RetainUntilDate = &until
 	}
 	if !parseEventHoldHeaders(w, h, &opts) {

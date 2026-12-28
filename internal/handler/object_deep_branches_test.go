@@ -436,7 +436,7 @@ func TestHandleObjectDeleteAdditionalBranches(t *testing.T) {
 	})
 }
 
-func TestPutObjectRetainUntilDateTruncatesFractionalSeconds(t *testing.T) {
+func TestPutObjectRetainUntilDatePreservesMilliseconds(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
 	mustCreateObjectLockBucket(t, b, "lock-retain-truncate")
@@ -464,10 +464,7 @@ func TestPutObjectRetainUntilDateTruncatesFractionalSeconds(t *testing.T) {
 	if obj.RetainUntilDate == nil {
 		t.Fatal("expected RetainUntilDate to be set")
 	}
-	if obj.RetainUntilDate.Nanosecond() != 0 {
-		t.Fatalf(
-			"expected retain-until date to be second-precision, got %v",
-			obj.RetainUntilDate,
-		)
+	if !obj.RetainUntilDate.Equal(retainUntil.Truncate(time.Millisecond)) {
+		t.Fatalf("lost retention precision: %v", obj.RetainUntilDate)
 	}
 }

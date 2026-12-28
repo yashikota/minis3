@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"sort"
@@ -28,7 +29,10 @@ func extractMetadata(r *http.Request) map[string]string {
 			// Extract the key portion after "x-amz-meta-" and lowercase it
 			// This matches AWS S3 behavior which lowercases all metadata keys
 			metaKey := strings.ToLower(key[len("X-Amz-Meta-"):])
-			value := values[0]
+			value := strings.Join(values, ",")
+			if decoded, err := new(mime.WordDecoder).DecodeHeader(value); err == nil {
+				value = decoded
+			}
 			// Decode only percent-encoded values to avoid converting literal '+' into spaces.
 			// AWS SDKs may encode non-ASCII metadata values like "Hello+World%C3%A9".
 			if strings.Contains(value, "%") {
@@ -149,7 +153,7 @@ func setObjectLockHeaders(w http.ResponseWriter, obj *backend.Object) {
 	setEventHoldHeaders(w.Header(), obj.EventHold)
 	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
 		w.Header().
-			Set("x-amz-object-lock-retain-until-date", until.Format(time.RFC3339))
+			Set("x-amz-object-lock-retain-until-date", until.Format("2006-01-02T15:04:05.000Z"))
 	}
 	if obj.LegalHoldStatus != "" {
 		w.Header().Set("x-amz-object-lock-legal-hold", obj.LegalHoldStatus)
@@ -1088,6 +1092,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 			return
 		}
+		if !validWriteCondition(w, r) {
+			return
+		}
 		copySource := r.Header.Get("x-amz-copy-source")
 		if copySource != "" {
 			h.handleCopyObject(w, r, bucketName, key, copySource)
@@ -1160,6 +1167,23 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			storedContentEncoding = stripAWSChunkedContentEncoding(contentEncoding)
 		}
 
+		if raw := r.Header.Get("x-amz-write-offset-bytes"); raw != "" {
+			offset, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || offset < 0 {
+				invalidObjectArgument(w, "x-amz-write-offset-bytes", "Invalid write offset.", &raw)
+				return
+			}
+			if !strings.HasSuffix(bucketName, "--x-s3") {
+				backend.WriteError(
+					w,
+					400,
+					"InvalidRequest",
+					"Write offset is only supported for directory buckets.",
+				)
+				return
+			}
+			opts.WriteOffset = &offset
+		}
 		opts.IfMatch = r.Header.Get("If-Match")
 		opts.IfNoneMatch = r.Header.Get("If-None-Match")
 		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") &&
@@ -1175,6 +1199,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		opts.ContentType = r.Header.Get("Content-Type")
 		opts.Metadata = extractMetadata(r)
+		if !validateMetadata(w, opts.Metadata) {
+			return
+		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
 		opts.Expires = parseExpires(r.Header.Get("Expires"))
 		opts.ContentEncoding = storedContentEncoding
@@ -1202,6 +1229,32 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		obj, err := h.hooks.putObject(h, bucketName, key, data, opts)
 		if err != nil {
+			switch {
+			case errors.Is(err, backend.ErrInvalidWriteOffset):
+				backend.WriteError(
+					w,
+					400,
+					"InvalidWriteOffset",
+					"The write offset value that you specified does not match the current object size.",
+				)
+				return
+			case errors.Is(err, backend.ErrTooManyParts):
+				backend.WriteError(
+					w,
+					400,
+					"TooManyParts",
+					"You have attempted to add more parts than the maximum of 10000.",
+				)
+				return
+			case errors.Is(err, backend.ErrEncryptionMismatch):
+				backend.WriteError(
+					w,
+					400,
+					"EncryptionTypeMismatch",
+					"The existing object was created with a different encryption type. Subsequent write requests must include the appropriate encryption parameters in the request or while creating the session.",
+				)
+				return
+			}
 			if errors.Is(err, backend.ErrObjectNotFound) {
 				backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 				return
@@ -1242,6 +1295,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
+		if opts.WriteOffset != nil {
+			w.Header().Set("x-amz-object-size", strconv.FormatInt(obj.Size, 10))
+		}
 		w.Header().Set("ETag", obj.ETag)
 		// Add version ID header if versioning is enabled
 		if obj.VersionId != backend.NullVersionId {
@@ -1935,18 +1991,6 @@ func (h *Handler) handleCopyObject(
 			return
 		}
 	}
-	if value := r.Header.Get("If-None-Match"); value != "" && value != "*" {
-		backend.WriteDetailedError(
-			w,
-			501,
-			backend.ErrorResponse{
-				Code:    "NotImplemented",
-				Header:  "If-None-Match",
-				Message: "A header you provided implies functionality that is not implemented",
-			},
-		)
-		return
-	}
 	if !validateRedirect(w, r.Header) {
 		return
 	}
@@ -2156,6 +2200,9 @@ func (h *Handler) handleCopyObject(
 	if metadataDirective == "REPLACE" {
 		opts.ContentType = r.Header.Get("Content-Type")
 		opts.Metadata = extractMetadata(r)
+		if !validateMetadata(w, opts.Metadata) {
+			return
+		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
 		opts.Expires = parseExpires(r.Header.Get("Expires"))
 		opts.ContentEncoding = r.Header.Get("Content-Encoding")
@@ -2910,6 +2957,10 @@ func objectChecksumAlgorithm(header, trailer http.Header) (string, string, strin
 		}
 		algorithm = check.algorithm
 	}
+	if !found && header.Get("x-amz-sdk-checksum-algorithm") != "" &&
+		header.Get("x-amz-trailer") == "" {
+		return "", "InvalidRequest", "x-amz-sdk-checksum-algorithm specified, but no corresponding x-amz-checksum-* or x-amz-trailer headers were found."
+	}
 	return algorithm, "", ""
 }
 
@@ -2936,4 +2987,41 @@ func hasWriteChecksum(header, trailer http.Header) bool {
 		}
 	}
 	return false
+}
+
+func validateMetadata(w http.ResponseWriter, metadata map[string]string) bool {
+	var metadataBytes int
+	for k, v := range metadata {
+		metadataBytes += len(k) + len(v)
+	}
+	if metadataBytes > 2048 {
+		backend.WriteDetailedError(
+			w,
+			400,
+			backend.ErrorResponse{
+				Code:           "MetadataTooLarge",
+				Message:        "Your metadata headers exceed the maximum allowed metadata size",
+				Size:           metadataBytes,
+				MaxSizeAllowed: 2048,
+			},
+		)
+		return false
+	}
+	return true
+}
+
+func validWriteCondition(w http.ResponseWriter, r *http.Request) bool {
+	if value := r.Header.Get("If-None-Match"); value != "" && value != "*" {
+		backend.WriteDetailedError(
+			w,
+			501,
+			backend.ErrorResponse{
+				Code:    "NotImplemented",
+				Header:  "If-None-Match",
+				Message: "A header you provided implies functionality that is not implemented",
+			},
+		)
+		return false
+	}
+	return true
 }
