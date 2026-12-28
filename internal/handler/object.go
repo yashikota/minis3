@@ -2441,6 +2441,10 @@ func (h *Handler) handlePutObjectTagging(
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
+	if h.options.Ceph && len(tagging.TagSet.Tags) > maxTagsPerObject {
+		backend.WriteError(w, 400, "InvalidTag", "Object tags cannot be greater than 10")
+		return
+	}
 	tags, valid := validateXMLTags(w, tagging.TagSet.Tags, false, true)
 	if !valid {
 		return

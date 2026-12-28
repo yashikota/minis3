@@ -410,6 +410,14 @@ func verifyPostPolicySignature(accessKey, signature, policy string) bool {
 // S3 list results use form encoding but preserve path separators.
 func s3URLEncode(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%2F", "/") }
 
+func (h *Handler) listEncode(value string) string {
+	encoded := s3URLEncode(value)
+	if h.options.Ceph {
+		return strings.ReplaceAll(encoded, "+", "%20")
+	}
+	return encoded
+}
+
 // parseOptionalObjectAttributes parses the x-amz-optional-object-attributes header
 // and returns a map of requested attribute names.
 func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
@@ -1316,9 +1324,9 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
-		resp.Delimiter = s3URLEncode(delimiter)
-		resp.Prefix = s3URLEncode(prefix)
-		resp.StartAfter = s3URLEncode(startAfter)
+		resp.Delimiter = h.listEncode(delimiter)
+		resp.Prefix = h.listEncode(prefix)
+		resp.StartAfter = h.listEncode(startAfter)
 	}
 
 	for _, obj := range result.Objects {
@@ -1328,7 +1336,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		}
 		key := obj.Key
 		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
@@ -1352,7 +1360,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
 		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
@@ -1421,16 +1429,18 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
-		resp.Delimiter = s3URLEncode(delimiter)
-		resp.Prefix = s3URLEncode(prefix)
-		resp.Marker = s3URLEncode(marker)
-		resp.NextMarker = s3URLEncode(resp.NextMarker)
+		resp.Delimiter = h.listEncode(delimiter)
+		if !h.options.Ceph {
+			resp.Prefix = h.listEncode(prefix)
+		}
+		resp.Marker = h.listEncode(marker)
+		resp.NextMarker = h.listEncode(resp.NextMarker)
 	}
 
 	for _, obj := range result.Objects {
 		key := obj.Key
 		if encodingType == "url" {
-			key = s3URLEncode(obj.Key)
+			key = h.listEncode(obj.Key)
 		}
 		storageClass := obj.StorageClass
 		if storageClass == "" {
@@ -1454,7 +1464,7 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 	for _, cp := range result.CommonPrefixes {
 		cpValue := cp
 		if encodingType == "url" {
-			cpValue = s3URLEncode(cp)
+			cpValue = h.listEncode(cp)
 		}
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
 			Prefix: cpValue,
