@@ -580,20 +580,18 @@ func evaluateDeletePreconditions(
 	r *http.Request,
 	obj *backend.Object,
 ) (int, string, string) {
-	// DeleteObject is idempotent when the target does not exist, so preconditions
-	// are ignored in that case.
+	if err := backend.CheckDeleteETag(
+		strings.Join(r.Header.Values("If-Match"), ","),
+		obj,
+	); err != nil {
+		if errors.Is(err, backend.ErrObjectNotFound) {
+			return http.StatusNotFound, "NoSuchKey", "The specified key does not exist."
+		}
+		return http.StatusPreconditionFailed, "PreconditionFailed",
+			"At least one of the pre-conditions you specified did not hold"
+	}
 	if obj == nil {
 		return 0, "", ""
-	}
-
-	ifMatch := r.Header.Get("If-Match")
-	if ifMatch != "" {
-		if strings.TrimSpace(ifMatch) != "*" {
-			if obj.IsDeleteMarker || !matchesETag(ifMatch, obj.ETag) {
-				return http.StatusPreconditionFailed, "PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold"
-			}
-		}
 	}
 	if v := strings.TrimSpace(r.Header.Get("x-amz-if-match-last-modified-time")); v != "" {
 		t, err := parseTimestampFlexible(v)
@@ -1560,10 +1558,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			)
 			return
 		}
+		if !h.validDeleteBypass(w, r, bucketName) || !h.validDeleteConditions(w, r, bucketName) {
+			return
+		}
 		var check func(*backend.Object) error
-		if r.Header.Get("If-Match") != "" || r.Header.Get("x-amz-if-match-size") != "" ||
+		if len(r.Header.Values("If-Match")) > 0 || r.Header.Get("x-amz-if-match-size") != "" ||
 			r.Header.Get("x-amz-if-match-last-modified-time") != "" {
 			check = func(obj *backend.Object) error {
+				if obj == nil && h.options.Ceph {
+					return nil
+				}
 				if obj == nil && strings.HasSuffix(bucketName, "--x-s3") {
 					return &deleteConditionError{
 						404,
@@ -1755,6 +1759,15 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 			)
 			continue
 		}
+		if !h.options.Ceph && obj.ETag != "" && obj.VersionId != "" {
+			failures = append(failures, backend.DeleteError{
+				Key:       obj.Key,
+				VersionId: obj.VersionId,
+				Code:      "NotImplemented",
+				Message:   "A form field you provided implies functionality that is not implemented",
+			})
+			continue
+		}
 		if !h.options.Ceph && !backend.ValidVersionID(obj.VersionId) {
 			failures = append(
 				failures,
@@ -1820,6 +1833,9 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 			if errors.Is(result.Error, backend.ErrObjectLocked) {
 				errCode = "AccessDenied"
 				errMsg = objectLockedMessage
+			} else if errors.Is(result.Error, backend.ErrObjectNotFound) {
+				errCode = "NoSuchKey"
+				errMsg = "The specified key does not exist."
 			} else if errors.Is(result.Error, backend.ErrPreconditionFailed) {
 				errCode = "PreconditionFailed"
 				if strings.HasSuffix(bucketName, "--x-s3") {
@@ -3056,8 +3072,46 @@ func (h *Handler) decodeDeleteRequest(
 		}
 		req.Objects = append(req.Objects, obj)
 	}
+	return req, h.validDeleteBypass(w, r, bucket)
+}
+
+func (h *Handler) validDeleteConditions(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket string,
+) bool {
+	if h.options.Ceph {
+		return true
+	}
+	if !strings.HasSuffix(bucket, "--x-s3") {
+		for _, header := range []string{"x-amz-if-match-size", "x-amz-if-match-last-modified-time"} {
+			if len(r.Header.Values(header)) > 0 {
+				backend.WriteDetailedError(w, http.StatusNotImplemented, backend.ErrorResponse{
+					Code: "NotImplemented", Header: header,
+					Message: "A header you provided implies functionality that is not implemented",
+				})
+				return false
+			}
+		}
+	}
+	if len(r.Header.Values("If-Match")) > 0 {
+		switch strings.TrimSpace(r.Header.Get("If-Match")) {
+		case "", `""`:
+			backend.WriteInvalidArgument(
+				w,
+				"If-Match",
+				nil,
+				"The value provided for the If-Match query parameter cannot be empty for this API.",
+			)
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Handler) validDeleteBypass(w http.ResponseWriter, r *http.Request, bucket string) bool {
 	const header = "x-amz-bypass-governance-retention"
-	if !h.options.Ceph && strings.EqualFold(r.Header.Get(header), "true") {
+	if !h.options.Ceph && len(r.Header.Values(header)) > 0 {
 		if b, exists := h.backend.GetBucket(bucket); exists && !b.ObjectLockEnabled {
 			backend.WriteInvalidArgument(
 				w,
@@ -3065,10 +3119,10 @@ func (h *Handler) decodeDeleteRequest(
 				nil,
 				header+" is only applicable to Object Lock enabled buckets.",
 			)
-			return req, false
+			return false
 		}
 	}
-	return req, true
+	return true
 }
 
 func validateMetadata(w http.ResponseWriter, metadata map[string]string) bool {

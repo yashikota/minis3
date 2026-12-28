@@ -657,11 +657,8 @@ func TestBackendObjectACLAndDeletePreconditionHelpersCoverage(t *testing.T) {
 	if !matchesDeleteETag("abc", etag) {
 		t.Fatal("matchesDeleteETag(unquoted candidate) should match quoted ETag")
 	}
-	if !matchesDeleteETag("\"x\", abc, \"y\"", etag) {
-		t.Fatal("matchesDeleteETag(list candidate) should match when one candidate matches")
-	}
-	if !matchesDeleteETag(", ,\"abc\"", etag) {
-		t.Fatal("matchesDeleteETag should skip empty candidates and still match")
+	if matchesDeleteETag(`"x", abc, "y"`, etag) || matchesDeleteETag(`, ,"abc"`, etag) {
+		t.Fatal("DeleteObject accepts only one entity tag")
 	}
 	if !matchesDeleteETag("abc", "abc") {
 		t.Fatal("matchesDeleteETag should match raw candidate and raw ETag")

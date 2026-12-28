@@ -775,7 +775,8 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 				map[string]string{"If-Match": `"mismatch"`},
 			),
 		)
-		requireStatus(t, wDeleteWithPrecond, http.StatusNoContent)
+		requireStatus(t, wDeleteWithPrecond, http.StatusNotFound)
+		requireS3ErrorCode(t, wDeleteWithPrecond, "NoSuchKey")
 
 		mustPutObject(t, b, "obj-attrs-gap", "precond", "v")
 		wDeletePrecondFail := doRequest(
