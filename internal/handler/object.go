@@ -167,6 +167,12 @@ func setStorageAndEncryptionHeaders(w http.ResponseWriter, obj *backend.Object) 
 }
 
 func setEncryptionHeaders(w http.ResponseWriter, obj *backend.Object) {
+	if obj.BucketKeyEnabled {
+		w.Header().Set(encryptionHeader+"-bucket-key-enabled", "true")
+	}
+	if obj.SSEKMSEncryptionContext != "" {
+		w.Header().Set(encryptionHeader+"-context", obj.SSEKMSEncryptionContext)
+	}
 	if obj.ServerSideEncryption != "" {
 		w.Header().Set("x-amz-server-side-encryption", obj.ServerSideEncryption)
 	}
@@ -1166,6 +1172,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
+		if !h.resolveObjectKMS(w, r, bucketName, key, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
+			return
+		}
 		obj, err := h.hooks.putObject(h, bucketName, key, data, opts)
 		if err != nil {
 			if errors.Is(err, backend.ErrInvalidRequest) {
@@ -1363,6 +1372,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
+		if obj.SSEKMSKeyId != "" && r.URL.Query().Has("Signature") {
+			backend.WriteInvalidArgument(w, "Authorization", nil, "Requests specifying Server Side Encryption with AWS KMS managed keys require AWS Signature Version 4.")
+			return
+		}
+		if r.Method == http.MethodGet && obj.SSEKMSKeyId != "" {
+			if _, ok := h.usableKey(w, r, obj.SSEKMSKeyId); !ok {
+				return
+			}
+		}
 		// Evaluate conditional headers before returning content
 		condResult := evaluateConditionalHeaders(r, obj)
 		if condResult.ShouldReturn {
@@ -1963,6 +1981,11 @@ func (h *Handler) handleCopyObject(
 		if denyCustomerKey(w, r.Header, srcObj, "x-amz-copy-source-server-side-encryption-customer") {
 			return
 		}
+		if srcObj.SSEKMSKeyId != "" {
+			if _, ok := h.usableKey(w, r, srcObj.SSEKMSKeyId); !ok {
+				return
+			}
+		}
 		condResult := evaluateCopySourceConditionals(r, srcObj)
 		if condResult.ShouldReturn {
 			backend.WriteError(
@@ -2074,6 +2097,9 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 
+	if !h.resolveObjectKMS(w, r, dstBucket, dstKey, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
+		return
+	}
 	opts.Owner = aclOwner
 	obj, srcVersionIdUsed, err := h.hooks.copyObject(
 		h,

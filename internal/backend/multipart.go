@@ -15,6 +15,7 @@ import (
 
 // CreateMultipartUploadOptions contains options for CreateMultipartUpload.
 type CreateMultipartUploadOptions struct {
+	KMSSettings
 	WebsiteRedirectLocation string
 	ContentType             string
 	Owner                   *Owner
@@ -98,6 +99,7 @@ func (b *Backend) CreateMultipartUpload(
 		LegalHoldStatus:         opts.LegalHoldStatus,
 		StorageClass:            bucket.storageClass(opts.StorageClass),
 		ServerSideEncryption:    opts.ServerSideEncryption,
+		KMSSettings:             opts.KMSSettings,
 		SSEKMSKeyId:             opts.SSEKMSKeyId,
 		SSECustomerAlgorithm:    opts.SSECustomerAlgorithm,
 		SSECustomerKeyMD5:       opts.SSECustomerKeyMD5,
@@ -341,6 +343,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 		ContentDisposition:      upload.ContentDisposition,
 		StorageClass:            storageClass,
 		ServerSideEncryption:    upload.ServerSideEncryption,
+		KMSSettings:             upload.KMSSettings,
 		SSEKMSKeyId:             upload.SSEKMSKeyId,
 		SSECustomerAlgorithm:    upload.SSECustomerAlgorithm,
 		SSECustomerKeyMD5:       upload.SSECustomerKeyMD5,

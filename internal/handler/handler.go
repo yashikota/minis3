@@ -247,6 +247,10 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	if path == "/" {
+		if op, ok := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "TrentService."); ok && r.Method == http.MethodPost {
+			h.handleKMS(w, r, op)
+			return
+		}
 		h.handleService(w, r)
 		return
 	}

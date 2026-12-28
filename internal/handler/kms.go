@@ -1,0 +1,164 @@
+package handler
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/yashikota/minis3/internal/backend"
+)
+
+func (h *Handler) kmsScope(r *http.Request) string {
+	region, _ := signingScope(r)
+	if region == "" {
+		region = "us-east-1"
+	}
+	p := h.backend.PrincipalForAccessKey(extractAccessKey(r))
+	account := p.AccountID
+	if account == "" || p.CanonicalID == backend.DefaultOwner().ID {
+		account = backend.DefaultAccountID
+	}
+	return "arn:aws:kms:" + region + ":" + account + ":"
+}
+
+func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
+	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	fail := func(code, msg string) {
+		w.Header().Set("x-amzn-errortype", code)
+		w.WriteHeader(400)
+		_ = json.NewEncoder(w).Encode(map[string]string{"__type": code, "message": msg})
+	}
+	var in struct {
+		KeyId, KeySpec, CustomerMasterKeySpec, KeyUsage, Description, AliasName, TargetKeyId string
+		PendingWindowInDays                                                                  *int
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		fail("SerializationException", "Invalid JSON request")
+		return
+	}
+	scope := h.kmsScope(r)
+	kms := &h.backend.KMS
+	out := map[string]any{}
+	switch op {
+	case "CreateKey":
+		if in.KeySpec == "" {
+			in.KeySpec = in.CustomerMasterKeySpec
+		}
+		out["KeyMetadata"] = kms.Create(scope, in.Description, in.KeySpec, in.KeyUsage)
+	case "DescribeKey":
+		key, ok := kms.Resolve(scope, in.KeyId)
+		if !ok {
+			fail("NotFoundException", "Key '"+in.KeyId+"' does not exist")
+			return
+		}
+		out["KeyMetadata"] = key
+	case "CreateAlias", "DeleteAlias":
+		if code := kms.Alias(scope, in.AliasName, in.TargetKeyId, op == "DeleteAlias"); code != "" {
+			fail(code, "Cannot modify alias "+in.AliasName)
+			return
+		}
+	case "DisableKey", "EnableKey", "ScheduleKeyDeletion", "CancelKeyDeletion":
+		days := 30
+		if in.PendingWindowInDays != nil {
+			days = *in.PendingWindowInDays
+		}
+		key, code := kms.Transition(scope, in.KeyId, op, days)
+		if code != "" {
+			fail(code, "Cannot perform "+op+" on key "+in.KeyId)
+			return
+		}
+		if op == "ScheduleKeyDeletion" {
+			out["KeyId"] = key.Arn
+			out["KeyState"] = key.KeyState
+			out["PendingWindowInDays"] = days
+			out["DeletionDate"] = key.DeletionDate
+		} else if op == "CancelKeyDeletion" {
+			out["KeyId"] = key.Arn
+		}
+	default:
+		fail("UnknownOperationException", "Unsupported KMS operation")
+		return
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (h *Handler) usableKey(w http.ResponseWriter, r *http.Request, id string) (string, bool) {
+	scope := h.kmsScope(r)
+	if id == "" {
+		id = "alias/aws/s3"
+	}
+	key, ok := h.backend.KMS.Resolve(scope, id)
+	switch {
+	case !ok:
+		if !strings.HasPrefix(id, "arn:") {
+			if !strings.HasPrefix(id, "alias/") {
+				id = "key/" + id
+			}
+			id = scope + id
+		}
+		backend.WriteError(w, 400, "KMS.NotFoundException", fmt.Sprintf("Key '%s' does not exist", id))
+	case key.KeyState == "PendingDeletion":
+		backend.WriteError(w, 400, "KMS.KMSInvalidStateException", key.Arn+" is pending deletion.")
+	case !key.Enabled:
+		backend.WriteError(w, 400, "KMS.DisabledException", key.Arn+" is disabled.")
+	case key.KeySpec != "SYMMETRIC_DEFAULT" || key.KeyUsage != "ENCRYPT_DECRYPT":
+		backend.WriteError(w, 400, "KMS.InvalidKeyUsageException", "You cannot generate a data key with an asymmetric CMK")
+	default:
+		return key.Arn, true
+	}
+	return "", false
+}
+
+// Resolve at write time, so changing a bucket default or alias cannot rekey old data.
+func (h *Handler) resolveObjectKMS(w http.ResponseWriter, r *http.Request, bucket, key string, algorithm, id *string, customer string, settings *backend.KMSSettings) bool {
+	var pairs map[string]string
+	if v := r.Header.Get(encryptionHeader + "-context"); v != "" {
+		raw, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || json.Unmarshal(raw, &pairs) != nil || pairs == nil {
+			backend.WriteInvalidArgument(w, encryptionHeader+"-context", &v, "The header 'x-amz-server-side-encryption-context' shall be Base64-encoded UTF-8 string holding JSON which represents a string-string map")
+			return false
+		}
+	}
+	if customer != "" || *algorithm == "AES256" {
+		return true
+	}
+	b, ok := h.backend.GetBucket(bucket)
+	if !ok {
+		return true
+	}
+	if cfg := b.EncryptionConfiguration; cfg != nil && len(cfg.Rules) > 0 {
+		rule := cfg.Rules[0]
+		settings.BucketKeyEnabled = rule.BucketKeyEnabled
+		if d := rule.ApplyServerSideEncryptionByDefault; *algorithm == "" && d != nil {
+			*algorithm = d.SSEAlgorithm
+			*id = d.KMSMasterKeyID
+		}
+	}
+	if *algorithm != "aws:kms" && *algorithm != "aws:kms:dsse" {
+		settings.BucketKeyEnabled = false
+		return true
+	}
+	if v := r.Header.Get(encryptionHeader + "-bucket-key-enabled"); v != "" {
+		settings.BucketKeyEnabled = strings.EqualFold(v, "true")
+	}
+	if *algorithm == "aws:kms:dsse" {
+		settings.BucketKeyEnabled = false
+	}
+	arn, ok := h.usableKey(w, r, *id)
+	if !ok {
+		return false
+	}
+	*id = arn
+	if pairs != nil {
+		resource := bucketARN(bucket)
+		if !settings.BucketKeyEnabled {
+			resource += "/" + key
+		}
+		pairs["aws:s3:arn"] = resource
+		raw, _ := json.Marshal(pairs)
+		settings.SSEKMSEncryptionContext = base64.StdEncoding.EncodeToString(raw)
+	}
+	return true
+}

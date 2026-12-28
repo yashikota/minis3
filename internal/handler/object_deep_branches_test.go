@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,7 +154,7 @@ func TestHandleObjectPutAdditionalBranches(t *testing.T) {
 				"data",
 				map[string]string{
 					"x-amz-server-side-encryption":                "aws:kms",
-					"x-amz-server-side-encryption-aws-kms-key-id": "kms-key-1",
+					"x-amz-server-side-encryption-aws-kms-key-id": "alias/aws/s3",
 					"x-amz-trailer":                               "x-amz-checksum-crc32c",
 					"x-amz-website-redirect-location":             "/landing.html",
 				},
@@ -167,7 +168,7 @@ func TestHandleObjectPutAdditionalBranches(t *testing.T) {
 			t.Fatalf("unexpected sse header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-aws-kms-key-id"); got != "kms-key-1" {
+			Get("x-amz-server-side-encryption-aws-kms-key-id"); !strings.Contains(got, ":key/") {
 			t.Fatalf("unexpected kms key id header: %q", got)
 		}
 		// The trailer header must infer the checksum algorithm and the
