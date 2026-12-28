@@ -1273,25 +1273,27 @@ func (b *Backend) ListObjectVersions(
 		}
 	}
 
-	// Apply key-marker and version-id-marker.
-	// AWS spec (ListObjectVersions KeyMarker/VersionIdMarker):
-	// - keyMarker alone skips all versions of the marker key and starts
-	//   at the first entry with key greater than the marker.
-	// - keyMarker with versionIdMarker starts right after the exact
-	//   (key, version-id) entry; if the version id is unknown, start at
-	//   the first entry with a greater key.
+	// A key marker alone skips all versions of the key. Prefer an exact
+	// version match, even for versions with the same modification time.
 	startIdx := 0
 	if keyMarker != "" {
-		startIdx = len(entries)
-		for i, ve := range entries {
-			if versionIdMarker != "" && !ve.isCommonPrefix &&
-				ve.key == keyMarker && ve.versionId == versionIdMarker {
-				startIdx = i + 1
-				break
-			}
-			if ve.key > keyMarker {
-				startIdx = i
-				break
+		startIdx = sort.Search(len(entries), func(i int) bool { return entries[i].key > keyMarker })
+		if versionIdMarker != "" {
+			// A client may delete each page as it goes. If the marker has
+			// disappeared, resume at the first older version of that key.
+			stamp, valid := versionTimestamp(versionIdMarker)
+			for i := startIdx - 1; i >= 0 && entries[i].key == keyMarker; i-- {
+				entry := entries[i]
+				if entry.isCommonPrefix {
+					break
+				}
+				if entry.versionId == versionIdMarker {
+					startIdx = i + 1
+					break
+				}
+				if valid && entry.object.LastModified.Before(stamp) {
+					startIdx = i
+				}
 			}
 		}
 	}

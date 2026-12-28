@@ -37,12 +37,20 @@ func ValidVersionID(id string) bool {
 	if id == "" || id == NullVersionId {
 		return true
 	}
+	_, ok := versionTimestamp(id)
+	return ok
+}
+
+func versionTimestamp(id string) (time.Time, bool) {
 	if len(id) != 32 {
-		return false
+		return time.Time{}, false
 	}
 	data, err := versionIDEncoding.DecodeString(id)
-	return err == nil && len(data) == 24 &&
-		binary.BigEndian.Uint32(data[20:]) == crc32.ChecksumIEEE(data[:20])
+	if err != nil || len(data) != 24 ||
+		binary.BigEndian.Uint32(data[20:]) != crc32.ChecksumIEEE(data[:20]) {
+		return time.Time{}, false
+	}
+	return time.Unix(0, int64(binary.BigEndian.Uint64(data[:8]))), true
 }
 
 // VersioningStatus represents the versioning state of a bucket.
