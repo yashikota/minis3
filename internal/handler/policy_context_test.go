@@ -47,7 +47,8 @@ func TestPutBucketPolicyReportsValidationMessage(t *testing.T) {
 			`{"Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
 			"Missing required field Principal",
 		},
-		{`not json`, "This policy contains invalid Json"},
+		{`not json`, "Policies must be valid JSON and the first byte must be"},
+		{`{invalid`, "This policy contains invalid Json"},
 	}
 	for _, tt := range tests {
 		w := doRequest(
