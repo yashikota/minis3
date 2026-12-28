@@ -444,7 +444,6 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 // fail with 501 NotImplemented instead of falling through to ListObjects or
 // bucket creation/deletion.
 var unsupportedBucketSubresources = []string{
-	"replication",
 	"select",
 	"select-type",
 	"metadataAnnotationTable",
