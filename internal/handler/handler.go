@@ -222,6 +222,19 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), credentialLookupContextKey{}, session.lookup))
 	}
 
+	role, assumed := h.backend.RoleSession(extractAccessKey(r))
+	if assumed {
+		token := r.Header.Get("X-Amz-Security-Token")
+		if token == "" {
+			token = r.URL.Query().Get("X-Amz-Security-Token")
+		}
+		if token != role.SessionToken || (r.Header.Get("Authorization") == "" && !isPresignedURL(r)) {
+			backend.WriteError(w, 403, "InvalidToken", "The provided token is malformed or otherwise invalid.")
+			return
+		}
+		lookup := func(key string) (string, bool) { return role.SecretAccessKey, key == role.AccessKeyId }
+		r = r.WithContext(context.WithValue(r.Context(), credentialLookupContextKey{}, lookup))
+	}
 	// Verify presigned URL if applicable
 	if isPresignedURL(r) {
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
@@ -274,7 +287,12 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if op := resolveS3Operation(r, key); op.Auth == authRouter &&
+	op := resolveS3Operation(r, key)
+	if assumed && (op.Auth == authNone || strings.HasSuffix(bucketName, "--x-s3")) {
+		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
+		return
+	}
+	if op.Auth == authRouter &&
 		!h.authorizeOperation(r, bucketName, key, op) {
 		h.writeDeniedOperation(w, r, bucketName, op.action(r.URL.Query()), key)
 		return
@@ -1054,7 +1072,16 @@ func (h *Handler) checkAccessWithContext(
 	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
 
 	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
-
+	if role, assumed := h.backend.RoleSession(accessKey); assumed {
+		identity := h.backend.RoleEffect(role, ctx)
+		if identity == backend.PolicyEffectDeny || effect == backend.PolicyEffectDeny {
+			return false
+		}
+		if role.Account != h.backend.PrincipalForAccessKey(bucket.OwnerAccessKey).AccountID {
+			return identity == backend.PolicyEffectAllow && effect == backend.PolicyEffectAllow
+		}
+		return identity == backend.PolicyEffectAllow || effect == backend.PolicyEffectAllow
+	}
 	// Explicit Deny overrides everything, even for owner —
 	// UNLESS the owner is managing bucket policy operations and the policy
 	// was NOT set with ConfirmRemoveSelfBucketAccess.
@@ -1845,6 +1872,9 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 
 func (h *Handler) denyAccess(w http.ResponseWriter, r *http.Request, action, bucket, key, reason string) {
 	arn := h.backend.PrincipalForAccessKey(extractAccessKey(r)).ARN
+	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
+		arn = s.AssumedARN()
+	}
 	message := "Access Denied"
 	if arn != "" && reason != "" {
 		message = fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %q %s", arn, action, policyResourceARN(bucket, key), reason)
@@ -1855,6 +1885,19 @@ func (h *Handler) denyAccess(w http.ResponseWriter, r *http.Request, action, buc
 // Enhanced S3 denial messages are limited to requests from the owning account.
 func (h *Handler) writeDeniedOperation(w http.ResponseWriter, r *http.Request, bucket, action, key string) {
 	reason := ""
+	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
+		if b, exists := h.backend.GetBucket(bucket); exists && h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID == s.Account {
+			ctx := h.fillPolicyContext(r, bucket, action, key, backend.PolicyEvalContext{})
+			switch {
+			case backend.EvaluateBucketPolicyAccess(b.Policy, ctx) == backend.PolicyEffectDeny:
+				reason = "with an explicit deny in a resource-based policy"
+			case h.backend.RoleEffect(s, ctx) == backend.PolicyEffectDeny:
+				reason = "with an explicit deny in an identity-based policy"
+			default:
+				reason = "because no identity-based policy allows the " + action + " action"
+			}
+		}
+	}
 	if b, ok := h.backend.GetBucket(bucket); ok && b.OwnerAccessKey == extractAccessKey(r) && b.Policy != "" {
 		ctx := h.fillPolicyContext(r, bucket, action, key, backend.PolicyEvalContext{})
 		if backend.EvaluateBucketPolicyAccess(b.Policy, ctx) == backend.PolicyEffectDeny {

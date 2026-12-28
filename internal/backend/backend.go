@@ -46,6 +46,8 @@ type Backend struct {
 	completedUploads map[string]*completedUpload
 
 	// IAM state
+	iamRoles        map[string]*IAMRole
+	roleSessions    map[string]RoleSession
 	iamUsers        map[string]*IAMUser          // key: userName
 	iamAccessKeys   map[string]*IAMAccessKey     // key: accessKeyId
 	iamKeysByUser   map[string][]string          // userName -> []accessKeyId
@@ -284,6 +286,8 @@ func New() *Backend {
 		buckets:          make(map[string]*Bucket),
 		uploads:          make(map[string]*MultipartUpload),
 		completedUploads: make(map[string]*completedUpload),
+		iamRoles:         make(map[string]*IAMRole),
+		roleSessions:     make(map[string]RoleSession),
 		iamUsers:         make(map[string]*IAMUser),
 		iamAccessKeys:    make(map[string]*IAMAccessKey),
 		iamKeysByUser:    make(map[string][]string),
@@ -531,6 +535,9 @@ func (b *Backend) LookupCredential(accessKey string) (string, bool) {
 // PrincipalForAccessKey returns the policy identity for an access key,
 // resolving keys of IAM users created through the IAM API to those users.
 func (b *Backend) PrincipalForAccessKey(accessKey string) *PolicyPrincipal {
+	if s, ok := b.RoleSession(accessKey); ok {
+		return &PolicyPrincipal{AccessKey: accessKey, AccountID: s.Account, ARN: s.RoleARN, CanonicalID: OwnerForAccessKey(accessKey).ID}
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 

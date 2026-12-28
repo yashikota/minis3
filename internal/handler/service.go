@@ -14,7 +14,12 @@ import (
 
 // handleService handles service-level operations (ListBuckets).
 func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
-	if action := iamAction(r); action != "" {
+	action := iamAction(r)
+	if _, ok := h.backend.RoleSession(extractAccessKey(r)); ok && action != "GetCallerIdentity" {
+		writeIAMError(w, 403, "AccessDenied", "Access denied")
+		return
+	}
+	if action != "" {
 		if action == "DescribeAvailabilityZones" {
 			describeAvailabilityZones(w, r)
 			return
@@ -160,6 +165,8 @@ func iamAction(r *http.Request) string {
 
 func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action string) {
 	switch action {
+	case "ListRoles", "CreateRole", "DeleteRole", "GetRole", "PutRolePolicy", "GetRolePolicy", "DeleteRolePolicy", "ListRolePolicies", "AssumeRole":
+		h.handleRoleAction(w, r, action)
 	case "GetCallerIdentity":
 		h.handleGetCallerIdentity(w, r)
 	case "GetUser":
@@ -188,8 +195,7 @@ func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action
 		h.handleIAMListAttachedUserPolicies(w, r)
 	case "ListGroups":
 		h.handleIAMListGroups(w, r)
-	case "ListRoles":
-		h.handleIAMListRoles(w, r)
+
 	case "ListOpenIDConnectProviders":
 		h.handleIAMListOpenIDConnectProviders(w, r)
 	default:
@@ -705,14 +711,14 @@ type iamListRolesResponse struct {
 }
 
 type iamListRolesResult struct {
-	Roles       []string `xml:"Roles>member,omitempty"`
-	IsTruncated bool     `xml:"IsTruncated"`
+	Roles       []backend.IAMRole `xml:"Roles>member,omitempty"`
+	IsTruncated bool              `xml:"IsTruncated"`
 }
 
 func (h *Handler) handleIAMListRoles(w http.ResponseWriter, r *http.Request) {
 	resp := iamListRolesResponse{
 		Xmlns:            iamXmlns,
-		ListRolesResult:  iamListRolesResult{IsTruncated: false},
+		ListRolesResult:  iamListRolesResult{Roles: h.backend.ListRoles(h.backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID, iamFormValue(r, "PathPrefix"))},
 		ResponseMetadata: iamResponseMetadata{RequestID: generateRequestId()},
 	}
 	h.writeIAMResponse(w, resp)
@@ -755,6 +761,9 @@ func (h *Handler) handleGetCallerIdentity(w http.ResponseWriter, r *http.Request
 		Metadata iamResponseMetadata `xml:"ResponseMetadata"`
 	}
 	resp.Xmlns = "https://sts.amazonaws.com/doc/2011-06-15/"
+	if s, ok := h.backend.RoleSession(extractAccessKey(r)); ok {
+		account, arn, user = s.Account, s.AssumedARN(), s.RoleID+":"+s.SessionName
+	}
 	resp.Account, resp.ARN, resp.UserID = account, arn, user
 	resp.Metadata.RequestID = w.Header().Get("x-amz-request-id")
 	h.writeIAMResponse(w, resp)
