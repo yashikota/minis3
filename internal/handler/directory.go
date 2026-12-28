@@ -583,3 +583,55 @@ func directoryEncryption(b *backend.Bucket) string {
 	}
 	return encryption
 }
+
+// describeRegions reports regions for which the local EC2 endpoint has a zone catalog.
+func describeRegions(w http.ResponseWriter) {
+	type region struct {
+		Name     string `xml:"regionName"`
+		Endpoint string `xml:"regionEndpoint"`
+		Status   string `xml:"optInStatus"`
+	}
+	var resp struct {
+		XMLName   xml.Name `xml:"DescribeRegionsResponse"`
+		RequestID string   `xml:"requestId"`
+		Regions   []region `xml:"regionInfo>item"`
+	}
+	resp.RequestID = w.Header().Get("x-amz-request-id")
+	seen := map[string]bool{}
+	for _, name := range directoryZones {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		status := "opted-in"
+		switch name {
+		case "ap-south-1",
+			"ap-northeast-1",
+			"ap-northeast-2",
+			"ap-northeast-3",
+			"ap-southeast-1",
+			"ap-southeast-2",
+			"ca-central-1",
+			"eu-central-1",
+			"eu-west-1",
+			"eu-west-2",
+			"eu-west-3",
+			"eu-north-1",
+			"sa-east-1",
+			"us-east-1",
+			"us-east-2",
+			"us-west-1",
+			"us-west-2":
+			status = "opt-in-not-required"
+		}
+		resp.Regions = append(
+			resp.Regions,
+			region{Name: name, Endpoint: "ec2." + name + ".amazonaws.com", Status: status},
+		)
+	}
+	sort.Slice(
+		resp.Regions,
+		func(i, j int) bool { return resp.Regions[i].Name < resp.Regions[j].Name },
+	)
+	directoryXML(w, resp)
+}

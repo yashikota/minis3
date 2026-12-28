@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 // Credentials holds AWS credentials for signature verification.
@@ -214,7 +216,24 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 		}
 	}
 
-	return nil
+	requestTime, err := time.Parse("20060102T150405Z", dateTime)
+	if err != nil {
+		return &presignedError{code: "AccessDenied", message: "Access Denied"}
+	}
+	now := time.Now().UTC()
+	const window = 15 * time.Minute
+	if skew := now.Sub(requestTime); skew > window || skew < -window {
+		return &presignedError{
+			code:    "RequestTimeTooSkewed",
+			message: "The difference between the request time and the current time is too large.",
+			detail: &backend.ErrorResponse{
+				RequestTime:                dateTime,
+				ServerTime:                 now.Format(time.RFC3339),
+				MaxAllowedSkewMilliseconds: window.Milliseconds(),
+			},
+		}
+	}
+	return checkSignedHeaders(r, signedHeadersStr)
 }
 
 func verifyAuthorizationHeaderV2(r *http.Request, auth string) error {
@@ -369,7 +388,7 @@ func verifyPresignedURLV4(r *http.Request) error {
 	if expires > 604800 {
 		return &presignedError{
 			code:    "AuthorizationQueryParametersError",
-			message: "X-Amz-Expires must be less than 604800 seconds",
+			message: "X-Amz-Expires must be less than a week (in seconds); that is, the given X-Amz-Expires must be less than 604800 seconds",
 		}
 	}
 
@@ -384,8 +403,16 @@ func verifyPresignedURLV4(r *http.Request) error {
 
 	// Check if URL has expired
 	expirationTime := requestTime.Add(time.Duration(expires) * time.Second)
-	if time.Now().After(expirationTime) {
-		return &presignedError{code: "AccessDenied", message: "Request has expired"}
+	if now := time.Now().UTC(); now.After(expirationTime) {
+		return &presignedError{
+			code:    "AccessDenied",
+			message: "Request has expired",
+			detail: &backend.ErrorResponse{
+				Expires:    expirationTime.Format(time.RFC3339),
+				ServerTime: now.Format(time.RFC3339),
+				AmzExpires: expiresStr,
+			},
+		}
 	}
 
 	// Parse credential to get access key
@@ -413,7 +440,7 @@ func verifyPresignedURLV4(r *http.Request) error {
 
 	// Verify signature
 	signedHeaders := query.Get("X-Amz-SignedHeaders")
-	expectedSignature := calculatePresignedSignatureV4(
+	expectedSignature, canonical, stringToSign := presignedSignatureV4(
 		r,
 		secretKey,
 		dateStamp,
@@ -423,13 +450,22 @@ func verifyPresignedURLV4(r *http.Request) error {
 	)
 
 	if !hmac.Equal([]byte(signature), []byte(expectedSignature)) {
+		// Only echo the canonical request for a host-only signature without session secrets.
+		if !strings.EqualFold(signedHeaders, "host") || query.Has("X-Amz-Security-Token") ||
+			query.Has("X-Amz-S3session-Token") {
+			canonical = ""
+		}
 		return &presignedError{
+			detail: &backend.ErrorResponse{
+				CanonicalRequest: canonical, SignatureProvided: signature,
+				StringToSign: stringToSign,
+			},
 			code:    "SignatureDoesNotMatch",
 			message: "The request signature we calculated does not match the signature you provided. Check your key and signing method.",
 		}
 	}
 
-	return nil
+	return checkSignedHeaders(r, signedHeaders)
 }
 
 // calculatePresignedSignatureV4 calculates the AWS Signature Version 4 for presigned URL.
@@ -437,6 +473,14 @@ func calculatePresignedSignatureV4(
 	r *http.Request,
 	secretKey, dateStamp, region, service, signedHeadersStr string,
 ) string {
+	sig, _, _ := presignedSignatureV4(r, secretKey, dateStamp, region, service, signedHeadersStr)
+	return sig
+}
+
+func presignedSignatureV4(
+	r *http.Request,
+	secretKey, dateStamp, region, service, signedHeadersStr string,
+) (string, string, string) {
 	// Get canonical URI (must use escaped path for SigV4)
 	canonicalURI := r.URL.EscapedPath()
 	if canonicalURI == "" {
@@ -507,7 +551,7 @@ func calculatePresignedSignatureV4(
 	// Calculate signature
 	signature := hmacSHA256Hex(signingKey, stringToSign)
 
-	return signature
+	return signature, canonicalRequest, stringToSign
 }
 
 // verifyPresignedURLV2 verifies AWS Signature Version 2 presigned URL.
@@ -550,6 +594,47 @@ func verifyPresignedURLV2(r *http.Request) error {
 type presignedError struct {
 	code    string
 	message string
+	detail  *backend.ErrorResponse
+}
+
+func (e *presignedError) write(w http.ResponseWriter) {
+	status := http.StatusForbidden
+	if e.code == "AuthorizationQueryParametersError" {
+		status = http.StatusBadRequest
+	}
+	if e.detail == nil {
+		backend.WriteError(w, status, e.code, e.message)
+		return
+	}
+	detail := *e.detail
+	detail.Code = e.code
+	detail.Message = e.message
+	backend.WriteDetailedError(w, status, detail)
+}
+
+func checkSignedHeaders(r *http.Request, signed string) error {
+	names := map[string]bool{}
+	for _, name := range strings.Split(strings.ToLower(signed), ";") {
+		names[strings.TrimSpace(name)] = true
+	}
+	var unsigned []string
+	for name := range r.Header {
+		name = strings.ToLower(name)
+		// The payload digest is already the last field in a signed request.
+		if strings.HasPrefix(name, "x-amz-") && !names[name] &&
+			(name != "x-amz-content-sha256" || isPresignedURL(r)) {
+			unsigned = append(unsigned, name)
+		}
+	}
+	if len(unsigned) == 0 {
+		return nil
+	}
+	sort.Strings(unsigned)
+	return &presignedError{
+		code:    "AccessDenied",
+		message: "There were headers present in the request which were not signed",
+		detail:  &backend.ErrorResponse{HeadersNotSigned: strings.Join(unsigned, ",")},
+	}
 }
 
 func (e *presignedError) Error() string {

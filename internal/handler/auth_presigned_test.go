@@ -262,3 +262,59 @@ func TestVerifyPresignedURLWithoutSignatureReturnsNil(t *testing.T) {
 		t.Fatalf("expected nil for non-presigned URL, got %v", err)
 	}
 }
+
+func TestSigV4Limits(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	for _, delta := range []time.Duration{-16 * time.Minute, 16 * time.Minute} {
+		req := newV4AuthHeaderRequest(t, "minis3-access-key", now.Add(delta))
+		requirePresignedErrorCode(t, verifyAuthorizationHeader(req), "RequestTimeTooSkewed")
+	}
+	for _, req := range []*http.Request{newV4AuthHeaderRequest(t, "minis3-access-key", now), newV4PresignedRequest(t, http.MethodGet, "/bucket/key", "minis3-access-key", now, 300)} {
+		req.Header.Set("x-amz-meta-extra", "value")
+		requirePresignedErrorCode(t, verifyPresignedURLOrHeader(req), "AccessDenied")
+	}
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "bucket")
+	if err := b.SetBucketLocation("bucket", "eu-west-1"); err != nil {
+		t.Fatal(err)
+	}
+	req := newV4AuthHeaderRequest(t, "minis3-access-key", now)
+	w := doRequest(h, req)
+	requireStatus(t, w, 400)
+	requireS3ErrorCode(t, w, "AuthorizationHeaderMalformed")
+	if w.Header().Get("x-amz-bucket-region") != "eu-west-1" {
+		t.Fatal(w.Header())
+	}
+	for _, tc := range []struct {
+		path    string
+		expires int64
+		code    string
+	}{
+		{"/bucket/key", 604801, "AuthorizationQueryParametersError"},
+		{"/bucket/../../key", 300, ""},
+	} {
+		req := newV4PresignedRequest(
+			t,
+			http.MethodGet,
+			tc.path,
+			"minis3-access-key",
+			now,
+			tc.expires,
+		)
+		w := doRequest(h, req)
+		requireStatus(t, w, 400)
+		if tc.code != "" {
+			requireS3ErrorCode(t, w, tc.code)
+		} else if w.Body.Len() != 0 {
+			t.Fatalf("expected bare error: %s", w.Body)
+		}
+	}
+}
+
+func verifyPresignedURLOrHeader(r *http.Request) error {
+	if isPresignedURL(r) {
+		return verifyPresignedURL(r)
+	}
+	return verifyAuthorizationHeader(r)
+}
