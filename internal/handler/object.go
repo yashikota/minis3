@@ -150,7 +150,7 @@ func setObjectLockHeaders(w http.ResponseWriter, obj *backend.Object) {
 	setEventHoldHeaders(w.Header(), obj.EventHold)
 	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
 		w.Header().
-			Set("x-amz-object-lock-retain-until-date", until.Format("2006-01-02T15:04:05.000Z"))
+			Set("x-amz-object-lock-retain-until-date", until.UTC().Format(time.RFC3339Nano))
 	}
 	if obj.LegalHoldStatus != "" {
 		w.Header().Set("x-amz-object-lock-legal-hold", obj.LegalHoldStatus)
