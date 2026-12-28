@@ -428,6 +428,16 @@ func (b *Backend) GetObjectVersion(bucketName, key, versionId string) (*Object, 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
+	obj, err := b.objectVersionLocked(bucketName, key, versionId)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot(obj), nil
+}
+
+// objectVersionLocked returns the stored version, including delete markers.
+// Callers must hold the backend lock and never return this pointer to clients.
+func (b *Backend) objectVersionLocked(bucketName, key, versionId string) (*Object, error) {
 	bucket, ok := b.buckets[bucketName]
 	if !ok {
 		return nil, ErrBucketNotFound
@@ -441,13 +451,13 @@ func (b *Backend) GetObjectVersion(bucketName, key, versionId string) (*Object, 
 	if versionId == "" {
 		// Return the latest version (may be a DeleteMarker)
 		// Caller should check IsDeleteMarker
-		return snapshot(versions.Versions[0]), nil
+		return versions.Versions[0], nil
 	}
 
 	// Find specific version
 	for _, v := range versions.Versions {
 		if v.VersionId == versionId {
-			return snapshot(v), nil
+			return v, nil
 		}
 	}
 
@@ -1294,33 +1304,10 @@ func (b *Backend) GetObjectTagging(
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	bucket, ok := b.buckets[bucketName]
-	if !ok {
-		return nil, "", ErrBucketNotFound
+	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err != nil {
+		return nil, "", err
 	}
-
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 {
-		return nil, "", ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId == "" {
-		// Get latest version
-		obj = versions.Versions[0]
-	} else {
-		// Find specific version
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return nil, "", ErrVersionNotFound
-		}
-	}
-
 	// Return empty map if no tags (not an error)
 	tags := snapshot(obj.Tags)
 	if tags == nil {
@@ -1340,38 +1327,10 @@ func (b *Backend) PutObjectTagging(
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	bucket, ok := b.buckets[bucketName]
-	if !ok {
-		return "", ErrBucketNotFound
+	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err != nil {
+		return "", err
 	}
-
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 {
-		return "", ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId == "" {
-		// Get latest version
-		obj = versions.Versions[0]
-	} else {
-		// Find specific version
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return "", ErrVersionNotFound
-		}
-	}
-
-	// Cannot set tags on a delete marker
-	if obj.IsDeleteMarker {
-		return "", ErrObjectNotFound
-	}
-
 	obj.Tags = snapshot(tags)
 	return obj.VersionId, nil
 }
@@ -1383,38 +1342,24 @@ func (b *Backend) DeleteObjectTagging(bucketName, key, versionId string) (string
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	bucket, ok := b.buckets[bucketName]
-	if !ok {
-		return "", ErrBucketNotFound
+	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err != nil {
+		return "", err
 	}
-
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 {
-		return "", ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId == "" {
-		// Get latest version
-		obj = versions.Versions[0]
-	} else {
-		// Find specific version
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return "", ErrVersionNotFound
-		}
-	}
-
-	// Cannot delete tags from a delete marker
-	if obj.IsDeleteMarker {
-		return "", ErrObjectNotFound
-	}
-
 	obj.Tags = nil
 	return obj.VersionId, nil
+}
+
+func (b *Backend) taggingTargetLocked(bucket, key, version string) (*Object, error) {
+	obj, err := b.objectVersionLocked(bucket, key, version)
+	if err != nil {
+		return nil, err
+	}
+	if obj.IsDeleteMarker {
+		if version != "" {
+			return nil, ErrMethodNotAllowed
+		}
+		return nil, ErrObjectNotFound
+	}
+	return obj, nil
 }

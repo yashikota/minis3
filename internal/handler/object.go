@@ -2505,6 +2505,10 @@ func (h *Handler) handleDeleteObjectTagging(
 
 // writeObjectTaggingError writes the appropriate error response for Object Tagging operations.
 func (h *Handler) writeObjectTaggingError(w http.ResponseWriter, err error) {
+	if errors.Is(err, backend.ErrMethodNotAllowed) {
+		backend.WriteDetailedError(w, 405, backend.ErrorResponse{Code: "MethodNotAllowed", Message: "The specified method is not allowed against this resource.", ResourceType: "DeleteMarker"})
+		return
+	}
 	if errors.Is(err, backend.ErrBucketNotFound) {
 		backend.WriteError(
 			w,

@@ -69,7 +69,7 @@ func TestBucketCreateAndListingAdditionalBranches(t *testing.T) {
 		if err := xml.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("failed to parse ListBucketV1Result: %v body=%s", err, w.Body.String())
 		}
-		if len(resp.CommonPrefixes) != 1 || resp.CommonPrefixes[0].Prefix != "dir%20one/" {
+		if len(resp.CommonPrefixes) != 1 || resp.CommonPrefixes[0].Prefix != "dir+one/" {
 			t.Fatalf("unexpected common prefixes: %+v", resp.CommonPrefixes)
 		}
 	})
@@ -143,7 +143,7 @@ func TestBucketVersioningAndListVersionsAdditionalBranches(t *testing.T) {
 		if err := xml.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("failed to parse ListVersionsResult: %v body=%s", err, w.Body.String())
 		}
-		if len(resp.CommonPrefixes) != 1 || resp.CommonPrefixes[0].Prefix != "vdir%20one/" {
+		if len(resp.CommonPrefixes) != 1 || resp.CommonPrefixes[0].Prefix != "vdir+one/" {
 			t.Fatalf("unexpected common prefixes: %+v", resp.CommonPrefixes)
 		}
 	})

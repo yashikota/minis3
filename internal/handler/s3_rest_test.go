@@ -111,3 +111,28 @@ func TestBucketEncryptionPolicy(t *testing.T) {
 	requireStatus(t, w, 403)
 	requireS3ErrorCode(t, w, "AccessDenied")
 }
+
+func TestWebsiteRulesAndObjectTags(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "site")
+	mustPutObject(t, b, "site", "key", "data")
+	for _, tc := range []struct {
+		path, body string
+		status     int
+	}{
+		{"site?website", "<WebsiteConfiguration><IndexDocument><Suffix>index.html</Suffix></IndexDocument></WebsiteConfiguration>", 200},
+		{"site?website", "<WebsiteConfiguration><IndexDocument><Suffix>dir/index.html</Suffix></IndexDocument></WebsiteConfiguration>", 400},
+		{"site?website", "<WebsiteConfiguration><IndexDocument><Suffix>index.html</Suffix><Unknown/></IndexDocument></WebsiteConfiguration>", 400},
+		{"site?website", "<WebsiteConfiguration><IndexDocument><Suffix>index.html</Suffix></IndexDocument><RoutingRules><RoutingRule><Redirect><HttpRedirectCode>200</HttpRedirectCode></Redirect></RoutingRule></RoutingRules></WebsiteConfiguration>", 400},
+		{"site/key?tagging", "<Tagging><TagSet><Tag><Key>x</Key><Value>1</Value></Tag><Tag><Key>x</Key><Value>2</Value></Tag></TagSet></Tagging>", 400},
+		{"site/key?tagging", "<Tagging><TagSet><Tag><Key>x</Key><Value></Value></Tag></TagSet></Tagging>", 200},
+	} {
+		w := doRequest(h, newRequest("PUT", "http://example.test/"+tc.path, tc.body, nil))
+		requireStatus(t, w, tc.status)
+	}
+	saved, err := b.GetBucketWebsite("site")
+	if err != nil || saved.IndexDocument.Suffix != "index.html" {
+		t.Fatalf("invalid update changed website configuration: %v %v", saved, err)
+	}
+}
