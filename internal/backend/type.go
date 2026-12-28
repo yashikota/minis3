@@ -752,7 +752,7 @@ type GetObjectAttributesChecksum struct {
 type GetObjectAttributesObjectParts struct {
 	IsTruncated          bool                          `xml:"IsTruncated"`
 	MaxParts             int                           `xml:"MaxParts"`
-	NextPartNumberMarker int                           `xml:"NextPartNumberMarker,omitempty"`
+	NextPartNumberMarker int                           `xml:"NextPartNumberMarker"`
 	PartNumberMarker     int                           `xml:"PartNumberMarker"`
 	PartsCount           int                           `xml:"PartsCount,omitempty"`
 	TotalPartsCount      int                           `xml:"TotalPartsCount,omitempty"`
