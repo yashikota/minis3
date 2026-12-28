@@ -166,7 +166,7 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 		canonicalURI = "/"
 	}
 
-	canonicalQueryString := canonicalQuery(r.URL.Query())
+	canonicalQueryString := signedRawQuery(r.URL.RawQuery)
 
 	// Build canonical headers (header names are case-insensitive per AWS spec).
 	// Normalize SignedHeaders to lowercase so mixed-case values like
@@ -686,6 +686,13 @@ func sha256Hash(data string) string {
 	h := sha256.New()
 	h.Write([]byte(data))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SigV4 encodes a raw plus as %2B. The subsequent application-level
+// form decoder treats it as a space, so parse the signing input separately.
+func signedRawQuery(raw string) string {
+	query, _ := url.ParseQuery(strings.ReplaceAll(raw, "+", "%2B"))
+	return canonicalQuery(query)
 }
 
 // SigV4 sorts encoded names before values. Sorting joined pairs would put

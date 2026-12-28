@@ -109,6 +109,20 @@ func (h *Handler) accessPointPath(w http.ResponseWriter, r *http.Request) (strin
 	if !virtual && !strings.HasSuffix(bucket, "-s3alias") && !strings.HasSuffix(bucket, "--xa-s3") {
 		return path, true
 	}
+	if strings.HasSuffix(bucket, "-s3alias") && key == "" && r.Method == http.MethodGet &&
+		r.URL.Query().Has("encryption") {
+		backend.WriteDetailedError(
+			w,
+			http.StatusMethodNotAllowed,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Method:       r.Method,
+				ResourceType: "ENCRYPTION",
+				Message:      "The specified method is not allowed against this resource.",
+			},
+		)
+		return "", false
+	}
 	lookup := bucket
 	if virtual && len(bucket) > 13 && bucket[len(bucket)-13] == '-' {
 		region, _ := signingScope(r)

@@ -1106,7 +1106,7 @@ func (b *Backend) ListObjectsV2(
 	sort.Strings(keys)
 
 	result := &ListObjectsV2Result{}
-	commonPrefixSet := make(map[string]struct{})
+	lastKeyByPrefix := make(map[string]string)
 
 	// Determine the start marker (continuationToken takes precedence over startAfter)
 	marker := continuationToken
@@ -1129,7 +1129,7 @@ func (b *Backend) ListObjectsV2(
 			delimIdx := strings.Index(afterPrefix, delimiter)
 			if delimIdx >= 0 {
 				commonPrefix := prefix + afterPrefix[:delimIdx+len(delimiter)]
-				commonPrefixSet[commonPrefix] = struct{}{}
+				lastKeyByPrefix[commonPrefix] = key
 				continue
 			}
 		}
@@ -1146,13 +1146,13 @@ func (b *Backend) ListObjectsV2(
 			if i := strings.Index(u.Key[len(prefix):], delimiter); i >= 0 {
 				cp := u.Key[:len(prefix)+i+len(delimiter)]
 				if cp > marker {
-					commonPrefixSet[cp] = struct{}{}
+					lastKeyByPrefix[cp] = max(lastKeyByPrefix[cp], u.Key)
 				}
 			}
 		}
 	}
-	commonPrefixes := make([]string, 0, len(commonPrefixSet))
-	for cp := range commonPrefixSet {
+	commonPrefixes := make([]string, 0, len(lastKeyByPrefix))
+	for cp := range lastKeyByPrefix {
 		// Filter out common prefixes that are <= marker (already returned in previous page)
 		if marker != "" && cp <= marker {
 			continue
@@ -1183,8 +1183,12 @@ func (b *Backend) ListObjectsV2(
 	// Only truncate if maxKeys > 0 and there are more entries than maxKeys
 	if maxKeys > 0 && totalCount > maxKeys {
 		result.IsTruncated = true
-		// Set NextContinuationToken to the last key in the truncated result
-		result.NextContinuationToken = entries[maxKeys-1].key
+		last := entries[maxKeys-1]
+		result.NextContinuationToken = last.key
+		result.LastScannedKey = last.key
+		if last.isCommonPrefix {
+			result.LastScannedKey = lastKeyByPrefix[last.key]
+		}
 		entries = entries[:maxKeys]
 	} else if maxKeys == 0 {
 		// max-keys=0: return no entries, IsTruncated=false
