@@ -1802,11 +1802,11 @@ func (h *Handler) ownerMatches(bucket, expected string) bool {
 	}
 	b, ok := h.backend.GetBucket(bucket)
 	if !ok {
-		return true
+		return expected == defaultAccountID || expected == backend.DefaultOwner().ID
 	}
 	owner := backend.OwnerForAccessKey(b.OwnerAccessKey)
 	account := h.backend.PrincipalForAccessKey(b.OwnerAccessKey)
-	if owner.ID == backend.DefaultOwner().ID && expected == "000000000000" {
+	if owner.ID == backend.DefaultOwner().ID && expected == defaultAccountID {
 		return true
 	}
 	return expected == owner.ID || account != nil && account.AccountID == expected

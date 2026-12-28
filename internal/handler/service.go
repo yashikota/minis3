@@ -37,21 +37,27 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 		ContinuationToken: query.Get("continuation-token"),
 	}
 
-	// Parse max-buckets (valid range: 0-10000, 0 returns empty result with truncation)
-	if maxBucketsStr := query.Get("max-buckets"); maxBucketsStr != "" {
-		maxBuckets, err := strconv.Atoi(maxBucketsStr)
-		if err != nil || maxBuckets < 0 || maxBuckets > 10000 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-buckets must be an integer between 0 and 10000.",
-			)
+	if raw := query.Get("max-buckets"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil {
+			backend.WriteInvalidArgument(w, "max-buckets", &raw, "Provided max-buckets not an integer or within integer range")
 			return
 		}
-		opts.MaxBuckets = maxBuckets
+		if n < 1 || n > 10000 {
+			backend.WriteInvalidArgument(w, "max-buckets", &raw, "Argument max-buckets must be an integer between 1 and 10000")
+			return
+		}
+		opts.MaxBuckets = int(n)
 	}
-
+	region := query.Get("bucket-region")
+	if query.Has("bucket-region") && !validRegion(region) {
+		backend.WriteInvalidArgument(w, "bucket-region", nil, fmt.Sprintf("Argument value %s is not a valid AWS Region", region))
+		return
+	}
+	marker, ok := pageMarker(w, "", opts.ContinuationToken)
+	if !ok {
+		return
+	}
 	accessKey := extractAccessKey(r)
 	type bucketView struct {
 		name   string
@@ -61,6 +67,9 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	views := make([]bucketView, 0, len(allBuckets))
 	for _, b := range allBuckets {
 		if accessKey != "" && b.OwnerAccessKey != accessKey {
+			continue
+		}
+		if region != "" && bucketRegion(b.Location) != region {
 			continue
 		}
 		displayName := displayBucketName(b.Name)
@@ -75,12 +84,12 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	startIdx := 0
 	if opts.ContinuationToken != "" {
 		startIdx = sort.Search(len(views), func(i int) bool {
-			return views[i].name > opts.ContinuationToken
+			return views[i].name > marker
 		})
 	}
 	maxBuckets := opts.MaxBuckets
 	if maxBuckets <= 0 {
-		maxBuckets = 1000
+		maxBuckets = 10000
 	}
 	endIdx := startIdx + maxBuckets
 	if endIdx > len(views) {
@@ -89,7 +98,7 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	isTruncated := endIdx < len(views)
 
 	resp := backend.ListAllMyBucketsResult{
-		Owner:  &backend.Owner{ID: "minis3", DisplayName: "minis3"},
+		Owner:  backend.OwnerForAccessKey(accessKey),
 		Prefix: opts.Prefix,
 	}
 	if query.Has("usage") {
@@ -105,12 +114,12 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	for _, view := range views[startIdx:endIdx] {
 		resp.Buckets = append(resp.Buckets, backend.BucketInfo{
 			Name:         view.name,
-			CreationDate: view.bucket.CreationDate.Format(time.RFC3339),
+			CreationDate: view.bucket.CreationDate.UTC().Format(s3Timestamp), BucketRegion: bucketRegion(view.bucket.Location), BucketArn: bucketARN(view.name),
 		})
 	}
 
 	if isTruncated && endIdx > startIdx {
-		resp.ContinuationToken = views[endIdx-1].name
+		resp.ContinuationToken = pageToken("", views[endIdx-1].name)
 	}
 
 	w.Header().Set("Content-Type", "application/xml")
@@ -138,6 +147,8 @@ func iamAction(r *http.Request) string {
 
 func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action string) {
 	switch action {
+	case "GetCallerIdentity":
+		h.handleGetCallerIdentity(w, r)
 	case "GetUser":
 		h.handleIAMGetUser(w, r)
 	case "CreateUser":
@@ -711,5 +722,30 @@ func (h *Handler) handleIAMListOpenIDConnectProviders(w http.ResponseWriter, r *
 		ListOpenIDConnectProvidersResult: iamListOpenIDConnectProvidersResult{},
 		ResponseMetadata:                 iamResponseMetadata{RequestID: generateRequestId()},
 	}
+	h.writeIAMResponse(w, resp)
+}
+
+// DefaultAccountID is the local account used for unsigned emulator requests.
+const defaultAccountID = "000000000000"
+
+func (h *Handler) handleGetCallerIdentity(w http.ResponseWriter, r *http.Request) {
+	principal := h.backend.PrincipalForAccessKey(extractAccessKey(r))
+	account, arn, user := principal.AccountID, principal.ARN, principal.AccessKey
+	if principal.Anonymous || principal.CanonicalID == backend.DefaultOwner().ID {
+		account = defaultAccountID
+		arn = "arn:aws:iam::" + account + ":root"
+		user = account
+	}
+	var resp struct {
+		XMLName  xml.Name            `xml:"GetCallerIdentityResponse"`
+		Xmlns    string              `xml:"xmlns,attr"`
+		UserID   string              `xml:"GetCallerIdentityResult>UserId"`
+		Account  string              `xml:"GetCallerIdentityResult>Account"`
+		ARN      string              `xml:"GetCallerIdentityResult>Arn"`
+		Metadata iamResponseMetadata `xml:"ResponseMetadata"`
+	}
+	resp.Xmlns = "https://sts.amazonaws.com/doc/2011-06-15/"
+	resp.Account, resp.ARN, resp.UserID = account, arn, user
+	resp.Metadata.RequestID = w.Header().Get("x-amz-request-id")
 	h.writeIAMResponse(w, resp)
 }
