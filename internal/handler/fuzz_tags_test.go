@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -17,9 +18,7 @@ func FuzzValidateTags(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, tagStr string) {
 		tags := parseTaggingHeader(tagStr)
-		if tags != nil {
-			_, _ = validateTags(tags)
-		}
+		(&Handler{}).checkInlineTags(httptest.NewRecorder(), tagStr, tags)
 	})
 }
 

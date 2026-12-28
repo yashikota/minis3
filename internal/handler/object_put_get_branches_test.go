@@ -57,7 +57,7 @@ func TestHandleObjectPutConditionalAndChunkedBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidTag")
+		requireS3ErrorCode(t, w, "BadRequest")
 	})
 
 	t.Run("aws chunked encoding is decoded and stripped from stored encoding", func(t *testing.T) {

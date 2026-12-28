@@ -109,32 +109,16 @@ const (
 	maxTagValLength  = 256
 )
 
-// validateTags checks that tags meet S3 limits: max 10 tags, key <=128 chars, value <=256 chars.
-func validateTags(tags map[string]string) (string, string) {
-	if len(tags) > maxTagsPerObject {
-		return "InvalidTag", "Object tags cannot be greater than 10"
-	}
-	for k, v := range tags {
-		if len(k) > maxTagKeyLength {
-			return "InvalidTag", "The TagKey you have provided is too long"
-		}
-		if len([]rune(v)) > maxTagValLength {
-			return "InvalidTag", "The TagValue you have provided is invalid"
-		}
-	}
-	return "", ""
-}
-
 // validateTagSet checks a TagSet (from XML) for S3 limits.
 func validateTagSet(tagSet []backend.Tag) (string, string) {
 	if len(tagSet) > maxTagsPerObject {
 		return "InvalidTag", "Object tags cannot be greater than 10"
 	}
 	for _, tag := range tagSet {
-		if len(tag.Key) > maxTagKeyLength {
+		if tagLength(tag.Key) > maxTagKeyLength {
 			return "InvalidTag", "The TagKey you have provided is too long"
 		}
-		if len(tag.Value) > maxTagValLength {
+		if tagLength(tag.Value) > maxTagValLength {
 			return "InvalidTag", "The TagValue you have provided is too long"
 		}
 	}
@@ -877,34 +861,26 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 		}
 	}
+	if r.Method == http.MethodDelete && !h.options.Ceph {
+		for _, sub := range []struct{ name, resource string }{{"acl", "ACL"}, {"retention", "OBJECT_LOCK_RETENTION"}, {"legal-hold", "OBJECT_LOCK_LEGALHOLD"}, {"torrent", "TORRENT"}} {
+			if q.Has(sub.name) {
+				rejectObjectSubresource(w, r, sub.resource)
+				return
+			}
+		}
+	}
 	if q.Has("torrent") && r.Method == http.MethodGet {
-		if _, ok := h.backend.GetBucket(bucketName); !ok {
-			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
-			return
+		if !q.Has("versionId") {
+			if _, ok := h.backend.GetBucket(bucketName); !ok {
+				backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+				return
+			}
 		}
 		if h.options.Ceph {
 			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 			return
 		}
-		if q.Has("versionId") {
-			backend.WriteInvalidArgument(
-				w,
-				"versionId",
-				new(q.Get("versionId")),
-				"This operation does not accept a version-id.",
-			)
-			return
-		}
-		backend.WriteDetailedError(
-			w,
-			405,
-			backend.ErrorResponse{
-				Code:         "MethodNotAllowed",
-				Method:       r.Method,
-				ResourceType: "TORRENT",
-				Message:      "The specified method is not allowed against this resource.",
-			},
-		)
+		rejectObjectSubresource(w, r, "TORRENT")
 		return
 	}
 	if r.Method == http.MethodPost &&
@@ -942,7 +918,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		return
 	}
 	// Handle Object Tagging operations
-	if r.URL.Query().Has("tagging") {
+	if q.Has("tagging") {
+		if !h.options.Ceph && !validRequestedVersion(w, r, q.Get("versionId")) {
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.handleGetObjectTagging(w, r, bucketName, key)
@@ -1112,12 +1091,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if !valid || !h.allowCustomerEncryption(w, r, bucketName, key) {
 			return
 		}
-		if code, msg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); code != "" {
-			if code == "InvalidArgument" {
-				invalidObjectArgument(w, "x-amz-tagging", msg, new(r.Header.Get("x-amz-tagging")))
-			} else {
-				backend.WriteError(w, http.StatusBadRequest, code, msg)
-			}
+		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), inlineTags) {
 			return
 		}
 		var data []byte
@@ -1162,8 +1136,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		opts.IfMatch = r.Header.Get("If-Match")
 		opts.IfNoneMatch = r.Header.Get("If-None-Match")
-		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") && r.Header.Get("Content-MD5") == "" && !hasWriteChecksum(r.Header, trailer) {
-			backend.WriteError(w, 400, "InvalidRequest", "Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters")
+		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") &&
+			r.Header.Get("Content-MD5") == "" &&
+			!hasWriteChecksum(r.Header, trailer) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters",
+			)
 			return
 		}
 		opts.ContentType = r.Header.Get("Content-Type")
@@ -1200,7 +1181,12 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 			if errors.Is(err, backend.ErrPreconditionFailed) {
-				backend.WriteError(w, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+				backend.WriteError(
+					w,
+					412,
+					"PreconditionFailed",
+					"At least one of the pre-conditions you specified did not hold",
+				)
 				return
 			}
 			if errors.Is(err, backend.ErrInvalidRequest) {
@@ -2151,8 +2137,7 @@ func (h *Handler) handleCopyObject(
 	// If tagging directive is REPLACE, extract new tags from request header
 	if taggingDirective == "REPLACE" {
 		opts.Tags = parseTaggingHeader(r.Header.Get("x-amz-tagging"))
-		if errCode, errMsg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
+		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), opts.Tags) {
 			return
 		}
 	}
@@ -2380,9 +2365,6 @@ func (h *Handler) handleGetObjectTagging(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
-	if !validRequestedVersion(w, r, versionId) {
-		return
-	}
 	tags, actualVersionId, err := h.backend.GetObjectTagging(bucketName, key, versionId)
 	if errors.Is(err, backend.ErrObjectNotFound) || errors.Is(err, backend.ErrVersionNotFound) {
 		e := backend.ErrorResponse{
@@ -2398,7 +2380,7 @@ func (h *Handler) handleGetObjectTagging(
 		return
 	}
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
@@ -2456,21 +2438,43 @@ func (h *Handler) handlePutObjectTagging(
 	if !checkContentMD5(w, r, body) {
 		return
 	}
+	if algorithm := r.Header.Get(
+		"x-amz-sdk-checksum-algorithm",
+	); algorithm != "" &&
+		!knownChecksum(algorithm) {
+		backend.WriteError(
+			w,
+			400,
+			"InvalidRequest",
+			"Value for x-amz-sdk-checksum-algorithm header is invalid.",
+		)
+		return
+	}
 	var tagging struct {
 		XMLName xml.Name `xml:"Tagging"`
-		TagSet  *struct {
-			Tags []bucketTag `xml:"Tag"`
+		TagSet  []struct {
+			Tags    []bucketTag `xml:"Tag"`
+			Unknown []struct{}  `xml:",any"`
 		}
+		Unknown []struct{} `xml:",any"`
 	}
-	if err := xml.Unmarshal(body, &tagging); err != nil || tagging.TagSet == nil {
+	if err := xml.Unmarshal(
+		body,
+		&tagging,
+	); err != nil || len(tagging.Unknown) > 0 || len(tagging.TagSet) > 1 ||
+		len(tagging.TagSet) == 1 && len(tagging.TagSet[0].Unknown) > 0 {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-	if h.options.Ceph && len(tagging.TagSet.Tags) > maxTagsPerObject {
+	var entries []bucketTag
+	if len(tagging.TagSet) > 0 {
+		entries = tagging.TagSet[0].Tags
+	}
+	if h.options.Ceph && len(entries) > maxTagsPerObject {
 		backend.WriteError(w, 400, "InvalidTag", "Object tags cannot be greater than 10")
 		return
 	}
-	tags, valid := validateXMLTags(w, tagging.TagSet.Tags, false, true)
+	tags, valid := validateXMLTags(w, entries, false, true)
 	if !valid {
 		return
 	}
@@ -2494,7 +2498,7 @@ func (h *Handler) handlePutObjectTagging(
 
 	actualVersionId, err := h.backend.PutObjectTagging(bucketName, key, versionId, tags)
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
@@ -2515,7 +2519,7 @@ func (h *Handler) handleDeleteObjectTagging(
 	versionId := r.URL.Query().Get("versionId")
 	actualVersionId, err := h.backend.DeleteObjectTagging(bucketName, key, versionId)
 	if err != nil {
-		h.writeObjectTaggingError(w, err)
+		h.taggingFailure(w, r, actualVersionId, err)
 		return
 	}
 
@@ -2921,4 +2925,41 @@ func hasWriteChecksum(header, trailer http.Header) bool {
 		}
 	}
 	return false
+}
+
+func rejectObjectSubresource(w http.ResponseWriter, r *http.Request, resource string) {
+	q := r.URL.Query()
+	if q.Has("versionId") {
+		backend.WriteInvalidArgument(
+			w,
+			"versionId",
+			new(q.Get("versionId")),
+			"This operation does not accept a version-id.",
+		)
+		return
+	}
+	backend.WriteDetailedError(
+		w,
+		405,
+		backend.ErrorResponse{
+			Code:         "MethodNotAllowed",
+			Method:       r.Method,
+			ResourceType: resource,
+			Message:      "The specified method is not allowed against this resource.",
+		},
+	)
+}
+
+// The tagging API returns a 405 for a delete marker whether the client
+// addressed the marker explicitly or resolved it as the current version.
+func (h *Handler) taggingFailure(w http.ResponseWriter, r *http.Request, id string, err error) {
+	if errors.Is(err, backend.ErrMethodNotAllowed) {
+		if h.options.Ceph && !r.URL.Query().Has("versionId") {
+			err = backend.ErrObjectNotFound
+		} else {
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", id)
+		}
+	}
+	h.writeObjectTaggingError(w, err)
 }

@@ -3,15 +3,16 @@ package handler
 import (
 	"net/http"
 	"strings"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"github.com/yashikota/minis3/internal/backend"
 )
 
 // Distinguish missing XML elements from explicitly empty keys and values.
 type bucketTag struct {
-	Key   *string
-	Value *string
+	Key     *string
+	Value   *string
+	Unknown []struct{} `xml:",any"`
 }
 
 func bucketTags(
@@ -37,7 +38,7 @@ func validateXMLTags(
 	}
 	tags := make(map[string]string, len(entries))
 	for _, entry := range entries {
-		if entry.Key == nil || entry.Value == nil {
+		if entry.Key == nil || entry.Value == nil || len(entry.Unknown) > 0 {
 			backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 			return nil, false
 		}
@@ -45,7 +46,7 @@ func validateXMLTags(
 		_, duplicate := tags[k]
 		e := backend.ErrorResponse{Code: "InvalidTag", TagKey: entry.Key}
 		switch {
-		case k == "" || utf8.RuneCountInString(k) > 128 || !isTagText(k):
+		case k == "" || tagLength(k) > maxTagKeyLength || !isTagText(k):
 			e.Message = "The TagKey you have provided is invalid"
 		case strings.HasPrefix(strings.ToLower(k), "aws:"):
 			e.Message = "System tags cannot be added/updated by requester"
@@ -59,7 +60,7 @@ func validateXMLTags(
 			}
 		case duplicate:
 			e.Message = "Cannot provide multiple Tags with the same key"
-		case utf8.RuneCountInString(v) > 256 || !isTagText(v):
+		case tagLength(v) > maxTagValLength || !isTagText(v):
 			e.Message = "The TagValue you have provided is invalid"
 			e.TagValue = entry.Value
 		default:
@@ -70,4 +71,14 @@ func validateXMLTags(
 		return nil, false
 	}
 	return tags, true
+}
+
+// Tag lengths are measured in UTF-16 code units. A supplementary character
+// occupies two units even though Go represents it as one rune.
+func tagLength(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
 }

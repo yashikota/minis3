@@ -1356,6 +1356,9 @@ func (b *Backend) GetObjectTagging(
 	defer b.mu.RUnlock()
 
 	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err == ErrMethodNotAllowed {
+		return nil, obj.VersionId, err
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -1379,6 +1382,9 @@ func (b *Backend) PutObjectTagging(
 	defer b.mu.Unlock()
 
 	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err == ErrMethodNotAllowed {
+		return obj.VersionId, err
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1395,6 +1401,9 @@ func (b *Backend) DeleteObjectTagging(bucketName, key, versionId string) (string
 	defer b.mu.Unlock()
 
 	obj, err := b.taggingTargetLocked(bucketName, key, versionId)
+	if err == ErrMethodNotAllowed {
+		return obj.VersionId, err
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1409,10 +1418,7 @@ func (b *Backend) taggingTargetLocked(bucket, key, version string) (*Object, err
 		return nil, err
 	}
 	if obj.IsDeleteMarker {
-		if version != "" {
-			return nil, ErrMethodNotAllowed
-		}
-		return nil, ErrObjectNotFound
+		return obj, ErrMethodNotAllowed
 	}
 	return obj, nil
 }

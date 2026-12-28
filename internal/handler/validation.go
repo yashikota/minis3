@@ -87,35 +87,41 @@ func validateStorageClass(value string) (string, string) {
 const taggingHeaderEncodingMessage = "The header 'x-amz-tagging' shall be encoded as UTF-8 " +
 	"then URLEncoded URL query parameters without tag name duplicates."
 
-// validateTaggingHeader checks the x-amz-tagging header: URL query encoding
-// without duplicate keys, the tag limits and the characters S3 allows in tags.
-func validateTaggingHeader(header string) (string, string) {
+// Inline tags use URL query encoding but duplicates are a protocol error.
+// Once decoded, apply the same character and size rules as PutObjectTagging.
+func (h *Handler) checkInlineTags(
+	w http.ResponseWriter,
+	header string,
+	tags map[string]string,
+) bool {
 	if header == "" {
-		return "", ""
+		return true
 	}
-	for _, pair := range strings.Split(header, "&") {
-		if strings.Count(pair, "=") > 1 {
-			return "InvalidArgument", taggingHeaderEncodingMessage
+	pairs := 0
+	for pair := range strings.SplitSeq(header, "&") {
+		if pair == "" {
+			continue
+		}
+		pairs++
+		if pair == "=" || strings.Count(pair, "=") > 1 {
+			backend.WriteInvalidArgument(w, "x-amz-tagging", &header, taggingHeaderEncodingMessage)
+			return false
 		}
 	}
-	values, err := url.ParseQuery(header)
-	if err != nil {
-		return "InvalidArgument", taggingHeaderEncodingMessage
+	if pairs != len(tags) {
+		backend.WriteInvalidArgument(w, "x-amz-tagging", &header, taggingHeaderEncodingMessage)
+		return false
 	}
-	tags := make(map[string]string, len(values))
-	for k, v := range values {
-		if len(v) > 1 {
-			return "InvalidArgument", taggingHeaderEncodingMessage
-		}
-		if k == "" || !isTagText(k) {
-			return "InvalidTag", "The TagKey you have provided is invalid"
-		}
-		if !isTagText(v[0]) {
-			return "InvalidTag", "The TagValue you have provided is invalid"
-		}
-		tags[k] = v[0]
+	if h.options.Ceph && len(tags) > maxTagsPerObject {
+		backend.WriteError(w, 400, "InvalidTag", "Object tags cannot be greater than 10")
+		return false
 	}
-	return validateTags(tags)
+	entries := make([]bucketTag, 0, len(tags))
+	for key, value := range tags {
+		entries = append(entries, bucketTag{Key: &key, Value: &value})
+	}
+	_, ok := validateXMLTags(w, entries, false, true)
+	return ok
 }
 
 // isTagText reports whether s holds only letters, digits, spaces and
