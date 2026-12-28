@@ -180,7 +180,10 @@ func (h *Handler) listDirectoryBuckets(w http.ResponseWriter, r *http.Request) {
 			)
 			return
 		}
-		limit = n
+		// S3 Express treats zero as an omitted page size.
+		if n != 0 {
+			limit = n
+		}
 	}
 	region, _ := signingScope(r)
 	owner := extractAccessKey(r)
@@ -224,9 +227,7 @@ func (h *Handler) listDirectoryBuckets(w http.ResponseWriter, r *http.Request) {
 	)
 	if len(result.Buckets) > limit {
 		result.Buckets = result.Buckets[:limit]
-		if limit > 0 {
-			result.Token = pageToken(scope, result.Buckets[limit-1].Name)
-		}
+		result.Token = pageToken(scope, result.Buckets[limit-1].Name)
 	}
 	directoryXML(w, result)
 }
@@ -241,8 +242,8 @@ type directorySession struct {
 func (s *directorySession) lookup(id string) (string, bool) { return s.secret, id == s.id }
 
 func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, b *backend.Bucket) {
-	mode := r.Header.Get("x-amz-create-session-mode")
-	if mode != "" && mode != "ReadWrite" && mode != "ReadOnly" {
+	mode := strings.ToLower(r.Header.Get("x-amz-create-session-mode"))
+	if mode != "" && mode != "readwrite" && mode != "readonly" {
 		backend.WriteError(w, 400, "InvalidRequest", "Invalid header: x-amz-create-session-mode")
 		return
 	}
@@ -262,7 +263,7 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, b *backe
 		bucket:     b.Name,
 		created:    b.CreationDate,
 		expires:    now.Add(5 * time.Minute),
-		readOnly:   mode == "ReadOnly",
+		readOnly:   mode == "readonly",
 	}
 	h.credentialsMu.Lock()
 	if h.directorySessions == nil {
