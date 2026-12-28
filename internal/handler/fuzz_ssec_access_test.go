@@ -28,6 +28,6 @@ func FuzzValidateSSECAccess(f *testing.F) {
 			req.Header.Set("x-amz-server-side-encryption-customer-key-md5", reqKeyMD5)
 		}
 		recorder := httptest.NewRecorder()
-		_ = validateSSECAccess(recorder, req, obj)
+		_ = (&Handler{}).validateSSECAccess(recorder, req, obj)
 	})
 }

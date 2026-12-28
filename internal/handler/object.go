@@ -319,8 +319,19 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 
 // validateSSECAccess checks if the request provides correct SSE-C headers to access an SSE-C encrypted object.
 // Returns true after writing an error response.
-func validateSSECAccess(w http.ResponseWriter, r *http.Request, obj *backend.Object) bool {
-	return checkCustomerKey(w, r.Header, obj, encryptionHeader+"-customer", r.Method)
+func (h *Handler) validateSSECAccess(
+	w http.ResponseWriter,
+	r *http.Request,
+	obj *backend.Object,
+) bool {
+	return checkCustomerKey(
+		w,
+		r.Header,
+		obj,
+		encryptionHeader+"-customer",
+		r.Method,
+		h.options.Ceph,
+	)
 }
 
 // setChecksumResponseHeaders sets checksum-related response headers based on object's checksum data.
@@ -663,8 +674,8 @@ func applyResponseOverrides(w http.ResponseWriter, r *http.Request) {
 		"response-content-encoding":    "Content-Encoding",
 	}
 	for param, header := range overrides {
-		if val := r.URL.Query().Get(param); val != "" {
-			w.Header().Set(header, val)
+		if r.URL.Query().Has(param) {
+			w.Header().Set(header, r.URL.Query().Get(param))
 		}
 	}
 }
@@ -741,6 +752,83 @@ func parseRangeDigits(s string) (int64, bool) {
 	return n, true
 }
 
+// GET, HEAD and GetObjectAttributes share version lookup and delete-marker semantics.
+func (h *Handler) objectForRead(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket, key string,
+) *backend.Object {
+	v := r.URL.Query().Get("versionId")
+	if !validRequestedVersion(w, r, v) {
+		return nil
+	}
+	obj, err := h.backend.GetObjectVersion(bucket, key, v)
+	if err != nil {
+		if h.validateSSECAccess(w, r, nil) {
+			return nil
+		}
+		switch {
+		case err == backend.ErrBucketNotFound:
+			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		case v != "":
+			backend.WriteError(w, 404, "NoSuchVersion", "The specified version does not exist.")
+		default:
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+		}
+		return nil
+	}
+	if !obj.IsDeleteMarker {
+		return obj
+	}
+	w.Header().Set("x-amz-delete-marker", "true")
+	w.Header().Set("x-amz-version-id", obj.VersionId)
+	w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
+	if v == "" {
+		backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+	} else {
+		w.Header().Set("Allow", "DELETE")
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				Method:       r.Method,
+				ResourceType: "DeleteMarker",
+			},
+		)
+	}
+	return nil
+}
+
+func validRequestedVersion(w http.ResponseWriter, r *http.Request, v string) bool {
+	if v == "" && r.URL.Query().Has("versionId") {
+		backend.WriteInvalidArgument(w, "versionId", &v, "Version id cannot be the empty string")
+		return false
+	}
+	if !backend.ValidVersionID(v) {
+		backend.WriteInvalidArgument(w, "versionId", &v, "Invalid version id specified")
+		return false
+	}
+	return true
+}
+
+func setReadMetadata(w http.ResponseWriter, obj *backend.Object, part bool) {
+	setMetadataHeaders(w, obj.Metadata)
+	if len(obj.Tags) > 0 {
+		w.Header().Set("x-amz-tagging-count", strconv.Itoa(len(obj.Tags)))
+	}
+	if len(obj.Parts) > 0 && part {
+		w.Header().Set("x-amz-mp-parts-count", strconv.Itoa(len(obj.Parts)))
+	}
+	if obj.CacheControl != "" {
+		w.Header().Set("Cache-Control", obj.CacheControl)
+	}
+	if obj.Expires != nil {
+		w.Header().Set("Expires", obj.Expires.Format(http.TimeFormat))
+	}
+}
+
 // handleObject handles object-level operations.
 func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketName, key string) {
 	query := r.URL.Query()
@@ -782,6 +870,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	if q.Has("torrent") && r.Method == http.MethodGet {
 		if _, ok := h.backend.GetBucket(bucketName); !ok {
 			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+			return
+		}
+		if h.options.Ceph {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
 			return
 		}
 		if q.Has("versionId") {
@@ -1005,7 +1097,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		defer func() { _ = r.Body.Close() }()
 
-		if !checkContentMD5(w, r, data) {
+		if !checkContentMD5Format(w, r, data, true) {
 			return
 		}
 		algorithm, code, msg := objectChecksumAlgorithm(r.Header, trailer)
@@ -1014,6 +1106,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		if code, msg := verifyChecksums(r.Header, trailer, data); code != "" {
+			if h.options.Ceph && code == "InvalidRequest" {
+				code = "BadDigest"
+				msg = "The " + algorithm + " you specified did not match the calculated checksum."
+			}
 			backend.WriteError(w, http.StatusBadRequest, code, msg)
 			return
 		}
@@ -1127,12 +1223,21 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		w.WriteHeader(http.StatusOK)
 
 	case http.MethodGet, http.MethodHead:
-		versionId := query.Get("versionId")
-		if !backend.ValidVersionID(versionId) {
-			backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
-			return
+		var partNumber int
+		if query.Has("partNumber") {
+			value := query.Get("partNumber")
+			var err error
+			partNumber, err = strconv.Atoi(value)
+			if err != nil || partNumber < 1 || partNumber > 10000 {
+				backend.WriteInvalidArgument(
+					w,
+					"partNumber",
+					&value,
+					"Part number must be an integer between 1 and 10000, inclusive",
+				)
+				return
+			}
 		}
-
 		// Reject SSE write-headers on read operations
 		if r.Header.Get("x-amz-server-side-encryption") != "" {
 			invalidObjectArgument(
@@ -1144,60 +1249,8 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
-		obj, err := h.backend.GetObjectVersion(bucketName, key, versionId)
-		if err != nil {
-			if validateSSECAccess(w, r, nil) {
-				return
-			}
-			if errors.Is(err, backend.ErrBucketNotFound) {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchBucket",
-					"The specified bucket does not exist.",
-				)
-			} else if errors.Is(err, backend.ErrVersionNotFound) {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchVersion",
-					"The specified version does not exist.",
-				)
-			} else {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
-			}
-			return
-		}
-
-		// Check if this is a DeleteMarker
-		if obj.IsDeleteMarker {
-			w.Header().Set("x-amz-delete-marker", "true")
-			w.Header().Set("x-amz-version-id", obj.VersionId)
-			if versionId != "" {
-				w.Header().Set("Allow", "DELETE")
-				// AWS: addressing a delete marker by version ID is 405
-				// MethodNotAllowed with its Last-Modified time.
-				w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-				backend.WriteError(
-					w,
-					http.StatusMethodNotAllowed,
-					"MethodNotAllowed",
-					"The specified method is not allowed against this resource.",
-				)
-				return
-			}
-			// Return 404 NoSuchKey when latest version is a delete marker
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
+		obj := h.objectForRead(w, r, bucketName, key)
+		if obj == nil {
 			return
 		}
 		// Archived objects require restore before GET.
@@ -1252,27 +1305,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		var start int64
 		size := obj.Size
 		data := obj.Data
-		var partNumber int
 		partial := query.Has("partNumber")
 		rangeHeader := r.Header.Get("Range")
-		if partial {
-			if rangeHeader != "" {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidRequest",
-					"Cannot specify both Range header and partNumber query parameter")
-				return
-			}
-			value := query.Get("partNumber")
-			var parseErr error
-			partNumber, parseErr = strconv.Atoi(value)
-			if parseErr != nil || partNumber < 1 || partNumber > 10000 {
-				backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
-					Code:          "InvalidArgument",
-					Message:       "Part number must be an integer between 1 and 10000, inclusive",
-					ArgumentName:  "partNumber",
-					ArgumentValue: &value,
-				})
-				return
-			}
+		if partial && rangeHeader != "" {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Cannot specify both Range header and partNumber query parameter",
+			)
+			return
 		}
 
 		if obj.SSEKMSKeyId != "" && r.URL.Query().Has("Signature") {
@@ -1289,12 +1331,18 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 		}
+		exposeVersion := obj.VersionId != backend.NullVersionId
+		if !exposeVersion {
+			status, _, _ := h.backend.GetBucketVersioning(bucketName)
+			exposeVersion = status != backend.VersioningUnset
+		}
+
 		// Evaluate conditional headers before returning content
 		condResult := evaluateConditionalHeaders(r, obj)
 		if condResult.ShouldReturn {
 			w.Header().Set("ETag", obj.ETag)
 			w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-			if obj.VersionId != backend.NullVersionId {
+			if exposeVersion {
 				w.Header().Set("x-amz-version-id", obj.VersionId)
 			}
 			if condResult.StatusCode == http.StatusPreconditionFailed {
@@ -1313,6 +1361,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				)
 				return
 			}
+			setReadMetadata(w, obj, query.Has("partNumber"))
 			w.WriteHeader(condResult.StatusCode)
 			return
 		}
@@ -1328,6 +1377,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			var found bool
 			data, size, part, found = getPartData(obj, partNumber)
 			if !found {
+				if h.options.Ceph {
+					backend.WriteError(
+						w,
+						400,
+						"InvalidPart",
+						"The specified part could not be found.",
+					)
+					return
+				}
 				backend.WriteDetailedError(
 					w,
 					http.StatusRequestedRangeNotSatisfiable,
@@ -1366,7 +1424,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 
 		// Validate SSE-C access
-		if validateSSECAccess(w, r, obj) {
+		if h.validateSSECAccess(w, r, obj) {
 			return
 		}
 
@@ -1375,24 +1433,17 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		w.Header().Set("Content-Type", obj.ContentType)
 		w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
 		w.Header().Set("Accept-Ranges", "bytes")
-		if obj.VersionId != backend.NullVersionId {
+		if exposeVersion {
 			w.Header().Set("x-amz-version-id", obj.VersionId)
 		}
 		if checksumMode != "" {
 			switch {
-			case part != nil && obj.ChecksumType == "COMPOSITE":
+			case part != nil && (obj.ChecksumType == "COMPOSITE" || h.options.Ceph && part.Size != obj.Size):
 				setPartChecksumResponseHeaders(w, obj.ChecksumType, part)
 			case part != nil && part.Size == obj.Size,
 				part == nil && (!partial || query.Has("partNumber")):
 				setChecksumResponseHeaders(w, obj)
 			}
-		}
-		// Set optional headers if present
-		if obj.CacheControl != "" {
-			w.Header().Set("Cache-Control", obj.CacheControl)
-		}
-		if obj.Expires != nil {
-			w.Header().Set("Expires", obj.Expires.Format(http.TimeFormat))
 		}
 		if obj.ContentEncoding != "" {
 			w.Header().Set("Content-Encoding", obj.ContentEncoding)
@@ -1403,8 +1454,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if obj.ContentDisposition != "" {
 			w.Header().Set("Content-Disposition", obj.ContentDisposition)
 		}
-		// Set custom metadata headers
-		setMetadataHeaders(w, obj.Metadata)
+		setReadMetadata(w, obj, query.Has("partNumber"))
 		// Set Object Lock headers
 		setObjectLockHeaders(w, obj)
 		// Set StorageClass and SSE headers
@@ -1423,14 +1473,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		// Apply response header overrides from query parameters
 		applyResponseOverrides(w, r)
 
-		// Set tagging count header
-		if len(obj.Tags) > 0 {
-			w.Header().Set("x-amz-tagging-count", fmt.Sprintf("%d", len(obj.Tags)))
-		}
-
-		if len(obj.Parts) > 0 && query.Has("partNumber") {
-			w.Header().Set("x-amz-mp-parts-count", strconv.Itoa(len(obj.Parts)))
-		}
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		if partial {
 			w.Header().
@@ -1842,6 +1884,14 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 
+	if value := r.Header.Get("Range"); value != "" {
+		backend.WriteInvalidArgument(w, "Range", &value, "RANGE is not supported in Copy!")
+		return
+	}
+	if value := r.Header.Get("x-amz-copy-source-range"); value != "" {
+		backend.WriteInvalidArgument(w, "x-amz-copy-source-range", &value, "Illegal copy header")
+		return
+	}
 	for _, field := range []string{"algorithm", "key", "key-md5"} {
 		name := "x-amz-copy-source-x-amz-server-side-encryption-customer-" + field
 		if v := r.Header.Get(name); v != "" {
@@ -2305,7 +2355,23 @@ func (h *Handler) handleGetObjectTagging(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
+	if !validRequestedVersion(w, r, versionId) {
+		return
+	}
 	tags, actualVersionId, err := h.backend.GetObjectTagging(bucketName, key, versionId)
+	if errors.Is(err, backend.ErrObjectNotFound) || errors.Is(err, backend.ErrVersionNotFound) {
+		e := backend.ErrorResponse{
+			Code:    "NoSuchKey",
+			Key:     bucketName + "/" + key,
+			Message: "The specified key does not exist.",
+		}
+		if errors.Is(err, backend.ErrVersionNotFound) {
+			e.Code = "NoSuchVersion"
+			e.Message = "The specified version does not exist."
+		}
+		backend.WriteDetailedError(w, 404, e)
+		return
+	}
 	if err != nil {
 		h.writeObjectTaggingError(w, err)
 		return
@@ -2479,11 +2545,6 @@ func (h *Handler) handleGetObjectAttributes(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
-	if !backend.ValidVersionID(versionId) {
-		backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
-		return
-	}
-
 	if r.Header.Get("Range") != "" || r.URL.Query().Has("partNumber") {
 		invalidObjectArgument(
 			w,
@@ -2528,64 +2589,11 @@ func (h *Handler) handleGetObjectAttributes(
 		requestedAttrs[trimmed] = true
 	}
 
-	obj, err := h.backend.GetObjectVersion(bucketName, key, versionId)
-	if err != nil {
-		if validateSSECAccess(w, r, nil) {
-			return
-		}
-		if errors.Is(err, backend.ErrBucketNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchBucket",
-				"The specified bucket does not exist.",
-			)
-		} else if errors.Is(err, backend.ErrVersionNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchVersion",
-				"The specified version does not exist.",
-			)
-		} else {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
-		}
+	obj := h.objectForRead(w, r, bucketName, key)
+	if obj == nil {
 		return
 	}
-
-	// Check if this is a DeleteMarker
-	if obj.IsDeleteMarker {
-		w.Header().Set("x-amz-delete-marker", "true")
-		w.Header().Set("x-amz-version-id", obj.VersionId)
-		if versionId != "" {
-			w.Header().Set("Allow", "DELETE")
-			w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-			backend.WriteDetailedError(
-				w,
-				405,
-				backend.ErrorResponse{
-					Code:         "MethodNotAllowed",
-					Method:       r.Method,
-					ResourceType: "DeleteMarker",
-					Message:      "The specified method is not allowed against this resource.",
-				},
-			)
-			return
-		}
-		backend.WriteError(
-			w,
-			http.StatusNotFound,
-			"NoSuchKey",
-			"The specified key does not exist.",
-		)
-		return
-	}
-	if validateSSECAccess(w, r, obj) {
+	if h.validateSSECAccess(w, r, obj) {
 		return
 	}
 	maxParts, partNumberMarker := 1000, 0
@@ -2630,7 +2638,10 @@ func (h *Handler) handleGetObjectAttributes(
 	}
 
 	if requestedAttrs["Checksum"] {
-		checksum := objectChecksumWithSuffix(obj, strings.HasSuffix(bucketName, "--x-s3"))
+		checksum := objectChecksumWithSuffix(
+			obj,
+			h.options.Ceph || strings.HasSuffix(bucketName, "--x-s3"),
+		)
 		resp.Checksum = &checksum
 	}
 
@@ -2679,7 +2690,7 @@ func (h *Handler) handleGetObjectAttributes(
 				ChecksumXXHASH64:  part.ChecksumXXHASH64,
 				ChecksumXXHASH128: part.ChecksumXXHASH128,
 			}
-			if attrs == (backend.GetObjectAttributesPartItem{}) {
+			if !h.options.Ceph && attrs == (backend.GetObjectAttributesPartItem{}) {
 				continue
 			}
 			attrs.PartNumber = part.PartNumber
@@ -2714,8 +2725,7 @@ func (h *Handler) handleRestoreObject(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
-	if !backend.ValidVersionID(versionId) {
-		backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
+	if !validRequestedVersion(w, r, versionId) {
 		return
 	}
 
