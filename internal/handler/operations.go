@@ -215,6 +215,21 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 	if isUnsupportedObjectSubresource(query) {
 		return unauthorizedOp
 	}
+	if query.Has("annotation") {
+		switch method {
+		case http.MethodPut:
+			return routerOp("PutObjectAnnotation", "s3:PutObjectAnnotation")
+		case http.MethodDelete:
+			return routerOp("DeleteObjectAnnotation", "s3:DeleteObjectAnnotation")
+		case http.MethodGet:
+			if query.Has("annotationName") {
+				return routerOp("GetObjectAnnotation", "s3:GetObjectAnnotation")
+			}
+			return routerOp("ListObjectAnnotations", "s3:ListObjectAnnotations")
+		default:
+			return unauthorizedOp
+		}
+	}
 	if query.Has("tagging") {
 		switch method {
 		case http.MethodGet:

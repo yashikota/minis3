@@ -13,8 +13,8 @@ import (
 // unsupportedObjectSubresources lists object-level subresources that minis3
 // does not implement. They must fail with 501 NotImplemented: falling through
 // would run PutObject, GetObject or DeleteObject on the object itself, so that
-// e.g. PutObjectAnnotation would overwrite the object's data.
-var unsupportedObjectSubresources = []string{"annotation", "encryption", "renameObject", "part"}
+// e.g. RenameObject would overwrite the object's data.
+var unsupportedObjectSubresources = []string{"encryption", "renameObject", "part"}
 
 func isUnsupportedObjectSubresource(q url.Values) bool {
 	for _, key := range unsupportedObjectSubresources {
