@@ -35,6 +35,7 @@ func TestConfigurationLifecycle(t *testing.T) {
 		t.Fatal(got)
 	}
 	call("GET", "cfg-bucket?metrics&continuation-token=abc", "", 400, "MalformedContinuationToken")
+	call("DELETE", path+"&id=b", "", 400, "InvalidConfigurationId")
 	call("DELETE", path, "", 204, "")
 	call("DELETE", path, "", 404, "NoSuchConfiguration")
 	call("DELETE", "cfg-bucket?metrics", "", 400, "InvalidConfigurationId")
@@ -76,6 +77,10 @@ func TestConfigurationPagination(t *testing.T) {
 	if !p.Truncated || p.Next == "" || len(p.IDs) != 100 || p.IDs[0] != "p000" {
 		t.Fatal(p)
 	}
+	mustCreateBucket(t, b, "other-bucket")
+	w := doRequest(h, newRequest("GET", "http://example.test/other-bucket?metrics&continuation-token="+p.Next, "", nil))
+	requireStatus(t, w, 400)
+	requireS3ErrorCode(t, w, "MalformedContinuationToken")
 	if err := b.SetConfiguration("cfg-bucket", "metrics", "p099", ""); err != nil {
 		t.Fatal(err)
 	}

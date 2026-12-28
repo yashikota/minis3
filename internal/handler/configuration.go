@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"maps"
@@ -108,10 +109,14 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		h.handleBucketSetting(w, r, bucket, c)
 		return
 	}
+	if c.listRoot != "" && len(q["id"]) > 1 {
+		backend.WriteError(w, 400, "InvalidConfigurationId", "The specified configuration id is invalid.")
+		return
+	}
 	if r.Method == http.MethodGet {
 		configs := bucket.Configurations[c.query]
 		if c.listRoot != "" && id == "" {
-			c.list(w, configs, q)
+			c.list(w, name, configs, q)
 			return
 		}
 		document, ok := configs[id]
@@ -130,6 +135,10 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		return
 	}
 	if c.listRoot != "" && id == "" {
+		if c.query == "inventory" && r.Method == http.MethodPut && !q.Has("id") {
+			writeInventoryLookupError(w)
+			return
+		}
 		backend.WriteError(w, 400, "InvalidConfigurationId", "The specified configuration id is invalid.")
 		return
 	}
@@ -143,7 +152,7 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		if c.query == "replication" {
 			document, err = h.parseReplication(r, bucket)
 		} else {
-			document, err = c.parse(r, id)
+			document, err = c.parse(r, id, strings.HasSuffix(name, "--x-s3"))
 		}
 		if err != nil {
 			backend.WriteDetailedError(w, 400, *err)
@@ -158,7 +167,7 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		}
 		writeMissingConfiguration(w)
 	case backend.ErrTooManyConfigurations:
-		backend.WriteError(w, 400, "TooManyConfigurations", "The bucket already contains 1000 configurations.")
+		backend.WriteError(w, 400, "TooManyConfigurations", "You have attempted to create more configurations than the 1000 allowed.")
 	case backend.ErrBucketNotFound:
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 	case nil:
@@ -180,19 +189,35 @@ func writeConfiguration(w http.ResponseWriter, document string) {
 	_, _ = w.Write([]byte(xml.Header + document))
 }
 
-func (c configuration) list(w http.ResponseWriter, configs map[string]string, q url.Values) {
+// S3 Inventory reports an unresolved configuration identifier or a
+// continuation token for a different bucket as an internal lookup error.
+func writeInventoryLookupError(w http.ResponseWriter) {
+	backend.WriteError(w, 500, "InternalError", "We encountered an internal error. Please try again.")
+}
+
+type configurationCursor struct{ Bucket, Kind, After string }
+
+func (c configuration) list(w http.ResponseWriter, name string, configs map[string]string, q url.Values) {
 	token := q.Get("continuation-token")
 	ids := slices.Sorted(maps.Keys(configs))
 	var body strings.Builder
 	fmt.Fprintf(&body, `<%s xmlns="%s">`, c.listRoot, backend.S3Xmlns)
 	if token != "" {
 		data, err := base64.RawURLEncoding.DecodeString(token)
-		after, ok := strings.CutPrefix(string(data), c.query+":")
-		if err != nil || !ok || !validConfigurationID(after) {
+		var cursor configurationCursor
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Kind != c.query || !validConfigurationID(cursor.After) || cursor.Bucket == "" {
 			backend.WriteError(w, 400, "MalformedContinuationToken", "The continuation-token you provided invalid.")
 			return
 		}
-		start, found := slices.BinarySearch(ids, after)
+		if cursor.Bucket != name {
+			if c.query == "inventory" {
+				writeInventoryLookupError(w)
+			} else {
+				backend.WriteError(w, 400, "MalformedContinuationToken", "The continuation-token you provided invalid.")
+			}
+			return
+		}
+		start, found := slices.BinarySearch(ids, cursor.After)
 		if found {
 			start++
 		}
@@ -205,7 +230,8 @@ func (c configuration) list(w http.ResponseWriter, configs map[string]string, q 
 	fmt.Fprintf(&body, "<IsTruncated>%t</IsTruncated>", len(ids) > pageSize)
 	if len(ids) > pageSize {
 		ids = ids[:pageSize]
-		next := base64.RawURLEncoding.EncodeToString([]byte(c.query + ":" + ids[pageSize-1]))
+		data, _ := json.Marshal(configurationCursor{name, c.query, ids[pageSize-1]})
+		next := base64.RawURLEncoding.EncodeToString(data)
 		fmt.Fprintf(&body, "<NextContinuationToken>%s</NextContinuationToken>", next)
 	}
 	for _, id := range ids {
