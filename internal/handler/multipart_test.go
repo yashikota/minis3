@@ -148,7 +148,7 @@ func TestMultipartHandlers(t *testing.T) {
 			),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidArgument")
+		requireS3ErrorCode(t, w, "InvalidRequest")
 	})
 
 	t.Run("complete multipart malformed xml", func(t *testing.T) {

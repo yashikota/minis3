@@ -136,7 +136,7 @@ func TestCopyObjectAdditionalBranches(t *testing.T) {
 				"",
 				map[string]string{
 					"Authorization":              authHeader("copy-owner"),
-					"x-amz-copy-source":          "/src/key?versionId=missing",
+					"x-amz-copy-source":          "/src/key?versionId=" + backend.GenerateVersionId(),
 					"x-amz-copy-source-if-match": "\"etag\"",
 				},
 			),
@@ -208,7 +208,7 @@ func TestCopyObjectAdditionalBranches(t *testing.T) {
 				"",
 				map[string]string{
 					"Authorization":     authHeader("copy-owner"),
-					"x-amz-copy-source": "/src/key?versionId=missing",
+					"x-amz-copy-source": "/src/key?versionId=" + backend.GenerateVersionId(),
 				},
 			),
 		)

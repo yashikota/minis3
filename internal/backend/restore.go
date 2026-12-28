@@ -121,15 +121,8 @@ func cloudReadThroughRestoreDays() int {
 }
 
 func cloudAllowReadThrough() bool {
-	raw := strings.TrimSpace(os.Getenv("MINIS3_CLOUD_ALLOW_READ_THROUGH"))
-	if raw == "" {
-		return true
-	}
-	parsed, err := strconv.ParseBool(raw)
-	if err != nil {
-		return true
-	}
-	return parsed
+	enabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("MINIS3_CLOUD_ALLOW_READ_THROUGH")))
+	return enabled
 }
 
 func CloudReadThroughRestoreDays() int {

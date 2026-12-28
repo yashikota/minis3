@@ -494,9 +494,9 @@ func TestCopyObjectBranches(t *testing.T) {
 			copiedDefault.Tags,
 		)
 	}
-	if copiedDefault.WebsiteRedirectLocation != "/redir" {
+	if copiedDefault.WebsiteRedirectLocation != "" {
 		t.Fatalf(
-			"expected website redirect copied from source, got %q",
+			"expected website redirect omitted from source, got %q",
 			copiedDefault.WebsiteRedirectLocation,
 		)
 	}

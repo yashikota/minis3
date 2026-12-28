@@ -132,6 +132,11 @@ func TestWebsiteRulesAndObjectTags(t *testing.T) {
 		w := doRequest(h, newRequest("PUT", "http://example.test/"+tc.path, tc.body, nil))
 		requireStatus(t, w, tc.status)
 	}
+	response := doRequest(h, newRequest("GET", "http://example.test/site?website", "", nil))
+	requireStatus(t, response, 200)
+	if strings.Contains(response.Body.String(), "RoutingRules") {
+		t.Fatalf("empty list emitted: %s", response.Body.String())
+	}
 	saved, err := b.GetBucketWebsite("site")
 	if err != nil || saved.IndexDocument.Suffix != "index.html" {
 		t.Fatalf("invalid update changed website configuration: %v %v", saved, err)

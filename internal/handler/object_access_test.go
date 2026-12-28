@@ -785,8 +785,11 @@ func TestHandleRequestOptionsPreflightValidation(t *testing.T) {
 			signTestRequest(h, req)
 			h.ServeHTTP(w, req)
 
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("unexpected status: got %d, want %d", w.Code, http.StatusBadRequest)
+			if tt.header["Origin"] != "" {
+				requireStatus(t, w, http.StatusForbidden)
+				requireS3ErrorCode(t, w, "AccessForbidden")
+			} else {
+				requireStatus(t, w, http.StatusBadRequest)
 			}
 		})
 	}

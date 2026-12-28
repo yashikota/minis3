@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,6 +149,10 @@ func (h *Handler) addCredential(accessKey, secretKey string) {
 // handleRequest is the main dispatch point.
 func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	h.applyLifecycleIfDue(time.Now().UTC())
+	if path, ok := strings.CutPrefix(r.URL.Path, websiteRoot); ok {
+		h.serveWebsite(w, r, path)
+		return
+	}
 	r = r.WithContext(context.WithValue(
 		r.Context(),
 		credentialLookupContextKey{},
@@ -160,7 +163,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		requestMethod := r.Header.Get("Access-Control-Request-Method")
 		requestHeaders := r.Header.Get("Access-Control-Request-Headers")
-		if origin == "" || requestMethod == "" {
+		if origin == "" {
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
@@ -174,19 +177,21 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		bucketName, _ := extractBucketAndKey(pathValue)
-		accessKey := extractAccessKey(r)
-		bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
-		if h.setCORSHeadersForRequest(
-			w,
-			bucketName,
-			origin,
-			requestMethod,
-			requestHeaders,
-		) {
+		bucketName, key := extractBucketAndKey(pathValue)
+		bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, extractAccessKey(r))
+		config, _ := h.backend.GetBucketCORS(bucketName)
+		if applyCORSRule(w.Header(), config, origin, requestMethod, requestHeaders) {
 			w.WriteHeader(http.StatusOK)
 		} else {
-			w.WriteHeader(http.StatusForbidden)
+			resource := "OBJECT"
+			if config == nil || key == "" {
+				resource = "BUCKET"
+			}
+			message := "CORSResponse: This CORS request is not allowed. This is usually because the evalution of Origin, request method / Access-Control-Request-Method or Access-Control-Request-Headers are not whitelisted by the resource's CORS spec."
+			if config == nil {
+				message = "CORSResponse: CORS is not enabled for this bucket."
+			}
+			backend.WriteDetailedError(w, 403, backend.ErrorResponse{Code: "AccessForbidden", Message: message, ResourceType: resource, Method: requestMethod})
 		}
 		return
 	}
@@ -237,6 +242,19 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		lookup := func(key string) (string, bool) { return role.SecretAccessKey, key == role.AccessKeyId }
 		r = r.WithContext(context.WithValue(r.Context(), credentialLookupContextKey{}, lookup))
 	}
+	// The browser also needs the matching grant to read a signature error.
+	if origin := r.Header.Get("Origin"); origin != "" && r.URL.Path != "/" {
+		bucket, _ := extractBucketAndKey(r.URL.Path)
+		caller := extractAccessKey(r)
+		if session != nil {
+			caller = session.caller
+		}
+		method := r.Header.Get("Access-Control-Request-Method")
+		if method == "" {
+			method = r.Method
+		}
+		h.setCORSHeadersForRequest(w, h.normalizeBucketNameForRequestAccessKey(bucket, caller), origin, method, r.Header.Get("Access-Control-Request-Headers"))
+	}
 	// Verify presigned URL if applicable
 	if isPresignedURL(r) {
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
@@ -273,13 +291,6 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	accessKey := extractAccessKey(r)
 	bucketName, key := extractBucketAndKey(path)
 	bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
-	if origin := r.Header.Get("Origin"); origin != "" {
-		corsMethod := r.Header.Get("Access-Control-Request-Method")
-		if corsMethod == "" {
-			corsMethod = r.Method
-		}
-		h.setCORSHeadersForRequest(w, bucketName, origin, corsMethod, "")
-	}
 	if expected := r.Header.Get("x-amz-expected-bucket-owner"); !h.ownerMatches(bucketName, expected) {
 		if !validExpectedOwner(expected) {
 			backend.WriteError(w, 400, "InvalidBucketOwnerAWSAccountID", "The value of the expected bucket owner parameter must be an AWS Account ID... ["+expected+"]")
@@ -1727,111 +1738,6 @@ func extractBucketAndKey(path string) (string, string) {
 	return path, ""
 }
 
-func (h *Handler) setCORSHeadersForRequest(
-	w http.ResponseWriter,
-	bucketName, origin, method, requestHeaders string,
-) bool {
-	if bucketName == "" || origin == "" || method == "" {
-		return false
-	}
-	config, err := h.backend.GetBucketCORS(bucketName)
-	if err != nil || config == nil {
-		return false
-	}
-
-	requestMethod := strings.ToUpper(strings.TrimSpace(method))
-	for _, rule := range config.CORSRules {
-		methodMatch := false
-		for _, allowedMethod := range rule.AllowedMethods {
-			if strings.EqualFold(allowedMethod, requestMethod) {
-				methodMatch = true
-				break
-			}
-		}
-		if !methodMatch {
-			continue
-		}
-		originMatch := false
-		matchedOrigin := ""
-		for _, allowedOrigin := range rule.AllowedOrigins {
-			if corsOriginMatch(allowedOrigin, origin) {
-				originMatch = true
-				matchedOrigin = allowedOrigin
-				break
-			}
-		}
-		if !originMatch {
-			continue
-		}
-		if !corsRequestHeadersAllowed(requestHeaders, rule.AllowedHeaders) {
-			continue
-		}
-		allowOrigin := origin
-		if matchedOrigin == "*" {
-			allowOrigin = "*"
-		}
-		w.Header().Set("access-control-allow-origin", allowOrigin)
-		w.Header().Set("access-control-allow-methods", requestMethod)
-		return true
-	}
-	return false
-}
-
-func corsOriginMatch(pattern, origin string) bool {
-	if pattern == "*" {
-		return true
-	}
-	matched, err := path.Match(pattern, origin)
-	return err == nil && matched
-}
-
-func corsRequestHeadersAllowed(requestHeaders string, allowedHeaders []string) bool {
-	requested := parseCORSRequestHeaders(requestHeaders)
-	if len(requested) == 0 {
-		return true
-	}
-	if len(allowedHeaders) == 0 {
-		return false
-	}
-	for _, header := range requested {
-		allowed := false
-		for _, pattern := range allowedHeaders {
-			if corsHeaderMatch(pattern, header) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false
-		}
-	}
-	return true
-}
-
-func parseCORSRequestHeaders(value string) []string {
-	var headers []string
-	for _, part := range strings.Split(value, ",") {
-		header := strings.ToLower(strings.TrimSpace(part))
-		if header != "" {
-			headers = append(headers, header)
-		}
-	}
-	return headers
-}
-
-func corsHeaderMatch(pattern, header string) bool {
-	pattern = strings.ToLower(strings.TrimSpace(pattern))
-	header = strings.ToLower(strings.TrimSpace(header))
-	if pattern == "" || header == "" {
-		return false
-	}
-	if pattern == "*" {
-		return true
-	}
-	matched, err := path.Match(pattern, header)
-	return err == nil && matched
-}
-
 // Expected-owner headers carry an AWS account number. Local credentials also
 // support their canonical ID for callers that use the ACL representation.
 // Accept local canonical IDs in addition to twelve-digit AWS account IDs.
@@ -1884,7 +1790,9 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 	}
 	switch e.Code {
 	case "ObjectLockConfigurationNotFoundError", "NoSuchCORSConfiguration", "NoSuchWebsiteConfiguration", "NoSuchTagSet", "OwnershipControlsNotFoundError", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
-		e.BucketName = bucket
+		if e.BucketName == "" {
+			e.BucketName = bucket
+		}
 	case "NoSuchVersion":
 		e.VersionId = r.URL.Query().Get("versionId")
 		fallthrough
@@ -1906,7 +1814,7 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 		if e.Condition != "" {
 			return
 		}
-		for _, k := range []string{"If-Match", "If-None-Match", "If-Unmodified-Since", "x-amz-copy-source-if-match", "x-amz-copy-source-if-none-match", "x-amz-copy-source-if-unmodified-since", "x-amz-copy-source-if-modified-since"} {
+		for _, k := range []string{"If-Match", "If-None-Match", "If-Unmodified-Since", "x-amz-copy-source-If-Match", "x-amz-copy-source-If-None-Match", "x-amz-copy-source-If-Unmodified-Since", "x-amz-copy-source-If-Modified-Since"} {
 			if r.Header.Get(k) != "" {
 				e.Condition = k
 				break

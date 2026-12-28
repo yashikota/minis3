@@ -72,7 +72,7 @@ type handlerHooks struct {
 	abortMultipartUpload               func(h *Handler, bucketName, key, uploadID string) error
 	listMultipartUploads               func(h *Handler, bucketName string, opts backend.ListMultipartUploadsOptions) (*backend.ListMultipartUploadsInternalResult, error)
 	listParts                          func(h *Handler, bucketName, key, uploadID string, opts backend.ListPartsOptions) (*backend.ListPartsInternalResult, *backend.MultipartUpload, error)
-	copyPart                           func(h *Handler, srcBucket, srcKey, srcVersionID, dstBucket, dstKey, uploadID string, partNumber int, rangeStart, rangeEnd int64) (*backend.PartInfo, error)
+	copyPart                           func(h *Handler, source *backend.Object, dstBucket, dstKey, uploadID string, partNumber int, rangeStart, rangeEnd int64) (*backend.PartInfo, error)
 	decodeURI                          func(s string) (string, error)
 	getObjectLockConfiguration         func(h *Handler, bucketName string) (*backend.ObjectLockConfiguration, error)
 	putObjectLockConfiguration         func(h *Handler, bucketName string, config *backend.ObjectLockConfiguration) error
@@ -392,23 +392,14 @@ func defaultHooks() handlerHooks {
 		) (*backend.ListPartsInternalResult, *backend.MultipartUpload, error) {
 			return h.backend.ListParts(bucketName, key, uploadID, opts)
 		},
-		copyPart: func(
-			h *Handler,
-			srcBucket, srcKey, srcVersionID, dstBucket, dstKey, uploadID string,
-			partNumber int,
-			rangeStart, rangeEnd int64,
-		) (*backend.PartInfo, error) {
-			return h.backend.CopyPart(
-				srcBucket,
-				srcKey,
-				srcVersionID,
-				dstBucket,
-				dstKey,
-				uploadID,
-				partNumber,
-				rangeStart,
-				rangeEnd,
-			)
+		copyPart: func(h *Handler, source *backend.Object, bucket, key, id string, partNumber int, start, end int64) (*backend.PartInfo, error) {
+			// Copy the exact version checked by authorization, SSE-C and If-*.
+			// Re-reading a mutable key here could copy a replacement object.
+			data, err := source.CopyRange(start, end)
+			if err != nil {
+				return nil, err
+			}
+			return h.backend.UploadPart(bucket, key, id, partNumber, data)
 		},
 		decodeURI: decodeURI,
 		getObjectLockConfiguration: func(

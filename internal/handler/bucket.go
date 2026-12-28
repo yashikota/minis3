@@ -1644,6 +1644,10 @@ func (h *Handler) handlePutBucketVersioning(
 	}
 
 	err = h.hooks.setBucketVersioning(h, bucketName, status, mfaDelete)
+	if errors.Is(err, backend.ErrReplicationConfigured) {
+		backend.WriteError(w, http.StatusConflict, "InvalidBucketState", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -2862,11 +2866,11 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 
-	if !checkContentMD5(w, r, body) {
+	if !validateObjectPayload(w, r, body) {
 		return
 	}
 	var config backend.CORSConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
+	if err := xml.Unmarshal(body, &config); err != nil || len(config.Unknown) != 0 {
 		backend.WriteError(
 			w,
 			http.StatusBadRequest,

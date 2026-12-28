@@ -50,7 +50,7 @@ type configurationFilter struct {
 }
 
 type FilterTerms struct {
-	Prefix         *string
+	Prefix         []string
 	AccessPointArn *string
 	Tag            []struct {
 		Key   string
@@ -162,10 +162,7 @@ func (doc configurationDocument) validate(kind, id string, directory bool) *conf
 }
 
 func (t FilterTerms) count() int {
-	n := len(t.Tag)
-	if t.Prefix != nil {
-		n++
-	}
+	n := len(t.Tag) + len(t.Prefix)
 	if t.AccessPointArn != nil {
 		n++
 	}
@@ -191,15 +188,18 @@ func (f configurationFilter) validate(kind string) *configurationError {
 	} else if terms.count() != 1 {
 		return malformedConfig
 	}
-	if terms.Prefix != nil {
-		if len(*terms.Prefix) > 1024 {
+	if len(terms.Prefix) > 1 {
+		return malformedConfig
+	}
+	if len(terms.Prefix) > 0 {
+		if len(terms.Prefix[0]) > 1024 {
 			code := "InvalidPrefix"
 			if kind == "inventory" {
 				code = "InvalidFilterPrefix"
 			}
 			return &configurationError{Code: code, Message: "Filter Prefix cannot be longer than 1024 bytes."}
 		}
-		if *terms.Prefix == "" {
+		if terms.Prefix[0] == "" {
 			if kind == "inventory" {
 				return malformedConfig
 			}

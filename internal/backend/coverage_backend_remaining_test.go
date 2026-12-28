@@ -728,19 +728,19 @@ func TestBackendRestoreAndLifecycleHelperCoverage(t *testing.T) {
 	}
 
 	t.Setenv("MINIS3_CLOUD_ALLOW_READ_THROUGH", "")
-	if !cloudAllowReadThrough() {
-		t.Fatal("cloudAllowReadThrough default should be true")
+	if cloudAllowReadThrough() {
+		t.Fatal("cloudAllowReadThrough default should be false")
 	}
 	t.Setenv("MINIS3_CLOUD_ALLOW_READ_THROUGH", "false")
 	if cloudAllowReadThrough() {
 		t.Fatal("cloudAllowReadThrough(false) should be false")
 	}
 	t.Setenv("MINIS3_CLOUD_ALLOW_READ_THROUGH", "bad")
-	if !cloudAllowReadThrough() {
-		t.Fatal("cloudAllowReadThrough(invalid) should fallback to true")
+	if cloudAllowReadThrough() {
+		t.Fatal("cloudAllowReadThrough(invalid) should fallback to false")
 	}
-	if !CloudAllowReadThrough() {
-		t.Fatal("CloudAllowReadThrough wrapper should return true with invalid env fallback")
+	if CloudAllowReadThrough() {
+		t.Fatal("CloudAllowReadThrough wrapper should return false with invalid env fallback")
 	}
 
 	t.Setenv("MINIS3_CLOUD_TARGET_STORAGE_CLASS", "")

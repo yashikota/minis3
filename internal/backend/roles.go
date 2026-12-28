@@ -166,6 +166,9 @@ func (b *Backend) RoleEffect(s RoleSession, ctx PolicyEvalContext) PolicyEffect 
 	}
 	policies := maps.Clone(role.Policies)
 	b.mu.RUnlock()
+	return rolePolicyEffect(policies, ctx)
+}
+func rolePolicyEffect(policies map[string]string, ctx PolicyEvalContext) PolicyEffect {
 	result := PolicyEffectDefault
 	for _, doc := range policies {
 		switch EvaluateBucketPolicyAccess(doc, ctx) {

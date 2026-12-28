@@ -73,8 +73,8 @@ func (d replicationDestination) validate() *configurationError {
 			return replicationRequest("Account must be specified if the Owner in AccessControlTranslation has a value")
 		}
 	}
-	if d.Account != nil && !replicationAccount.MatchString(*d.Account) {
-		return replicationArgument("Account must contain a valid AccountId")
+	if d.Account != nil && *d.Account == "" {
+		return &configurationError{Code: "InvalidArgument", ArgumentName: "Account", Message: "Account must contain a valid AccountId"}
 	}
 	t, m := d.ReplicationTime, d.Metrics
 	if t != nil {
@@ -85,7 +85,7 @@ func (d replicationDestination) validate() *configurationError {
 			return replicationRequest("Replication destination must contain both ReplicationTime and Metrics or neither.")
 		}
 		if *t.Time.Minutes != 15 {
-			return replicationArgument("Invalid replication time minute value")
+			return replicationArgument("Invalid time minute value")
 		}
 	}
 	if m != nil {
@@ -126,6 +126,9 @@ func (r replicationRule) validate() *configurationError {
 		}
 		terms := filter.FilterTerms
 		if and := filter.And; and != nil {
+			if len(and.Prefix) > 1 {
+				return replicationRequest("An And operator may only contain one 'Prefix'.")
+			}
 			if terms.count() != 0 || and.count() < 2 || and.AccessPointArn != nil || len(and.Unknown) != 0 {
 				return malformedConfig
 			}
@@ -140,6 +143,9 @@ func (r replicationRule) validate() *configurationError {
 				return replicationRequest("Duplicate Tag Keys are not allowed.")
 			}
 			seen[tag.Key] = true
+		}
+		if len(terms.Tag) > 0 && r.DeleteMarkerReplication != nil && r.DeleteMarkerReplication.Status == "Enabled" {
+			return replicationRequest("Delete marker replication is not supported if any Tag filter is specified. Please refer to S3 Developer Guide for more information.")
 		}
 		const missing = " must be specified for this version of Cross Region Replication configuration schema. Please refer to S3 Developer Guide for more information."
 		if r.Priority == nil {
@@ -163,21 +169,20 @@ func (r replicationRule) validate() *configurationError {
 	if enc != nil && kms == nil {
 		return replicationRequest("SseKmsEncryptedObjects must be specified if EncryptionConfiguration is present.")
 	}
-	if kms != nil && kms.Status == "Enabled" && (enc == nil || enc.ReplicaKmsKeyID == "" && enc.UseSourceMultiRegionKey == nil) {
+	if kms != nil && (enc == nil || enc.ReplicaKmsKeyID == "" && enc.UseSourceMultiRegionKey == nil) {
 		return replicationRequest("ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in EncryptionConfiguration when SseKmsEncryptedObjects is enabled.")
 	}
 	return nil
 }
 
 var (
-	replicationAccount = regexp.MustCompile(`^[0-9]{12}$`)
-	replicationRole    = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$`)
-	replicationID      = regexp.MustCompile(`^[ -~]+$`)
+	replicationRole = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$`)
+	replicationID   = regexp.MustCompile(`^[ -~]+$`)
 )
 
-func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (string, *configurationError) {
+func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (*backend.ReplicationPlan, *configurationError) {
 	if source.VersioningStatus != backend.VersioningEnabled {
-		return "", replicationRequest("Versioning must be 'Enabled' on the bucket to apply a replication configuration")
+		return nil, replicationRequest("Versioning must be 'Enabled' on the bucket to apply a replication configuration")
 	}
 	var doc struct {
 		XMLName xml.Name
@@ -187,7 +192,7 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (s
 	}
 	dec := xml.NewDecoder(req.Body)
 	if dec.Decode(&doc) != nil || doc.XMLName.Local != "ReplicationConfiguration" || dec.Decode(&struct{}{}) != io.EOF || len(doc.Unknown) > 0 || doc.Role == "" || len(doc.Rule) == 0 || len(doc.Rule) > 1000 {
-		return "", malformedConfig
+		return nil, malformedConfig
 	}
 	// S3 rejects malformed documents before resolving buckets, then checks
 	// semantic constraints against the referenced destinations.
@@ -195,56 +200,59 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (s
 	for _, rule := range doc.Rule {
 		err := rule.validate()
 		if err == malformedConfig {
-			return "", err
+			return nil, err
 		}
 		if ruleError == nil {
 			ruleError = err
 		}
 	}
 	if !replicationRole.MatchString(doc.Role) {
-		return "", replicationArgument("Invalid Role specified in replication configuration")
+		return nil, replicationArgument("Invalid Role specified in replication configuration")
 	}
 	for _, rule := range doc.Rule {
 		arn := strings.SplitN(*rule.Destination.Bucket, ":", 6)
 		if len(arn) != 6 || arn[0] != "arn" || arn[2] != "s3" || arn[5] == "" {
-			return "", replicationArgument("Failed to parse bucket ARN")
+			return nil, replicationArgument("Failed to parse bucket ARN")
 		}
 		dst, ok := h.backend.GetBucket(arn[5])
 		if !ok {
-			return "", replicationRequest("Destination bucket must exist.")
+			return nil, replicationRequest("Destination bucket must exist.")
+		}
+		if account := rule.Destination.Account; account != nil && *account != "" && *account != h.backend.PrincipalForAccessKey(dst.OwnerAccessKey).AccountID {
+			return nil, &configurationError{Code: "InvalidArgument", ArgumentName: "Account", Message: "The destination bucket owner is different from the one specified in Account"}
 		}
 		if dst.VersioningStatus != backend.VersioningEnabled {
-			return "", replicationRequest("Destination bucket must have versioning enabled.")
+			return nil, replicationRequest("Destination bucket must have versioning enabled.")
 		}
 	}
 	if ruleError != nil {
-		return "", ruleError
+		return nil, ruleError
 	}
 	ids, priorities := map[string]bool{}, map[int64]bool{}
 	for _, rule := range doc.Rule {
 		if rule.ExistingObjectReplication != nil {
-			return "", malformedConfig
+			return nil, malformedConfig
 		}
 		switch rule.Destination.StorageClass {
 		case "", "STANDARD", "REDUCED_REDUNDANCY", "STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER", "GLACIER_IR", "DEEP_ARCHIVE":
 		default:
-			return "", malformedConfig
+			return nil, malformedConfig
 		}
 		if rule.ID != "" {
 			if !replicationID.MatchString(rule.ID) || strings.TrimSpace(rule.ID) == "" {
-				return "", replicationArgument("The specified replication rule Id is not valid. A rule Id must contain only ASCII characters and at least one non-whitespace character, and must not contain ASCII control characters.")
+				return nil, replicationArgument("The specified replication rule Id is not valid. A rule Id must contain only ASCII characters and at least one non-whitespace character, and must not contain ASCII control characters.")
 			}
 			if ids[rule.ID] {
-				return "", replicationArgument("Rule Id must be unique")
+				return nil, replicationArgument("Rule Id must be unique")
 			}
 			ids[rule.ID] = true
 		}
 		if p := rule.Priority; p != nil {
 			if *p < 0 || *p > 2147483647 {
-				return "", replicationRequest("Priority must be between 0 and 2147483647.")
+				return nil, replicationRequest("Priority must be between 0 and 2147483647.")
 			}
 			if priorities[*p] {
-				return "", replicationRequest(fmt.Sprintf("Found duplicate priority %d.", *p))
+				return nil, replicationRequest(fmt.Sprintf("Found duplicate priority %d.", *p))
 			}
 			priorities[*p] = true
 		}
@@ -252,7 +260,59 @@ func (h *Handler) parseReplication(req *http.Request, source *backend.Bucket) (s
 	doc.XMLName.Space = backend.S3Xmlns
 	data, err := xml.Marshal(doc)
 	if err != nil {
-		return "", malformedConfig
+		return nil, malformedConfig
 	}
-	return string(data), nil
+	plan := &backend.ReplicationPlan{Document: string(data), Role: doc.Role}
+	var prefixes []string
+	for _, r := range doc.Rule {
+		rule := r.compile()
+		if len(r.Filters) == 0 {
+			for _, prefix := range prefixes {
+				if strings.HasPrefix(rule.Prefix, prefix) || strings.HasPrefix(prefix, rule.Prefix) {
+					left, right := prefix, rule.Prefix
+					if len(left) > len(right) {
+						left, right = right, left
+					}
+					return nil, replicationRequest(fmt.Sprintf("Found overlapping prefixes '%s' and '%s'", left, right))
+				}
+			}
+			prefixes = append(prefixes, rule.Prefix)
+		}
+		if r.Status == "Enabled" {
+			plan.Rules = append(plan.Rules, rule)
+		}
+	}
+	return plan, nil
+}
+
+func (r replicationRule) compile() backend.ReplicationRule {
+	rule := backend.ReplicationRule{Destination: strings.SplitN(*r.Destination.Bucket, ":", 6)[5], StorageClass: r.Destination.StorageClass, ChangeOwner: r.Destination.AccessControlTranslation != nil, DeleteMarkers: r.DeleteMarkerReplication == nil || r.DeleteMarkerReplication.Status == "Enabled"}
+	if r.Priority != nil {
+		rule.Priority = *r.Priority
+	}
+	if r.Prefix != nil {
+		rule.Prefix = *r.Prefix
+	}
+	if len(r.Filters) > 0 {
+		f := r.Filters[0].FilterTerms
+		if r.Filters[0].And != nil {
+			f = *r.Filters[0].And
+		}
+		if len(f.Prefix) > 0 {
+			rule.Prefix = f.Prefix[0]
+		}
+		rule.Tags = map[string]string{}
+		for _, tag := range f.Tag {
+			value := ""
+			if tag.Value != nil {
+				value = *tag.Value
+			}
+			rule.Tags[tag.Key] = value
+		}
+	}
+	if criteria := r.SourceSelectionCriteria; criteria != nil && criteria.SseKmsEncryptedObjects != nil && criteria.SseKmsEncryptedObjects.Status == "Enabled" {
+		rule.KMS = true
+		rule.KMSKey = r.Destination.EncryptionConfiguration.ReplicaKmsKeyID
+	}
+	return rule
 }

@@ -8,11 +8,11 @@ import (
 	"github.com/yashikota/minis3/internal/backend"
 )
 
-func renameConditions(h http.Header, prefix string) [4]string {
+func requestPreconditions(h http.Header, prefix string) [4]string {
 	return [4]string{h.Get(prefix + "If-Match"), h.Get(prefix + "If-Unmodified-Since"), h.Get(prefix + "If-None-Match"), h.Get(prefix + "If-Modified-Since")}
 }
 
-func renamePrecondition(obj *backend.Object, conditions [4]string) string {
+func failedPrecondition(obj *backend.Object, conditions [4]string) string {
 	if obj == nil {
 		if conditions[0] != "" {
 			return "If-Match"
@@ -63,8 +63,8 @@ func (h *Handler) renameObject(w http.ResponseWriter, r *http.Request, bucket, k
 		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
 		return
 	}
-	req := backend.RenameRequest{Source: source, Destination: key, SourceConditions: renameConditions(r.Header, header+"-"), DestinationConditions: renameConditions(r.Header, "")}
-	condition, err := h.backend.RenameObject(bucket, r.Header.Get("x-amz-client-token"), req, renamePrecondition)
+	req := backend.RenameRequest{Source: source, Destination: key, SourceConditions: requestPreconditions(r.Header, header+"-"), DestinationConditions: requestPreconditions(r.Header, "")}
+	condition, err := h.backend.RenameObject(bucket, r.Header.Get("x-amz-client-token"), req, failedPrecondition)
 	switch err {
 	case nil:
 		w.WriteHeader(200)
