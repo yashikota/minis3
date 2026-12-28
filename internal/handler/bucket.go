@@ -781,6 +781,9 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		if requestedOwnership == "" {
 			requestedOwnership = backend.ObjectOwnershipBucketOwnerEnforced
+			if h.options.LegacyBucketDefaults {
+				requestedOwnership = backend.ObjectOwnershipObjectWriter
+			}
 		}
 		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced && !backend.OwnerOnlyBucketACL(requestedACL, owner.ID) {
 			backend.WriteError(w, 400, "InvalidBucketAclWithObjectOwnership", "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting")
@@ -791,7 +794,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		err := h.hooks.createBucket(h, bucketName, backend.CreateBucketOptions{
-			Owner: requestAccessKey, Location: locationConstraint, Tags: tags, ACL: requestedACL, Ownership: requestedOwnership,
+			LegacyPublicAccess: h.options.LegacyBucketDefaults, Owner: requestAccessKey, Location: locationConstraint, Tags: tags, ACL: requestedACL, Ownership: requestedOwnership,
 			ObjectLock: r.Header.Get("x-amz-bucket-object-lock-enabled") == "true",
 		})
 		if err != nil {
@@ -1657,7 +1660,7 @@ func (h *Handler) handlePutBucketVersioning(
 
 	err = h.hooks.setBucketVersioning(h, bucketName, status, mfaDelete)
 	if errors.Is(err, backend.ErrReplicationConfigured) {
-		backend.WriteError(w, http.StatusConflict, "InvalidBucketState", err.Error())
+		backend.WriteError(w, http.StatusConflict, "InvalidBucketState", replicationConfiguredMessage)
 		return
 	}
 	if err != nil {
@@ -1860,7 +1863,7 @@ func (h *Handler) handlePutBucketTagging(
 	}
 	err = h.hooks.putBucketTagging(h, bucketName, tags)
 	if errors.Is(err, backend.ErrABACTagging) {
-		backend.WriteError(w, 400, "BadRequest", err.Error())
+		backend.WriteError(w, 400, "BadRequest", abacTaggingMessage)
 		return
 	}
 	if err != nil {
@@ -1888,7 +1891,7 @@ func (h *Handler) handleDeleteBucketTagging(
 ) {
 	err := h.hooks.deleteBucketTagging(h, bucketName)
 	if errors.Is(err, backend.ErrABACTagging) {
-		backend.WriteError(w, 400, "BadRequest", err.Error())
+		backend.WriteError(w, 400, "BadRequest", abacTaggingMessage)
 		return
 	}
 	if err != nil {
@@ -3173,3 +3176,7 @@ func (h *Handler) handleDeletePublicAccessBlock(
 
 	w.WriteHeader(http.StatusNoContent)
 }
+
+const replicationConfiguredMessage = "A replication configuration is present on this bucket, so you cannot change the versioning state. To change the versioning state, first delete the replication configuration."
+
+const abacTaggingMessage = "This S3 general purpose bucket has attribute-based access control (ABAC) enabled. To add tags to this bucket, initiate a TagResource request. To delete tags from this bucket, initiate an UntagResource request."

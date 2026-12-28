@@ -114,7 +114,7 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request, bucket 
 			return
 		}
 		var message string
-		err, message = h.putMetadata(bucket, r, c)
+		message, err = h.putMetadata(bucket, r, c)
 		if message != "" {
 			backend.WriteError(w, 400, "InvalidRequest", message)
 			return
@@ -144,7 +144,7 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request, bucket 
 	}
 }
 
-func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configuration) (error, string) {
+func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configuration) (string, error) {
 	var in struct {
 		XMLName                                                                              xml.Name `xml:"MetadataConfiguration"`
 		JournalTableConfiguration, InventoryTableConfiguration, AnnotationTableConfiguration *metadataInput
@@ -154,13 +154,13 @@ func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configu
 	dec := xml.NewDecoder(r.Body)
 	if r.Method == http.MethodPost {
 		if dec.Decode(&in) != nil || len(in.Unknown) > 0 {
-			return nil, "Request invalid"
+			return "Request invalid", nil
 		}
 	} else if dec.Decode(&update) != nil || update.XMLName.Local != c.root {
-		return nil, "Request invalid"
+		return "Request invalid", nil
 	}
 	if dec.Decode(&struct{}{}) != io.EOF {
-		return nil, "Request invalid"
+		return "Request invalid", nil
 	}
 	var m backend.BucketMetadata
 	for _, part := range []struct {
@@ -182,33 +182,33 @@ func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configu
 		if part.kind == "annotation" && part.input != nil && part.input.Role != nil {
 			arn := strings.SplitN(*part.input.Role, ":", 6)
 			if len(arn) == 6 && arn[0] == "arn" && arn[2] == "iam" && strings.HasPrefix(arn[5], "role/") && arn[4] != backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID {
-				return errMetadataPassRole, ""
+				return "", errMetadataPassRole
 			}
 		}
 		t, message := part.input.table(part.kind)
 		if message != "" {
-			return nil, message
+			return message, nil
 		}
 		*part.value = t
 	}
 	if m.Journal.Expiration == "ENABLED" && m.Journal.Days < 7 {
-		return nil, "When RecordExpiration is set to ENABLED, the Days value must be specified. This value must be a whole number from 7 to 2147483647. Specify a valid Days value, and then try again."
+		return "When RecordExpiration is set to ENABLED, the Days value must be specified. This value must be a whole number from 7 to 2147483647. Specify a valid Days value, and then try again.", nil
 	}
 	if r.Method == http.MethodPut && bucket.Metadata == nil {
-		return backend.ErrMetadataMissing, ""
+		return "", backend.ErrMetadataMissing
 	}
 	if m.Annotation.Enabled && m.Annotation.Role == "" {
-		return nil, "When AnnotationTableConfiguration is set to ENABLED, Role must be specified. Specify a valid Role ARN, and then try again."
+		return "When AnnotationTableConfiguration is set to ENABLED, Role must be specified. Specify a valid Role ARN, and then try again.", nil
 	}
 	switch c.query {
 	case "metadataJournalTable":
-		return h.backend.UpdateMetadata(bucket.Name, "journal", m.Journal), ""
+		return "", h.backend.UpdateMetadata(bucket.Name, "journal", m.Journal)
 	case "metadataInventoryTable":
-		return h.backend.UpdateMetadata(bucket.Name, "inventory", m.Inventory), ""
+		return "", h.backend.UpdateMetadata(bucket.Name, "inventory", m.Inventory)
 	case "metadataAnnotationTable":
-		return h.backend.UpdateMetadata(bucket.Name, "annotation", m.Annotation), ""
+		return "", h.backend.UpdateMetadata(bucket.Name, "annotation", m.Annotation)
 	default:
-		return h.backend.CreateMetadata(bucket.Name, m), ""
+		return "", h.backend.CreateMetadata(bucket.Name, m)
 	}
 }
 

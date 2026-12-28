@@ -64,6 +64,9 @@ func (h *Handler) allowCustomerEncryption(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	config, err := h.backend.GetBucketEncryption(bucket)
+	if h.options.LegacyBucketDefaults && err == backend.ErrServerSideEncryptionConfigurationNotFound {
+		return true
+	}
 	if err == backend.ErrBucketNotFound {
 		return true
 	}

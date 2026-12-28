@@ -112,6 +112,7 @@ func (b *Backend) CreateBucket(name string) error {
 
 // CreateBucketOptions is the validated initial state of a general purpose bucket.
 type CreateBucketOptions struct {
+	LegacyPublicAccess         bool
 	Owner, Location, Ownership string
 	Tags                       map[string]string
 	ACL                        *AccessControlPolicy
@@ -134,6 +135,9 @@ func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) err
 		Name: name, Location: opts.Location, OwnerAccessKey: opts.Owner, ObjectOwnership: opts.Ownership,
 		ACL: snapshot(opts.ACL), Tags: snapshot(opts.Tags), ObjectLockEnabled: opts.ObjectLock,
 		PublicAccessBlock: &PublicAccessBlockConfiguration{BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true},
+	}
+	if opts.LegacyPublicAccess {
+		bucket.PublicAccessBlock = nil
 	}
 	if opts.Ownership == ObjectOwnershipBucketOwnerEnforced && !bucketACLCompatibleWithOwnerEnforced(bucket) {
 		return ErrInvalidBucketAclWithObjectOwnership
