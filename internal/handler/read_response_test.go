@@ -63,7 +63,11 @@ func TestEmptyObjectReads(t *testing.T) {
 	if w.Header().Get("Content-Range") != "" || w.Header().Get("Content-Type") != "" {
 		t.Fatal(w.Header())
 	}
-	if v := w.Header()["x-amz-meta-note"]; len(v) != 1 || v[0] != "=?UTF-8?Q?caf=C3=83=C2=A9?=" {
+	if v := getHeaderValuesCaseInsensitive(
+		w.Header(),
+		"x-amz-meta-note",
+	); len(v) != 1 ||
+		v[0] != "=?UTF-8?Q?caf=C3=83=C2=A9?=" {
 		t.Fatalf("wrong encoded metadata %q", v)
 	}
 	for _, tc := range []struct {
