@@ -35,7 +35,9 @@ func TestAccessPointLifetime(t *testing.T) {
 	control("PUT", "other", 403)
 	control("PUT", "test", 200)
 	control("GET", "test", 200)
-	p, ok := b.AccessPoint("reports-" + backend.DefaultAccountID)
+	p, ok := b.AccessPoint(
+		"arn:aws:s3:us-east-1:" + backend.DefaultAccountID + ":accesspoint/reports",
+	)
 	if !ok || !strings.HasSuffix(p.Alias, "-s3alias") {
 		t.Fatal(p)
 	}
