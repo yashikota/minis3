@@ -79,9 +79,6 @@ func (h *Handler) handlePutObjectLockConfiguration(
 		return
 	}
 	if config.Rule != nil {
-		if !validateEventHoldDuration(w, config.Rule.DefaultRetention.DefaultEventHold) {
-			return
-		}
 		// Preserve the distinction between a missing period and an explicit zero.
 		var fields struct {
 			Days  *int `xml:"Rule>DefaultRetention>Days"`
@@ -106,6 +103,10 @@ func (h *Handler) handlePutObjectLockConfiguration(
 				return
 			}
 		}
+	}
+	if config.Rule != nil && config.Rule.DefaultRetention != nil &&
+		!validateEventHoldDuration(w, config.Rule.DefaultRetention.DefaultEventHold) {
+		return
 	}
 	err = h.hooks.putObjectLockConfiguration(h, bucketName, &config)
 	if err != nil {
@@ -251,28 +252,18 @@ func (h *Handler) handlePutObjectRetention(
 	if !h.readLockXML(w, r, &retention) {
 		return
 	}
+	if !validateEventHoldRetention(w, &retention) {
+		return
+	}
 	if len(retention.Unknown) > 0 ||
 		retention.EventHold == "" && (retention.Mode == "") != (retention.RetainUntilDate == "") {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
-		return
-	}
-	if !validateEventHoldRetention(w, &retention) {
 		return
 	}
 	if retention.RetainUntilDate != "" {
 		until, err := backend.ParseRetainUntilDate(retention.RetainUntilDate)
 		if err != nil {
 			backend.WriteDetailedError(w, 400, *malformedConfig)
-			return
-		}
-		if retention.EventHold == "ON" &&
-			until.Before(retention.EventHoldDuration.Until(time.Now())) {
-			invalidObjectArgument(
-				w,
-				"RetainUntilDate",
-				holdFloorMessage,
-				&retention.RetainUntilDate,
-			)
 			return
 		}
 		if !until.After(time.Now()) {

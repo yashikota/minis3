@@ -1162,8 +1162,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		opts.IfMatch = r.Header.Get("If-Match")
 		opts.IfNoneMatch = r.Header.Get("If-None-Match")
-		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") && r.Header.Get("Content-MD5") == "" && !hasWriteChecksum(r.Header, trailer) {
-			backend.WriteError(w, 400, "InvalidRequest", "Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters")
+		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") &&
+			r.Header.Get("Content-MD5") == "" &&
+			!hasWriteChecksum(r.Header, trailer) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters",
+			)
 			return
 		}
 		opts.ContentType = r.Header.Get("Content-Type")
@@ -1200,7 +1207,12 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 			if errors.Is(err, backend.ErrPreconditionFailed) {
-				backend.WriteError(w, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+				backend.WriteError(
+					w,
+					412,
+					"PreconditionFailed",
+					"At least one of the pre-conditions you specified did not hold",
+				)
 				return
 			}
 			if errors.Is(err, backend.ErrInvalidRequest) {

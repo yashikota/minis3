@@ -165,7 +165,15 @@ func decodePublicAccessBlock(body []byte) (*backend.PublicAccessBlockConfigurati
 		return nil, false
 	}
 	enabled := func(v []string) bool { return len(v) == 1 && strings.EqualFold(v[0], "true") }
-	if len(doc.BlockPublicAcls)+len(doc.IgnorePublicAcls)+len(doc.BlockPublicPolicy)+len(doc.RestrictPublicBuckets) == 0 {
+	if len(
+		doc.BlockPublicAcls,
+	)+len(
+		doc.IgnorePublicAcls,
+	)+len(
+		doc.BlockPublicPolicy,
+	)+len(
+		doc.RestrictPublicBuckets,
+	) == 0 {
 		return nil, true
 	}
 	return &backend.PublicAccessBlockConfiguration{
