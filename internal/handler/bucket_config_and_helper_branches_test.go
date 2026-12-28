@@ -245,8 +245,7 @@ func TestBucketConfigAndTaggingBranches(t *testing.T) {
 			h,
 			newRequest(http.MethodGet, "http://example.test/cfg-branch?encryption", "", nil),
 		)
-		requireStatus(t, wGetNoConfig, http.StatusNotFound)
-		requireS3ErrorCode(t, wGetNoConfig, "ServerSideEncryptionConfigurationNotFoundError")
+		requireStatus(t, wGetNoConfig, http.StatusOK)
 
 		wGetNoBucket := doRequest(
 			h,

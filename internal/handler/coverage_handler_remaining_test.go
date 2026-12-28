@@ -795,6 +795,7 @@ func TestUploadPartCopyRemainingBranches(t *testing.T) {
 		t.Fatalf("PutObjectACL failed: %v", err)
 	}
 	mustPublicWriteBucket(t, b, "dst-remain", "dst-owner")
+	allowSSECForTest(t, b, "dst-remain")
 
 	t.Run("validateSSEHeaders rejection", func(t *testing.T) {
 		uploadID := createMultipartUpload(

@@ -29,6 +29,7 @@ func configurationFor(q url.Values) (configuration, bool) {
 		{"intelligent-tiering", "IntelligentTieringConfiguration", "ListIntelligentTieringConfigurationsResult"},
 		{"abac", "AbacStatus", ""},
 		{"default-storage-class", "DefaultStorageClassConfiguration", ""},
+		{"replication", "ReplicationConfiguration", ""},
 		{"notification", "NotificationConfiguration", ""},
 		{"accelerate", "AccelerateConfiguration", ""},
 	} {
@@ -42,6 +43,8 @@ func configurationFor(q url.Values) (configuration, bool) {
 func (c configuration) operation(method, id string) s3Operation {
 	operation, action := "Bucket"+c.root, c.root
 	switch c.query {
+	case "replication":
+		operation = "BucketReplication"
 	case "notification":
 		action = "BucketNotification"
 	case "abac":
@@ -58,8 +61,8 @@ func (c configuration) operation(method, id string) s3Operation {
 	case http.MethodPut:
 		return routerOp("Put"+operation, "s3:Put"+action)
 	case http.MethodDelete:
-		if c.listRoot != "" {
-			return routerOp("DeleteBucket"+c.root, "s3:Put"+c.root)
+		if c.listRoot != "" || c.query == "replication" {
+			return routerOp("Delete"+operation, "s3:Put"+action)
 		}
 	}
 	return unauthorizedOp
@@ -92,6 +95,10 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		}
 		document, ok := configs[id]
 		if !ok {
+			if c.query == "replication" {
+				backend.WriteError(w, 404, "ReplicationConfigurationNotFoundError", "The replication configuration was not found")
+				return
+			}
 			if c.listRoot != "" {
 				writeMissingConfiguration(w)
 				return
@@ -112,7 +119,11 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 			return
 		}
 		var err *configurationError
-		document, err = c.parse(r, id)
+		if c.query == "replication" {
+			document, err = h.parseReplication(r, bucket)
+		} else {
+			document, err = c.parse(r, id)
+		}
 		if err != nil {
 			backend.WriteConfigurationError(w, *err)
 			return
@@ -120,13 +131,17 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 	}
 	switch h.backend.SetConfiguration(name, c.query, id, document) {
 	case backend.ErrNoSuchConfiguration:
+		if c.query == "replication" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		writeMissingConfiguration(w)
 	case backend.ErrTooManyConfigurations:
 		backend.WriteError(w, 400, "TooManyConfigurations", "The bucket already contains 1000 configurations.")
 	case backend.ErrBucketNotFound:
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 	case nil:
-		if c.listRoot == "" {
+		if c.listRoot == "" && r.Method == http.MethodPut {
 			w.WriteHeader(http.StatusOK)
 		} else {
 			w.WriteHeader(http.StatusNoContent)

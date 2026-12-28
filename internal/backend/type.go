@@ -857,8 +857,10 @@ type ServerSideEncryptionConfiguration struct {
 
 // ServerSideEncryptionRule represents a single encryption rule.
 type ServerSideEncryptionRule struct {
+	BlockedEncryptionTypes             *BlockedEncryptionTypes        `xml:"BlockedEncryptionTypes,omitempty"`
+	Unknown                            []struct{}                     `xml:",any"`
 	ApplyServerSideEncryptionByDefault *ServerSideEncryptionByDefault `xml:"ApplyServerSideEncryptionByDefault,omitempty"`
-	BucketKeyEnabled                   bool                           `xml:"BucketKeyEnabled,omitempty"`
+	BucketKeyEnabled                   bool                           `xml:"BucketKeyEnabled"`
 }
 
 // ServerSideEncryptionByDefault represents the default encryption settings.
@@ -972,4 +974,8 @@ type PutBucketLoggingResult struct {
 // IsArchivedStorageClass returns true if the storage class is an archived tier.
 func IsArchivedStorageClass(sc string) bool {
 	return sc == "GLACIER" || sc == "DEEP_ARCHIVE"
+}
+
+type BlockedEncryptionTypes struct {
+	Types []string `xml:"EncryptionType"`
 }

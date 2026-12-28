@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 // decodeAWSChunkedBody decodes AWS chunked transfer encoding from the request body.
@@ -152,4 +154,23 @@ func validateContentMD5(headerValue string, body []byte) (string, string) {
 		return "BadDigest", "The Content-MD5 you specified did not match what we received."
 	}
 	return "", ""
+}
+
+func checkContentMD5(w http.ResponseWriter, r *http.Request, data []byte) bool {
+	if _, present := r.Header["Content-Md5"]; present {
+		v := r.Header.Get("Content-MD5")
+		if code, msg := validateContentMD5(v, data); code != "" {
+			detail := backend.ErrorResponse{Code: code, Message: msg}
+			if code == "BadDigest" {
+				sum := md5.Sum(data)
+				detail.CalculatedDigest = base64.StdEncoding.EncodeToString(sum[:])
+				detail.ExpectedDigest = v
+			} else {
+				detail.ContentMD5 = v
+			}
+			backend.WriteDetailedError(w, http.StatusBadRequest, detail)
+			return false
+		}
+	}
+	return true
 }

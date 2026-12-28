@@ -203,3 +203,38 @@ func TestBucketNotificationConfiguration(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestReplicationConfiguration(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "source")
+	mustCreateBucket(t, b, "destination")
+	const path = "http://example.test/source?replication"
+	const body = `<ReplicationConfiguration><Role>arn:aws:iam::123456789012:role/replicate</Role><Rule><ID>logs</ID><Priority>1</Priority><Filter><Prefix>logs/</Prefix></Filter><Status>Enabled</Status><DeleteMarkerReplication><Status>Disabled</Status></DeleteMarkerReplication><Destination><Bucket>arn:aws:s3:::destination</Bucket></Destination></Rule></ReplicationConfiguration>`
+	call := func(method, xmlBody string, status int, code string) string {
+		t.Helper()
+		w := doRequest(h, newRequest(method, path, xmlBody, nil))
+		requireStatus(t, w, status)
+		if code != "" {
+			requireS3ErrorCode(t, w, code)
+		}
+		return w.Body.String()
+	}
+	call("GET", "", 404, "ReplicationConfigurationNotFoundError")
+	call("PUT", body, 400, "InvalidRequest")
+	for _, name := range []string{"source", "destination"} {
+		w := doRequest(h, newRequest("PUT", "http://example.test/"+name+"?versioning", "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>", nil))
+		requireStatus(t, w, 200)
+	}
+	call("PUT", body, 200, "")
+	call("PUT", strings.Replace(body, "Enabled", "Paused", 1), 400, "MalformedXML")
+	call("PUT", strings.Replace(body, "<Priority>1</Priority>", "", 1), 400, "InvalidRequest")
+	call("PUT", strings.Replace(body, "destination", "missing", 1), 400, "InvalidRequest")
+	call("PUT", strings.Replace(body, "arn:aws:iam::123456789012:role/", "", 1), 400, "InvalidArgument")
+	if got := call("GET", "", 200, ""); !strings.Contains(got, "<Prefix>logs/</Prefix>") {
+		t.Fatal(got)
+	}
+	call("DELETE", "", 204, "")
+	call("DELETE", "", 204, "")
+	call("GET", "", 404, "ReplicationConfigurationNotFoundError")
+}
