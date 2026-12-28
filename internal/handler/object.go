@@ -759,10 +759,10 @@ func (h *Handler) objectForRead(
 	bucket, key string,
 ) *backend.Object {
 	v := r.URL.Query().Get("versionId")
-	if !validRequestedVersion(w, r, v) {
+	obj, err := h.backend.GetObjectVersion(bucket, key, v)
+	if !errors.Is(err, backend.ErrBucketNotFound) && !validRequestedVersion(w, r, v) {
 		return nil
 	}
-	obj, err := h.backend.GetObjectVersion(bucket, key, v)
 	if err != nil {
 		if h.validateSSECAccess(w, r, nil) {
 			return nil
@@ -850,6 +850,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			Code: "InvalidArgument", Message: "Conflicting query string parameters: acl, tagging",
 			ArgumentName: "ResourceType", ArgumentValue: new("acl"),
 		})
+		return
+	}
+	if strings.IndexByte(key, 0) >= 0 {
+		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if containsUnreadableURIKeyRune(key) {

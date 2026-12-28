@@ -26,6 +26,7 @@ type (
 		resources                       map[string]stackBucket
 	}
 )
+
 type stackBucket struct {
 	LogicalResourceId, PhysicalResourceId, ResourceType string
 	created                                             time.Time

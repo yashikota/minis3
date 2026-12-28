@@ -12,7 +12,7 @@ import (
 func TestStackResourceIdentity(t *testing.T) {
 	t.Parallel()
 	h, b := newTestHandler(t)
-	const owner = "minis3-access-key"
+	const owner = "test"
 	const template = `Parameters:
   Name: {Type: String}
 Resources:

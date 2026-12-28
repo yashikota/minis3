@@ -1080,7 +1080,7 @@ func TestObjectRemainingBranches(t *testing.T) {
 			wInvalid,
 			httptest.NewRequest(http.MethodGet, "http://example.test/obj-remain/ignored", nil),
 			"obj-remain",
-			"bad\x00key",
+			"bad\xffkey",
 		)
 		requireStatus(t, wInvalid, http.StatusBadRequest)
 		requireS3ErrorCode(t, wInvalid, "InvalidURI")

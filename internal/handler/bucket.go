@@ -1315,7 +1315,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 
-	marker, ok := pageMarker(w, bucketName, continuationToken)
+	marker, ok := pageMarker(w, "objects", continuationToken)
 	if !ok {
 		return
 	}
@@ -1345,7 +1345,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		MaxKeys:               maxKeys,
 		KeyCount:              result.KeyCount,
 		IsTruncated:           result.IsTruncated,
-		NextContinuationToken: pageToken(bucketName, result.NextContinuationToken),
+		NextContinuationToken: pageToken("objects", result.NextContinuationToken),
 		StartAfter:            startAfter,
 	}
 	// Include ContinuationToken in response only when the parameter was provided
