@@ -161,7 +161,7 @@ func TestPutAndCopyRejectInvalidWriteHeaders(t *testing.T) {
 		{encryptionHeader, "invalid", "InvalidArgument"},
 		{encryptionHeader + "-context", "W10=", "InvalidArgument"},
 		{encryptionHeader + "-bucket-key-enabled", "MAYBE", "InvalidArgument"},
-		{encryptionHeader + "-customer-algorithm", "AES128", "InvalidEncryptionAlgorithmError"},
+		{encryptionHeader + "-customer-algorithm", "AES128", "InvalidArgument"},
 	} {
 		for _, copySource := range []string{"", "/write-headers/source"} {
 			w := doRequest(

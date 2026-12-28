@@ -116,7 +116,7 @@ type ErrorResponse struct {
 	TagValue              *string  `xml:"TagValue,omitempty"`
 	Header                string   `xml:"Header,omitempty"`
 	AdditionalMessage     string   `xml:"additionalMessage,omitempty"`
-	ContentMD5            string   `xml:"Content-MD5,omitempty"`
+	ContentMD5            *string  `xml:"Content-MD5,omitempty"`
 	ExpectedDigest        string   `xml:"ExpectedDigest,omitempty"`
 	CalculatedDigest      string   `xml:"CalculatedDigest,omitempty"`
 	PartNumber            int      `xml:"PartNumber,omitempty"`
@@ -136,7 +136,7 @@ type ErrorResponse struct {
 	StorageClassRequested string   `xml:"StorageClassRequested,omitempty"`
 	ArgumentValue         *string  `xml:"ArgumentValue,omitempty"`
 	ArgumentName          string   `xml:"ArgumentName,omitempty"`
-	UploadId              string   `xml:"UploadId,omitempty"`
+	UploadId              *string  `xml:"UploadId,omitempty"`
 	VersionId             string   `xml:"VersionId,omitempty"`
 	Key                   string   `xml:"Key,omitempty"`
 	BucketName            string   `xml:"BucketName,omitempty"`
@@ -490,7 +490,8 @@ const (
 
 // MultipartUpload represents an in-progress multipart upload.
 type MultipartUpload struct {
-	ACL *AccessControlPolicy
+	VersionId string
+	ACL       *AccessControlPolicy
 	KMSSettings
 	UploadId                string
 	Bucket                  string

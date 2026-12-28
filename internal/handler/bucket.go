@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base64"
@@ -9,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"sort"
@@ -1003,6 +1006,40 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 }
 
+// S3 counts MIME framing and the file part headers towards the 20 KiB
+// form limit, but excludes the file itself. Probe just this prefix, then
+// replay it so ParseMultipartForm retains its usual disk-spooling behavior.
+func postFormTooLarge(r *http.Request) bool {
+	const limit = 20 << 10
+	if r.ContentLength >= 0 && r.ContentLength <= limit {
+		return false
+	}
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		return false
+	}
+	var prefix bytes.Buffer
+	probe := multipart.NewReader(
+		io.TeeReader(io.LimitReader(r.Body, limit), &prefix),
+		params["boundary"],
+	)
+	defer func() {
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(&prefix, r.Body), r.Body}
+	}()
+	for {
+		part, err := probe.NextRawPart()
+		if err != nil {
+			return prefix.Len() == limit
+		}
+		if part.FormName() == "file" && part.FileName() != "" {
+			return false
+		}
+	}
+}
+
 func (h *Handler) handlePostObjectFormUpload(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1027,6 +1064,15 @@ func (h *Handler) handlePostObjectFormUpload(
 				Message: "The specified method is not allowed against this resource.",
 				Method:  "POST",
 			},
+		)
+		return
+	}
+	if postFormTooLarge(r) {
+		backend.WriteError(
+			w,
+			400,
+			"MalformedPOSTRequest",
+			"The body of your POST request is not well-formed multipart/form-data.",
 		)
 		return
 	}

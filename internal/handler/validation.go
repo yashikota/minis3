@@ -39,6 +39,45 @@ var checksumHeaders = []struct{ header, algorithm string }{
 	{"x-amz-checksum-sha512", "SHA512"},
 }
 
+func validDigestEncoding(algorithm, value string) bool {
+	digest, err := base64.StdEncoding.DecodeString(value)
+	sample, ok := backend.ComputeChecksumBase64(algorithm, nil)
+	expected, _ := base64.StdEncoding.DecodeString(sample)
+	return ok && err == nil && len(digest) == len(expected)
+}
+
+// Validate digest syntax before other write headers. A well-formed digest
+// that disagrees with the payload is checked only after reading the body.
+func validateDigestHeaders(w http.ResponseWriter, r *http.Request) bool {
+	if _, present := r.Header["Content-Md5"]; present {
+		v := r.Header.Get("Content-MD5")
+		if !validDigestEncoding("MD5", strings.TrimSpace(v)) {
+			backend.WriteDetailedError(
+				w,
+				400,
+				backend.ErrorResponse{
+					Code:       "InvalidDigest",
+					Message:    "The Content-MD5 you specified was invalid.",
+					ContentMD5: &v,
+				},
+			)
+			return false
+		}
+	}
+	for _, c := range checksumHeaders {
+		if v := r.Header.Get(c.header); v != "" && !validDigestEncoding(c.algorithm, v) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Value for "+c.header+" header is invalid.",
+			)
+			return false
+		}
+	}
+	return true
+}
+
 // verifyChecksums checks every x-amz-checksum-* value sent as a request header
 // or aws-chunked trailer against data. Malformed digests are invalid requests.
 func verifyChecksums(header, trailer http.Header, data []byte) (string, string) {

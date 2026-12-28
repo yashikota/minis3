@@ -79,7 +79,12 @@ func (b *Backend) CreateMultipartUpload(
 	if opts.Initiator == nil {
 		opts.Initiator = owner
 	}
+	var versionID string
+	if bucket.VersioningStatus == VersioningEnabled {
+		versionID = GenerateVersionId()
+	}
 	upload := &MultipartUpload{
+		VersionId:               versionID,
 		UploadId:                uploadId,
 		Bucket:                  bucketName,
 		Key:                     key,
@@ -346,7 +351,11 @@ func (b *Backend) CompleteMultipartUploadChecked(
 	var versionId string
 	switch bucket.VersioningStatus {
 	case VersioningEnabled:
-		versionId = GenerateVersionId()
+		versionId = upload.VersionId
+		// Versioning may have been enabled after initiation.
+		if versionId == "" {
+			versionId = GenerateVersionId()
+		}
 	default:
 		versionId = NullVersionId
 	}

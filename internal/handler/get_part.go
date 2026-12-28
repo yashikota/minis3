@@ -83,7 +83,7 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 			backend.ErrorResponse{
 				Code:       "NoSuchPart",
 				Message:    "The specified part does not exist.",
-				UploadId:   id,
+				UploadId:   &id,
 				PartNumber: n,
 			},
 		)
