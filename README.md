@@ -134,31 +134,32 @@ curl -i http://127.0.0.1:9191/health
 ## 📋 Supported Operations
 
 > [!Note]
-> Minis3 is a single-region, single-owner in-memory mock server. Features like `ExpectedBucketOwner`, `BucketRegion` filter, and multi-region support are intentionally not implemented as they are not meaningful in a mock environment.
-> Minis3 validates the `x-amz-mfa` header format but does not perform actual TOTP authentication (no secret keys). Any correctly formatted MFA header is accepted for testing purposes.
+> Minis3 runs in memory. One endpoint serves buckets in multiple logical regions. Regional listing filters and expected-owner checks use the stored bucket identity. Region names do not provide physical isolation.
+> MFA Delete checks the header format only. Encryption settings and KMS key references are metadata. Object bytes remain in memory in plaintext.
 
-### Support Summary
+### Defaults for new buckets
 
-| Area | Status | Implemented APIs |
-| ---- | ------ | ---------------- |
-| Bucket operations | ✅ Full support | 41 |
-| Object operations | ✅ Full support | 17 |
-| Object Lock operations | ✅ Full support | 6 |
-| Multipart upload operations | ✅ Full support | 7 |
+General purpose buckets created over HTTP start with `BucketOwnerEnforced` and all four S3 Block Public Access settings enabled. For tests that need ACLs, set `ObjectOwnership` to `ObjectWriter` or `BucketOwnerPreferred`. To test a public grant, also configure the bucket's public access block explicitly.
 
-### Operation List (by category)
+New uploads default to SSE-S3 (`AES256`). Use the continuation token returned by the matching list operation when fetching the next page.
+
+### Scope of emulation
+
+Directory buckets support zonal names, sessions, listings and atomic `RenameObject` requests. Local IAM roles and STS sessions model a subset of authorization. Notification, metadata and replication configuration APIs do not provision external resources, deliver to AWS messaging services or run cross-region replication.
+
+### Selected operations by category
 
 <details>
-<summary>🪣 Bucket operations (41)</summary>
+<summary>🪣 Bucket operations</summary>
 
-`ListBuckets`, `CreateBucket`, `DeleteBucket`, `HeadBucket`, `GetBucketLocation`, `GetBucketVersioning`, `PutBucketVersioning`, `GetBucketTagging`, `PutBucketTagging`, `DeleteBucketTagging`, `GetBucketPolicy`, `PutBucketPolicy`, `DeleteBucketPolicy`, `GetBucketPolicyStatus`, `GetBucketAcl`, `PutBucketAcl`, `GetBucketOwnershipControls`, `PutBucketOwnershipControls`, `DeleteBucketOwnershipControls`, `GetBucketRequestPayment`, `PutBucketRequestPayment`, `GetBucketLogging`, `PutBucketLogging`, `DeleteBucketLogging`, `GetObjectLockConfiguration`, `PutObjectLockConfiguration`, `GetBucketLifecycleConfiguration`, `PutBucketLifecycleConfiguration`, `DeleteBucketLifecycle`, `GetBucketEncryption`, `PutBucketEncryption`, `DeleteBucketEncryption`, `GetBucketCors`, `PutBucketCors`, `DeleteBucketCors`, `GetBucketWebsite`, `PutBucketWebsite`, `DeleteBucketWebsite`, `GetPublicAccessBlock`, `PutPublicAccessBlock`, `DeletePublicAccessBlock`
+`ListBuckets`, `CreateBucket`, `DeleteBucket`, `HeadBucket`, `GetBucketLocation`, `GetBucketVersioning`, `PutBucketVersioning`, `GetBucketTagging`, `PutBucketTagging`, `DeleteBucketTagging`, `GetBucketPolicy`, `PutBucketPolicy`, `DeleteBucketPolicy`, `GetBucketPolicyStatus`, `GetBucketAcl`, `PutBucketAcl`, `GetBucketOwnershipControls`, `PutBucketOwnershipControls`, `DeleteBucketOwnershipControls`, `GetBucketRequestPayment`, `PutBucketRequestPayment`, `GetBucketLogging`, `PutBucketLogging`, `DeleteBucketLogging`, `GetObjectLockConfiguration`, `PutObjectLockConfiguration`, `GetBucketLifecycleConfiguration`, `PutBucketLifecycleConfiguration`, `DeleteBucketLifecycle`, `GetBucketEncryption`, `PutBucketEncryption`, `DeleteBucketEncryption`, `GetBucketCors`, `PutBucketCors`, `DeleteBucketCors`, `GetBucketWebsite`, `PutBucketWebsite`, `DeleteBucketWebsite`, `GetPublicAccessBlock`, `PutPublicAccessBlock`, `DeletePublicAccessBlock`, `ListDirectoryBuckets`, `CreateSession`, `GetBucketReplication`, `PutBucketReplication`, `DeleteBucketReplication`
 
 </details>
 
 <details>
-<summary>📦 Object operations (17)</summary>
+<summary>📦 Object operations</summary>
 
-`PutObject`, `GetObject`, `DeleteObject`, `DeleteObjects`, `CopyObject`, `HeadObject`, `ListObjects`, `ListObjectsV2`, `ListObjectVersions`, `GetObjectAcl`, `PutObjectAcl`, `GetObjectAttributes`, `GetObjectTagging`, `PutObjectTagging`, `DeleteObjectTagging`, `RestoreObject`, `PostObject` (browser-based multipart form upload)
+`PutObject`, `GetObject`, `DeleteObject`, `DeleteObjects`, `CopyObject`, `HeadObject`, `ListObjects`, `ListObjectsV2`, `ListObjectVersions`, `GetObjectAcl`, `PutObjectAcl`, `GetObjectAttributes`, `GetObjectTagging`, `PutObjectTagging`, `DeleteObjectTagging`, `RestoreObject`, `RenameObject`, `PostObject` (browser-based multipart form upload)
 
 </details>
 
@@ -170,9 +171,9 @@ curl -i http://127.0.0.1:9191/health
 </details>
 
 <details>
-<summary>📤 Multipart upload operations (7)</summary>
+<summary>📤 Multipart upload operations (8)</summary>
 
-`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload`, `ListMultipartUploads`, `ListParts`, `UploadPartCopy`
+`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload`, `ListMultipartUploads`, `ListParts`, `GetPart`, `UploadPartCopy`
 
 </details>
 
@@ -201,10 +202,10 @@ curl -i http://127.0.0.1:9191/health
 - **SSE Headers:** Server-side encryption headers are stored and returned (mock only, no actual encryption)
 - **Request IDs:** `x-amz-request-id` and `x-amz-id-2` headers on every response
 - **Metadata/Tagging Directives:** `x-amz-metadata-directive` and `x-amz-tagging-directive` for CopyObject
-- **Content-Type Default:** Defaults to `application/octet-stream` when not specified
+- **Content-Type Default:** Defaults to `binary/octet-stream` for PUT requests without a content type
 - **POST Object (browser upload):** `POST /{bucket}` with `multipart/form-data` (`key`, `file` fields, optional POST policy/signature validation, tagging, checksum, and metadata fields)
 - **Bucket logging flush (test extension):** `POST /{bucket}?logging` force-flushes pending server-access-log batches for the bucket
-- **CreateBucket idempotency:** Re-creating an already-owned bucket returns success (`200`) instead of an error
+- **CreateBucket idempotency:** A repeated create by the owner can succeed in `us-east-1`. Other regions return `BucketAlreadyOwnedByYou`
 - **Admin ForceDeleteBucket (test extension):** `DELETE /_minis3/buckets/{bucket}` removes a bucket and all its objects unconditionally
 
 ## 🧪 Development & Testing
@@ -224,7 +225,7 @@ curl -i http://127.0.0.1:9191/health
 
 - `S3Versioning.tla`: versioning states (Unset → Enabled ⇄ Suspended), null-version replacement, delete markers, permanent deletes, Object Lock and legal holds. Invariants include a unique null version, unique version IDs, newest-first ordering, and "Object Lock implies versioning enabled"; temporal properties include "a bucket never returns to unversioned" and "a version under legal hold is never removed".
 - `S3BucketPolicy.tla`: bucket policy evaluation over every statement shape (Principal/NotPrincipal, Action/NotAction, Resource/NotResource, conditions). TLC checks that the implementation-shaped single-pass fold equals the declarative "explicit Deny wins, else any Allow" semantics, that statement order is irrelevant, that Deny is sticky and Allow is monotone, that anonymous callers are matched only through `*`, and that the Not* elements are exact complements. `S3BucketPolicyPairs.cfg` explores all two-statement policies.
-- `S3Authorization.tla`: the access decision for one request, over every combination of caller (owner, other user, anonymous), action kind, policy verdict, public policy, ACL grant, Object Ownership and public access block settings (4,800 requests). TLC checks that the implementation's sequence of checks equals a declarative rule, that an explicit Deny wins except for the owner managing the policy, that BucketOwnerEnforced ignores ACLs, that IgnorePublicAcls and RestrictPublicBuckets behave as documented, that a failed conditional Allow does not fall back to ACLs, that configuration actions need ownership or a policy, and that grants and Allows are monotone while the blocks only ever restrict.
+- `S3Authorization.tla`: the access decision for one request, over every combination of caller (owner, other user, anonymous), action kind, policy verdict, public policy, ACL grant, Object Ownership and public access block settings (4,800 requests). TLC checks that the implementation's sequence of checks equals a declarative rule, that an explicit Deny wins except for the owner managing the policy, that BucketOwnerEnforced ignores ACLs, that IgnorePublicAcls and RestrictPublicBuckets behave as documented, that a failed conditional Allow does not fall back to ACLs, that configuration actions need ownership or a policy, and that grants and Allows are monotone. Enforcing ownership lets the bucket owner read object ACLs even when an earlier ACL omitted that grant.
 - `S3PolicyCondition.tla`: the IAM condition operator algebra over every match relation: negation is the complement for plain operators, `IfExists` only changes the missing-key case, `ForAllValues`/`ForAnyValue` on empty sets, De Morgan duality between the set qualifiers and negation, value lists are disjunctions, and `Null` is a presence test.
 - `S3ListPaging.tla`: the continuation-marker rules shared by ListObjects V1/V2, ListObjectVersions and ListMultipartUploads (common prefixes count toward max-keys; resuming after `(key, version)`). TLC checks that paging returns every entry exactly once, in order, sets IsTruncated exactly when entries remain, and terminates.
 
