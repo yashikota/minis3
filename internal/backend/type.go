@@ -800,23 +800,26 @@ type LifecycleRule struct {
 
 // LifecycleFilter specifies which objects the rule applies to.
 type LifecycleFilter struct {
-	Prefix                string              `xml:"Prefix,omitempty"`
-	Tag                   *Tag                `xml:"Tag,omitempty"`
-	And                   *LifecycleFilterAnd `xml:"And,omitempty"`
-	ObjectSizeGreaterThan int64               `xml:"ObjectSizeGreaterThan,omitempty"`
-	ObjectSizeLessThan    int64               `xml:"ObjectSizeLessThan,omitempty"`
+	PrefixSet, GreaterThanSet, LessThanSet bool                `xml:"-"`
+	Prefix                                 string              `xml:"Prefix,omitempty"`
+	Tag                                    *Tag                `xml:"Tag,omitempty"`
+	And                                    *LifecycleFilterAnd `xml:"And,omitempty"`
+	ObjectSizeGreaterThan                  int64               `xml:"ObjectSizeGreaterThan,omitempty"`
+	ObjectSizeLessThan                     int64               `xml:"ObjectSizeLessThan,omitempty"`
 }
 
 // LifecycleFilterAnd represents AND logic for filter conditions.
 type LifecycleFilterAnd struct {
-	Prefix                string `xml:"Prefix,omitempty"`
-	Tags                  []Tag  `xml:"Tag,omitempty"`
-	ObjectSizeGreaterThan int64  `xml:"ObjectSizeGreaterThan,omitempty"`
-	ObjectSizeLessThan    int64  `xml:"ObjectSizeLessThan,omitempty"`
+	PrefixSet, GreaterThanSet, LessThanSet bool   `xml:"-"`
+	Prefix                                 string `xml:"Prefix,omitempty"`
+	Tags                                   []Tag  `xml:"Tag,omitempty"`
+	ObjectSizeGreaterThan                  int64  `xml:"ObjectSizeGreaterThan,omitempty"`
+	ObjectSizeLessThan                     int64  `xml:"ObjectSizeLessThan,omitempty"`
 }
 
 // LifecycleExpiration defines when objects expire.
 type LifecycleExpiration struct {
+	MarkerSet                 bool   `xml:"-"`
 	Days                      int    `xml:"Days,omitempty"`
 	Date                      string `xml:"Date,omitempty"`
 	ExpiredObjectDeleteMarker bool   `xml:"ExpiredObjectDeleteMarker,omitempty"`
@@ -824,6 +827,7 @@ type LifecycleExpiration struct {
 
 // LifecycleTransition defines when objects transition to a different storage class.
 type LifecycleTransition struct {
+	DaysSet      bool   `xml:"-"`
 	Days         int    `xml:"Days,omitempty"`
 	Date         string `xml:"Date,omitempty"`
 	StorageClass string `xml:"StorageClass"`
@@ -831,13 +835,15 @@ type LifecycleTransition struct {
 
 // NoncurrentVersionExpiration defines when noncurrent versions expire.
 type NoncurrentVersionExpiration struct {
-	NoncurrentDays          int `xml:"NoncurrentDays,omitempty"`
-	NewerNoncurrentVersions int `xml:"NewerNoncurrentVersions,omitempty"`
+	NewerSet                bool `xml:"-"`
+	NoncurrentDays          int  `xml:"NoncurrentDays,omitempty"`
+	NewerNoncurrentVersions int  `xml:"NewerNoncurrentVersions,omitempty"`
 }
 
 // NoncurrentVersionTransition defines when noncurrent versions transition.
 type NoncurrentVersionTransition struct {
-	NoncurrentDays          int    `xml:"NoncurrentDays,omitempty"`
+	DaysSet, NewerSet       bool   `xml:"-"`
+	NoncurrentDays          int    `xml:"NoncurrentDays"`
 	StorageClass            string `xml:"StorageClass"`
 	NewerNoncurrentVersions int    `xml:"NewerNoncurrentVersions,omitempty"`
 }

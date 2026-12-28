@@ -53,15 +53,15 @@ func TestBucketConfigurationValidation(t *testing.T) {
 	for _, tc := range []struct{ sub, body, code string }{
 		{"cors", "<CORSConfiguration/>", "MalformedXML"},
 		{"cors", "<CORSConfiguration><CORSRule><AllowedMethod>PATCH</AllowedMethod><AllowedOrigin>*</AllowedOrigin></CORSRule></CORSConfiguration>", "InvalidRequest"},
-		{"lifecycle", "<LifecycleConfiguration><Rule><Status>Enabled</Status></Rule></LifecycleConfiguration>", "InvalidRequest"},
-		{"lifecycle", "<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>0</Days></Expiration></Rule></LifecycleConfiguration>", "InvalidArgument"},
+		{"lifecycle", "<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status></Rule></LifecycleConfiguration>", "InvalidRequest"},
+		{"lifecycle", "<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status><Expiration><Days>0</Days></Expiration></Rule></LifecycleConfiguration>", "InvalidArgument"},
 	} {
 		w := doRequest(h, newRequest("PUT", "http://example.test/settings?"+tc.sub, tc.body, nil))
 		requireStatus(t, w, 400)
 		requireS3ErrorCode(t, w, tc.code)
 	}
 	const path = "http://example.test/settings?lifecycle"
-	const body = "<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
+	const body = "<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
 	for _, mode := range []string{"all_storage_classes_128K", "varies_by_storage_class"} {
 		w := doRequest(h, newRequest("PUT", path, body, map[string]string{transitionSizeHeader: mode}))
 		requireStatus(t, w, 200)

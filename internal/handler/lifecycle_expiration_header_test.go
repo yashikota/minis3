@@ -155,7 +155,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		if got, ok := lifecycleExpiryDate(&backend.LifecycleExpiration{Days: 2}, base); !ok {
 			t.Fatal("days-based expiration should be valid")
 		} else {
-			want := base.AddDate(0, 0, 2).Add(time.Second)
+			want := base.UTC().Truncate(24*time.Hour).AddDate(0, 0, 3)
 			if !got.Equal(want) {
 				t.Fatalf("days expiry = %v, want %v", got, want)
 			}
@@ -187,20 +187,20 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 			Tags: map[string]string{"k1": "v1", "k2": "v2"},
 		}
 
-		if lifecycleRuleMatchesObjectForHeader(backend.LifecycleRule{}, "a/b", nil) {
+		if backend.LifecycleRuleMatchesObject(backend.LifecycleRule{}, "a/b", nil) {
 			t.Fatal("nil object must not match")
 		}
-		if !lifecycleRuleMatchesObjectForHeader(backend.LifecycleRule{}, "a/b", obj) {
+		if !backend.LifecycleRuleMatchesObject(backend.LifecycleRule{}, "a/b", obj) {
 			t.Fatal("rule without filter should match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{Prefix: "x/"},
 			"a/b",
 			obj,
 		) {
 			t.Fatal("prefix mismatch should not match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Filter: &backend.LifecycleFilter{Prefix: "x/"},
 			},
@@ -209,7 +209,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		) {
 			t.Fatal("filter prefix mismatch should not match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Filter: &backend.LifecycleFilter{ObjectSizeGreaterThan: 10},
 			},
@@ -218,7 +218,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		) {
 			t.Fatal("greater-than size boundary should not match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Filter: &backend.LifecycleFilter{ObjectSizeLessThan: 10},
 			},
@@ -227,7 +227,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		) {
 			t.Fatal("less-than size boundary should not match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Filter: &backend.LifecycleFilter{Tag: &backend.Tag{Key: "k1", Value: "wrong"}},
 			},
@@ -236,7 +236,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		) {
 			t.Fatal("tag mismatch should not match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Filter: &backend.LifecycleFilter{
 					And: &backend.LifecycleFilterAnd{Prefix: "x/"},
@@ -247,7 +247,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		) {
 			t.Fatal("and prefix mismatch should not match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Filter: &backend.LifecycleFilter{
 					And: &backend.LifecycleFilterAnd{ObjectSizeGreaterThan: 10},
@@ -258,7 +258,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		) {
 			t.Fatal("and size mismatch should not match")
 		}
-		if lifecycleRuleMatchesObjectForHeader(
+		if backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Filter: &backend.LifecycleFilter{
 					And: &backend.LifecycleFilterAnd{
@@ -271,7 +271,7 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 		) {
 			t.Fatal("and tag mismatch should not match")
 		}
-		if !lifecycleRuleMatchesObjectForHeader(
+		if !backend.LifecycleRuleMatchesObject(
 			backend.LifecycleRule{
 				Prefix: "a/",
 				Filter: &backend.LifecycleFilter{
@@ -373,4 +373,11 @@ func TestLifecycleHeaderHelperBranches(t *testing.T) {
 			t.Fatalf("expected final matching rule, got ok=%v ruleID=%q", ok, ruleID)
 		}
 	})
+}
+
+func lifecycleObjectHasTagForHeader(obj *backend.Object, tag backend.Tag) bool {
+	return backend.LifecycleRuleMatchesObject(backend.LifecycleRule{Filter: &backend.LifecycleFilter{Tag: &tag}}, "", obj)
+}
+func lifecycleObjectSizeMatchForHeader(size, gt, lt int64) bool {
+	return backend.LifecycleRuleMatchesObject(backend.LifecycleRule{Filter: &backend.LifecycleFilter{ObjectSizeGreaterThan: gt, ObjectSizeLessThan: lt}}, "", &backend.Object{Size: size})
 }

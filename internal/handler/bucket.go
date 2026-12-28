@@ -2667,13 +2667,8 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		return
 	}
 	var config backend.LifecycleConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if xml.Unmarshal(body, &config) != nil {
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 		return
 	}
 	if strings.HasSuffix(bucketName, "--x-s3") {
@@ -2682,14 +2677,13 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 			return
 		}
 	}
+	if err := validateLifecycleXML(body, &config); err != nil {
+		backend.WriteDetailedError(w, 400, *err)
+		return
+	}
 	if !validateLifecycleRequest(w, r, &config) {
 		return
 	}
-	if code, message, ok := validateLifecycleConfiguration(&config); !ok {
-		backend.WriteError(w, http.StatusBadRequest, code, message)
-		return
-	}
-
 	if err := h.hooks.putBucketLifecycleConfiguration(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -2708,99 +2702,6 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
 	}
 	w.WriteHeader(http.StatusOK)
-}
-
-func validateLifecycleConfiguration(config *backend.LifecycleConfiguration) (string, string, bool) {
-	if config == nil {
-		return "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", false
-	}
-
-	seenIDs := make(map[string]struct{}, len(config.Rules))
-	for _, rule := range config.Rules {
-		if rule.Status != backend.LifecycleStatusEnabled &&
-			rule.Status != backend.LifecycleStatusDisabled {
-			return "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", false
-		}
-
-		if rule.ID != "" {
-			if len(rule.ID) > 255 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if _, exists := seenIDs[rule.ID]; exists {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			seenIDs[rule.ID] = struct{}{}
-		}
-
-		if rule.Expiration != nil {
-			if rule.Expiration.Days < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-
-			hasDate := strings.TrimSpace(rule.Expiration.Date) != ""
-			hasDays := rule.Expiration.Days > 0
-			hasDeleteMarkerOnly := rule.Expiration.ExpiredObjectDeleteMarker
-
-			if hasDeleteMarkerOnly {
-				if hasDays || hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-			} else {
-				if !hasDays && !hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-				if hasDays && hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-				if hasDate {
-					if _, err := parseLifecycleExpirationDate(rule.Expiration.Date); err != nil {
-						return "InvalidArgument", "Invalid argument", false
-					}
-				}
-			}
-		}
-
-		for _, transition := range rule.Transition {
-			hasDate := strings.TrimSpace(transition.Date) != ""
-			hasDays := transition.Days > 0
-			if transition.Days < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if !hasDate && !hasDays {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if hasDate && hasDays {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if strings.TrimSpace(transition.StorageClass) == "" {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if hasDate {
-				if _, err := parseLifecycleExpirationDate(transition.Date); err != nil {
-					return "InvalidArgument", "Invalid argument", false
-				}
-			}
-		}
-
-		for _, transition := range rule.NoncurrentVersionTransition {
-			if transition.NoncurrentDays <= 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if strings.TrimSpace(transition.StorageClass) == "" {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if transition.NewerNoncurrentVersions < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-		}
-
-		if rule.NoncurrentVersionExpiration != nil &&
-			rule.NoncurrentVersionExpiration.NoncurrentDays <= 0 {
-			return "InvalidArgument", "Invalid argument", false
-		}
-	}
-
-	return "", "", true
 }
 
 func parseLifecycleExpirationDate(value string) (time.Time, error) {
