@@ -130,8 +130,8 @@ func TestMultipartHandlers(t *testing.T) {
 			map[string]string{
 				"Authorization": authHeader("minis3-access-key"),
 				"x-amz-server-side-encryption-customer-algorithm": "AES256",
-				"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-				"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+				"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+				"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 			},
 		)
 		w := doRequest(

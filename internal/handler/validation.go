@@ -72,12 +72,7 @@ var validStorageClasses = map[string]bool{
 	"INTELLIGENT_TIERING": true,
 	"GLACIER":             true,
 	"DEEP_ARCHIVE":        true,
-	"OUTPOSTS":            true,
 	"GLACIER_IR":          true,
-	"SNOW":                true,
-	"EXPRESS_ONEZONE":     true,
-	"FSX_OPENZFS":         true,
-	"FSX_ONTAP":           true,
 }
 
 // validateStorageClass checks an x-amz-storage-class value; empty means the

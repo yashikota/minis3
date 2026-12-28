@@ -92,3 +92,30 @@ func TestAdditionalObjectChecksums(t *testing.T) {
 		requireS3ErrorCode(t, w, "BadDigest")
 	}
 }
+
+func TestPutAndCopyRejectInvalidWriteHeaders(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "write-headers")
+	mustPutObject(t, b, "write-headers", "source", "content")
+	for _, tc := range []struct{ name, value, code string }{
+		{"x-amz-object-lock-mode", "LOCK", "InvalidArgument"},
+		{"x-amz-object-lock-retain-until-date", "2001-02-03T12:00:00Z", "InvalidArgument"},
+		{"x-amz-object-lock-legal-hold", "UNSET", "InvalidArgument"},
+		{"x-amz-website-redirect-location", "invalid", "InvalidRedirectLocation"},
+		{"x-amz-storage-class", "EXPRESS_ONEZONE", "InvalidStorageClass"},
+		{encryptionHeader, "invalid", "InvalidArgument"},
+		{encryptionHeader + "-context", "W10=", "InvalidArgument"},
+		{encryptionHeader + "-bucket-key-enabled", "MAYBE", "InvalidArgument"},
+		{encryptionHeader + "-customer-algorithm", "AES128", "InvalidEncryptionAlgorithmError"},
+	} {
+		for _, copySource := range []string{"", "/write-headers/source"} {
+			w := doRequest(h, newRequest(http.MethodPut, "http://example.test/write-headers/destination", "", map[string]string{tc.name: tc.value, "x-amz-copy-source": copySource}))
+			requireStatus(t, w, http.StatusBadRequest)
+			requireS3ErrorCode(t, w, tc.code)
+			if _, err := b.GetObject("write-headers", "destination"); err == nil {
+				t.Fatalf("%s stored an object", tc.name)
+			}
+		}
+	}
+}
