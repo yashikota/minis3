@@ -1168,8 +1168,17 @@ func (h *Handler) checkAccessWithContext(
 
 	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
 
+	role, assumed := h.backend.RoleSession(accessKey)
+	for name, value := range role.Tags {
+		ctx.ConditionKeys["aws:principaltag/"+name] = []string{value}
+	}
+	if bucket.ABACEnabled {
+		for name, value := range bucket.Tags {
+			ctx.ConditionKeys["aws:resourcetag/"+strings.ToLower(name)] = []string{value}
+		}
+	}
 	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
-	if role, assumed := h.backend.RoleSession(accessKey); assumed {
+	if assumed {
 		identity := h.backend.RoleEffect(role, ctx)
 		if identity == backend.PolicyEffectDeny || effect == backend.PolicyEffectDeny {
 			return false

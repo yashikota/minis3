@@ -149,6 +149,27 @@ func evaluateConditionValues(
 	if !conditionKeySupportedForAction(condKey, ctx.Action) {
 		return false
 	}
+	// Single-valued IAM context keys may stand in for string policy values.
+	// Never expand a missing tag into an empty value that could grant access.
+	if op.kind == condString || op.kind == condStringIgnoreCase {
+		var resolved []string
+		for i, value := range condValues {
+			if !strings.HasPrefix(value, "${") || !strings.HasSuffix(value, "}") {
+				continue
+			}
+			keys, ok := lookupConditionKey(value[2:len(value)-1], ctx)
+			if !ok || len(keys) != 1 {
+				return false
+			}
+			if resolved == nil {
+				resolved = append([]string(nil), condValues...)
+			}
+			resolved[i] = keys[0]
+		}
+		if resolved != nil {
+			condValues = resolved
+		}
+	}
 	requestValues, present := lookupConditionKey(condKey, ctx)
 	return op.evaluate(requestValues, present, condValues)
 }

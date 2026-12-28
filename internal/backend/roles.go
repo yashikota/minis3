@@ -22,6 +22,7 @@ type RoleSession struct {
 	AccessKeyId, SecretAccessKey, SessionToken string
 	Expiration                                 time.Time
 	RoleARN, RoleID, Account, SessionName      string
+	Tags                                       map[string]string
 }
 
 var (
@@ -143,7 +144,7 @@ func (b *Backend) SetRolePolicy(account, name, policy string, document *string) 
 func (b *Backend) AssumeRole(
 	caller *PolicyPrincipal,
 	arn, name string,
-	seconds int,
+	seconds int, tags map[string]string,
 ) (RoleSession, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -161,6 +162,16 @@ func (b *Backend) AssumeRole(
 	if EvaluateBucketPolicyAccess(role.AssumeRolePolicyDocument, ctx) != PolicyEffectAllow {
 		return RoleSession{}, ErrAssumeRoleDenied
 	}
+	if len(tags) > 0 {
+		ctx.Action = "sts:TagSession"
+		ctx.ConditionKeys = make(map[string][]string)
+		for k, v := range tags {
+			ctx.ConditionKeys["aws:requesttag/"+strings.ToLower(k)] = []string{v}
+		}
+		if EvaluateBucketPolicyAccess(role.AssumeRolePolicyDocument, ctx) != PolicyEffectAllow {
+			return RoleSession{}, ErrAssumeRoleDenied
+		}
+	}
 	random := make([]byte, 72)
 	_, _ = rand.Read(random)
 	now := time.Now().UTC()
@@ -173,6 +184,7 @@ func (b *Backend) AssumeRole(
 		RoleID:          role.RoleId,
 		Account:         caller.AccountID,
 		SessionName:     name,
+		Tags:            maps.Clone(tags),
 	}
 	for id, old := range b.roleSessions {
 		if !now.Before(old.Expiration) {
@@ -180,6 +192,7 @@ func (b *Backend) AssumeRole(
 		}
 	}
 	b.roleSessions[s.AccessKeyId] = s
+	s.Tags = maps.Clone(s.Tags)
 	return s, nil
 }
 
@@ -187,6 +200,7 @@ func (b *Backend) RoleSession(id string) (RoleSession, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	s, ok := b.roleSessions[id]
+	s.Tags = maps.Clone(s.Tags)
 	return s, ok && time.Now().Before(s.Expiration)
 }
 
