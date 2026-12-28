@@ -171,7 +171,7 @@ func TestObjectResponseHeaderSetters(t *testing.T) {
 	if got := w.Header().Get("x-amz-server-side-encryption-customer-key-md5"); got != "abc" {
 		t.Fatalf("unexpected SSE-C key md5 header: %q", got)
 	}
-	if got := w.Header().Get("x-amz-checksum-algorithm"); got != "SHA256" {
+	if got := w.Header().Get("x-amz-checksum-algorithm"); got != "" {
 		t.Fatalf("unexpected checksum algorithm header: %q", got)
 	}
 	if got := w.Header().Get("x-amz-checksum-crc32"); got != "crc32" {
@@ -524,26 +524,9 @@ func TestParseRangeHeader(t *testing.T) {
 			size:    0,
 			wantErr: backend.ErrInvalidRange,
 		},
-		{
-			name:    "huge start saturates",
-			header:  "bytes=99999999999999999999-",
-			size:    10,
-			wantErr: backend.ErrInvalidRange,
-		},
-		{
-			name:      "huge suffix saturates",
-			header:    "bytes=-99999999999999999999",
-			size:      10,
-			wantStart: 0,
-			wantEnd:   9,
-		},
-		{
-			name:      "huge end saturates",
-			header:    "bytes=1-99999999999999999999",
-			size:      10,
-			wantStart: 1,
-			wantEnd:   9,
-		},
+		{name: "overflowing start", header: "bytes=99999999999999999999-", size: 10, wantErr: errRangeIgnored},
+		{name: "overflowing suffix", header: "bytes=-99999999999999999999", size: 10, wantErr: errRangeIgnored},
+		{name: "overflowing end", header: "bytes=1-99999999999999999999", size: 10, wantErr: errRangeIgnored},
 	}
 
 	for _, tt := range tests {

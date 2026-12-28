@@ -50,6 +50,7 @@ type ListBucketsResult struct {
 }
 
 type CopyObjectResult struct {
+	GetObjectAttributesChecksum
 	XMLName      xml.Name `xml:"CopyObjectResult"`
 	ETag         string   `xml:"ETag"`
 	LastModified string   `xml:"LastModified"`
