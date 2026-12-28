@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -96,12 +95,7 @@ func (c directoryConfiguration) validate(zone string) string {
 }
 
 func (h *Handler) directoryARN(b *backend.Bucket) string {
-	return fmt.Sprintf(
-		"arn:aws:s3express:%s:%s:bucket/%s",
-		b.Location,
-		h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID,
-		b.Name,
-	)
+	return b.DirectoryARN(h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID)
 }
 
 func (h *Handler) createDirectoryBucket(

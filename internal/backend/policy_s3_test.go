@@ -44,3 +44,25 @@ func TestFixedRoleSessionPolicyPublic(t *testing.T) {
 		t.Fatal("only a fixed role ID with required condition may restrict all sessions")
 	}
 }
+
+func TestDirectoryPolicyRequiresSessionActionAndBucketARN(t *testing.T) {
+	t.Parallel()
+	b := New()
+	const name = "finance--use1-az1--x-s3"
+	if err := b.CreateDirectoryBucket(name, "use1-az1", "us-east-1", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	const doc = `{"Statement":[{"Effect":"Allow","Principal":{"AWS":"000000000000"},"Action":"s3express:CreateSession","Resource":"arn:aws:s3express:us-east-1:000000000000:bucket/finance--use1-az1--x-s3"}]}`
+	if err := b.PutS3BucketPolicy(name, doc, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []struct{ from, to string }{{"s3express:CreateSession", "s3:GetObject"}, {"us-east-1", "us-west-2"}, {name, "other--use1-az1--x-s3"}} {
+		err := b.PutS3BucketPolicy(name, strings.Replace(doc, change.from, change.to, 1), false)
+		if !errors.Is(err, ErrMalformedPolicy) {
+			t.Errorf("unexpected result for %s: %v", change.to, err)
+		}
+	}
+	if got, err := b.GetBucketPolicy(name); err != nil || got != doc {
+		t.Fatalf("stored policy changed: %s, %v", got, err)
+	}
+}

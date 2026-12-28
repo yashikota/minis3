@@ -68,3 +68,34 @@ func TestObjectDeleteSubresourcesPreserveData(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeleteObjectsValidationAndQuietErrors(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "batch-keys")
+	mustPutObject(t, b, "batch-keys", "existing", "value")
+	const target = "http://example.test/batch-keys?delete"
+	for _, tc := range []struct{ xml, code string }{
+		{"<VersionId>missing</VersionId>", "MalformedXML"},
+		{"<Key>" + strings.Repeat("á", 513) + "</Key>", "KeyTooLongError"},
+		{"<Key>bad\vkey</Key>", "MalformedXML"},
+	} {
+		body := "<Delete><Object><Key>existing</Key></Object><Object>" + tc.xml + "</Object></Delete>"
+		w := doRequest(h, newRequest("POST", target, body, nil))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, tc.code)
+		if _, err := b.GetObject("batch-keys", "existing"); err != nil {
+			t.Fatalf("partial mutation on %s: %v", tc.code, err)
+		}
+	}
+	body := "<Delete><Quiet>true</Quiet><Object><Key>existing</Key><VersionId>bogus</VersionId></Object><Object><Key>absent</Key></Object></Delete>"
+	w := doRequest(h, newRequest("POST", target, body, nil))
+	requireStatus(t, w, 200)
+	if !strings.Contains(w.Body.String(), "<Code>NoSuchVersion</Code>") ||
+		strings.Contains(w.Body.String(), "<Deleted>") {
+		t.Fatal(w.Body.String())
+	}
+	if _, err := b.GetObject("batch-keys", "existing"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -930,6 +930,9 @@ func (b *Backend) DeleteObjects(
 					found = true
 					foundObj = v
 					result.DeleteMarker = v.IsDeleteMarker
+					if v.IsDeleteMarker {
+						result.DeleteMarkerVersionId = v.VersionId
+					}
 				} else {
 					newVersions = append(newVersions, v)
 				}

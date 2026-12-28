@@ -376,7 +376,7 @@ func TestHandleObjectDeleteAdditionalBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodDelete,
-				"http://example.test/delete-branches/k?versionId=missing",
+				"http://example.test/delete-branches/k?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),

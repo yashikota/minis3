@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
+	"unicode/utf8"
 
 	"github.com/yashikota/minis3/internal/backend"
 )
@@ -1492,6 +1492,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 	case http.MethodDelete:
 		versionId := r.URL.Query().Get("versionId")
+		if !h.options.Ceph && !validRequestedVersion(w, r, versionId) {
+			return
+		}
 		if versionId != "" && !h.mfaDeleteSatisfied(r, bucketName) {
 			backend.WriteError(
 				w,
@@ -1588,12 +1591,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 }
 
 func containsUnreadableURIKeyRune(key string) bool {
-	for _, r := range key {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
+	// Percent-encoded object keys can contain controls such as tab and LF.
+	// XML 1.0 applies its own character restrictions to DeleteObjects.
+	return strings.IndexByte(key, 0) >= 0 || !utf8.ValidString(key)
 }
 
 func (h *Handler) existingObjectTagsForPolicy(
@@ -1647,46 +1647,9 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 
-	var deleteReq backend.DeleteRequest
-	if err := xml.Unmarshal(body, &deleteReq); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
+	deleteReq, ok := h.decodeDeleteRequest(w, r, bucketName, body)
+	if !ok {
 		return
-	}
-
-	if len(deleteReq.Objects) == 0 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
-		return
-	}
-	if len(deleteReq.Objects) > 1000 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema",
-		)
-		return
-	}
-	// An entry without a key rejects the whole request: nothing is deleted.
-	for _, obj := range deleteReq.Objects {
-		if obj.Key == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"UserKeyMustBeSpecified",
-				"User key must be specified.",
-			)
-			return
-		}
 	}
 	loggedKeys := make([]string, 0, len(deleteReq.Objects))
 	for _, obj := range deleteReq.Objects {
@@ -1714,7 +1677,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 
 	// Each key is authorized on its own, like a single DeleteObject; denied
 	// keys fail individually with AccessDenied.
-	var accessDenied []backend.DeleteError
+	var failures []backend.DeleteError
 	authorized := deleteReq.Objects[:0:0]
 	bypassGovernance := strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true")
 	for _, obj := range deleteReq.Objects {
@@ -1725,8 +1688,8 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		if !h.checkAccessWithContext(r, bucketName, action, obj.Key, backend.PolicyEvalContext{
 			ExistingObjectTags: h.existingObjectTagsForPolicy(bucketName, obj.Key, obj.VersionId),
 		}) {
-			accessDenied = append(
-				accessDenied,
+			failures = append(
+				failures,
 				backend.DeleteError{
 					Key:       obj.Key,
 					VersionId: obj.VersionId,
@@ -1736,9 +1699,37 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 			)
 			continue
 		}
+		if !h.options.Ceph && !backend.ValidVersionID(obj.VersionId) {
+			failures = append(
+				failures,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "NoSuchVersion",
+					Message:   "The specified version does not exist.",
+				},
+			)
+			continue
+		}
+		if bypassGovernance &&
+			!h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", obj.Key) {
+			failures = append(
+				failures,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "AccessDenied",
+					Message: h.operationDenial(
+						r,
+						bucketName,
+						"s3:BypassGovernanceRetention",
+						obj.Key,
+					),
+				},
+			)
+			continue
+		}
 		authorized = append(authorized, obj)
-		bypassGovernance = bypassGovernance &&
-			h.checkAccess(r, bucketName, "s3:BypassGovernanceRetention", obj.Key)
 	}
 	deleteReq.Objects = authorized
 
@@ -1756,7 +1747,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	resp := backend.DeleteResult{
 		Xmlns: backend.S3Xmlns,
 	}
-	resp.Errors = accessDenied
+	resp.Errors = failures
 	for _, obj := range mfaDenied {
 		resp.Errors = append(resp.Errors, backend.DeleteError{
 			Key:       obj.Key,
@@ -2962,4 +2953,69 @@ func (h *Handler) taggingFailure(w http.ResponseWriter, r *http.Request, id stri
 		}
 	}
 	h.writeObjectTaggingError(w, err)
+}
+
+// Validate the entire document before authorizing or deleting any entries.
+// An absent Key violates the schema, while an empty Key is a distinct error.
+func (h *Handler) decodeDeleteRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	bucket string,
+	body []byte,
+) (backend.DeleteRequest, bool) {
+	var doc struct {
+		XMLName xml.Name `xml:"Delete"`
+		Quiet   string
+		Objects []struct {
+			backend.ObjectIdentifier
+			Keys []string `xml:"Key"`
+		} `xml:"Object"`
+	}
+	var req backend.DeleteRequest
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Objects) == 0 || len(doc.Objects) > 1000 {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return req, false
+	}
+	req.Quiet = strings.EqualFold(doc.Quiet, "true")
+	directory := strings.HasSuffix(bucket, "--x-s3")
+	for _, item := range doc.Objects {
+		obj := item.ObjectIdentifier
+		if len(item.Keys) != 1 ||
+			!directory && !h.options.Ceph && (obj.LastModifiedTime != "" || obj.Size != nil) {
+			backend.WriteDetailedError(w, 400, *malformedConfig)
+			return req, false
+		}
+		obj.Key = item.Keys[0]
+		if obj.Key == "" {
+			backend.WriteError(w, 400, "UserKeyMustBeSpecified", "User key must be specified.")
+			return req, false
+		}
+		if len(obj.Key) > 1024 {
+			backend.WriteDetailedError(
+				w,
+				400,
+				backend.ErrorResponse{
+					Code:           "KeyTooLongError",
+					Message:        "Your key is too long",
+					Size:           len(obj.Key),
+					MaxSizeAllowed: 1024,
+				},
+			)
+			return req, false
+		}
+		req.Objects = append(req.Objects, obj)
+	}
+	const header = "x-amz-bypass-governance-retention"
+	if !h.options.Ceph && strings.EqualFold(r.Header.Get(header), "true") {
+		if b, exists := h.backend.GetBucket(bucket); exists && !b.ObjectLockEnabled {
+			backend.WriteInvalidArgument(
+				w,
+				header,
+				nil,
+				header+" is only applicable to Object Lock enabled buckets.",
+			)
+			return req, false
+		}
+	}
+	return req, true
 }

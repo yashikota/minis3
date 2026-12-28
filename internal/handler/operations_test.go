@@ -280,7 +280,7 @@ var operationRoutes = []operationRoute{
 	{method: "DELETE", target: "/obj", op: "DeleteObject"},
 	{method: "DELETE", target: "/obj?versionId={vid}", op: "DeleteObject"},
 	{method: "PATCH", target: "/obj", op: ""},
-	{method: "GET", target: "/bad%01key", op: ""},
+	{method: "GET", target: "/bad%00key", op: ""},
 }
 
 // wantOperationActions is the IAM action of each operation, and of its
