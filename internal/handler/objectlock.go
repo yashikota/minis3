@@ -93,6 +93,15 @@ func (h *Handler) handlePutObjectLockConfiguration(
 			n    *int
 		}{{"Days", fields.Days}, {"Years", fields.Years}} {
 			if unit.n != nil && *unit.n <= 0 {
+				if h.options.Ceph {
+					backend.WriteError(
+						w,
+						400,
+						"InvalidRetentionPeriod",
+						"Default retention period must be a positive integer value.",
+					)
+					return
+				}
 				v := strconv.Itoa(*unit.n)
 				invalidObjectArgument(
 					w,
@@ -173,12 +182,13 @@ func (h *Handler) writeLockXML(w http.ResponseWriter, doc any) {
 }
 
 func writeLockError(w http.ResponseWriter, r *http.Request, err error) {
+	var marker *backend.LockDeleteMarkerError
 	switch {
 	case errors.Is(err, backend.ErrBucketNotFound):
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
-	case errors.Is(err, backend.ErrLockDeleteMarker):
+	case errors.As(err, &marker):
 		w.Header().Set("x-amz-delete-marker", "true")
-		if id := r.URL.Query().Get("versionId"); id != "" {
+		if id := marker.VersionID; id != "" {
 			w.Header().Set("x-amz-version-id", id)
 		}
 		backend.WriteDetailedError(

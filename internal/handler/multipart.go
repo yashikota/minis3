@@ -252,21 +252,7 @@ func (h *Handler) handleCreateMultipartUpload(
 		ContentLanguage:         r.Header.Get("Content-Language"),
 		ContentDisposition:      r.Header.Get("Content-Disposition"),
 	}
-	var metadataBytes int
-	for k, v := range opts.Metadata {
-		metadataBytes += len(k) + len(v)
-	}
-	if metadataBytes > 2048 {
-		backend.WriteDetailedError(
-			w,
-			400,
-			backend.ErrorResponse{
-				Code:           "MetadataTooLarge",
-				Message:        "Your metadata headers exceed the maximum allowed metadata size",
-				Size:           metadataBytes,
-				MaxSizeAllowed: 2048,
-			},
-		)
+	if !validateMetadata(w, opts.Metadata) {
 		return
 	}
 	acl := h.newObjectACL(w, r, bucketName, key)

@@ -648,3 +648,47 @@ func TestSSECReadKeyValidation(t *testing.T) {
 		requireS3ErrorCode(t, w, "InvalidArgument")
 	}
 }
+
+func TestWriteHeaderValidation(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateObjectLockBucket(t, b, "headers-test")
+	b.SetBucketOwner("headers-test", "minis3-access-key")
+	for _, tc := range []struct {
+		name, value, code string
+		status            int
+	}{
+		{"x-amz-meta-k", strings.Repeat("a", 2047), "", 200},
+		{"x-amz-meta-k", strings.Repeat("a", 2048), "MetadataTooLarge", 400},
+		{"x-amz-object-lock-legal-hold", "ON", "InvalidRequest", 400},
+		{"x-amz-sdk-checksum-algorithm", "SHA512", "InvalidRequest", 400},
+		{"If-None-Match", `"tag"`, "NotImplemented", 501},
+	} {
+		key := tc.name + strconv.Itoa(tc.status)
+		w := doRequest(
+			h,
+			newRequest(
+				"PUT",
+				"http://example.test/headers-test/"+key,
+				"data",
+				map[string]string{
+					tc.name:         tc.value,
+					"Authorization": authHeader("minis3-access-key"),
+				},
+			),
+		)
+		requireStatus(t, w, tc.status)
+		if tc.code != "" {
+			requireS3ErrorCode(t, w, tc.code)
+			if _, err := b.GetObject(
+				"headers-test",
+				key,
+			); !errors.Is(
+				err,
+				backend.ErrObjectNotFound,
+			) {
+				t.Fatalf("refused upload %s: %v", key, err)
+			}
+		}
+	}
+}

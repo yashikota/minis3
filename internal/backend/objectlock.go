@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"fmt"
 	"time"
 )
 
@@ -132,7 +131,7 @@ func (b *Backend) GetObjectRetention(
 		retention.EventHoldDuration = &duration
 	}
 	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
-		retention.RetainUntilDate = until.Format(time.RFC3339)
+		retention.RetainUntilDate = until.Format(time.RFC3339Nano)
 	}
 
 	return retention, nil
@@ -355,7 +354,10 @@ func (b *Backend) CreateBucketWithObjectLock(name string) error {
 	return nil
 }
 
-var ErrLockDeleteMarker = fmt.Errorf("delete marker: %w", ErrObjectNotFound)
+type LockDeleteMarkerError struct{ VersionID string }
+
+func (e *LockDeleteMarkerError) Error() string { return "delete marker: " + ErrObjectNotFound.Error() }
+func (e *LockDeleteMarkerError) Unwrap() error { return ErrObjectNotFound }
 
 // lockTargetLocked shares version resolution across retention and legal holds.
 // The caller must hold the backend lock.
@@ -375,7 +377,7 @@ func (b *Backend) lockTargetLocked(bucketName, key, versionID string) (*Object, 
 		return nil, err
 	}
 	if obj.IsDeleteMarker {
-		return nil, ErrLockDeleteMarker
+		return nil, &LockDeleteMarkerError{VersionID: obj.VersionId}
 	}
 	return obj, nil
 }

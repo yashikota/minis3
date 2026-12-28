@@ -29,7 +29,7 @@ type destination struct {
 	ready       chan struct{}
 }
 
-func (b *Backend) CreateDestination(arn string, attrs, tags map[string]string) {
+func (b *Backend) CreateDestination(arn string, attrs, tags map[string]string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.destinations == nil {
@@ -44,7 +44,9 @@ func (b *Backend) CreateDestination(arn string, attrs, tags map[string]string) {
 		maps.Copy(d.attrs, attrs)
 		maps.Copy(d.tags, tags)
 		b.destinations[arn] = d
+		return true
 	}
+	return false
 }
 
 func (b *Backend) DeleteDestination(arn string) {
@@ -146,7 +148,16 @@ func (b *Backend) canPublishLocked(bucket *Bucket, arn string) bool {
 		return false
 	}
 	action := "sqs:SendMessage"
-	if strings.HasPrefix(arn, "arn:aws:sns:") {
+	if strings.HasPrefix(arn, "arn:aws:lambda:") {
+		region := bucket.Location
+		if region == "" {
+			region = "us-east-1"
+		}
+		if !strings.HasPrefix(arn, "arn:aws:lambda:"+region+":") {
+			return false
+		}
+		action = "lambda:InvokeFunction"
+	} else if strings.HasPrefix(arn, "arn:aws:sns:") {
 		action = "sns:Publish"
 	}
 	account := PrincipalForAccessKey(bucket.OwnerAccessKey).AccountID
@@ -211,7 +222,8 @@ func (b *Backend) notifyLocked(bucket *Bucket, obj *Object, event string) {
 		return
 	}
 	for _, rule := range bucket.Notifications {
-		if !strings.HasPrefix(rule.Destination, "arn:aws:sqs:") ||
+		// Lambda records stay in the local destination inbox. No code is run.
+		if (!strings.HasPrefix(rule.Destination, "arn:aws:sqs:") && !strings.HasPrefix(rule.Destination, "arn:aws:lambda:")) ||
 			!strings.HasPrefix(obj.Key, rule.Prefix) ||
 			!strings.HasSuffix(obj.Key, rule.Suffix) {
 			continue

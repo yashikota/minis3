@@ -403,6 +403,11 @@ func (b *Backend) PutObject(
 		return nil, ErrBadDigest
 	}
 
+	if opts.WriteOffset != nil {
+		if err := obj.appendAtOffset(bucket, *opts.WriteOffset); err != nil {
+			return nil, err
+		}
+	}
 	if err := obj.applyWriteLock(
 		bucket,
 		opts.RetentionMode,
@@ -1479,5 +1484,46 @@ func checkWriteConditions(bucket *Bucket, key, ifMatch, ifNoneMatch string) erro
 	if ifNoneMatch != "" && dst != nil && MatchesETag(ifNoneMatch, dst.ETag) {
 		return ErrPreconditionFailed
 	}
+	return nil
+}
+
+// appendAtOffset runs under the bucket write lock, after validating the
+// checksum of the incoming bytes and before publishing the new object.
+func (obj *Object) appendAtOffset(bucket *Bucket, offset int64) error {
+	if bucket.DirectoryZone == "" {
+		return ErrInvalidWriteOffset
+	}
+	current := bucket.Objects[obj.Key].getCurrentVisibleVersion()
+	obj.AppendParts = 1
+	if current == nil {
+		if offset != 0 {
+			return ErrInvalidWriteOffset
+		}
+		return nil
+	}
+	if offset != current.Size {
+		return ErrInvalidWriteOffset
+	}
+	if current.ServerSideEncryption != obj.ServerSideEncryption ||
+		current.SSEKMSKeyId != obj.SSEKMSKeyId {
+		return ErrEncryptionMismatch
+	}
+	obj.AppendParts += max(1, current.AppendParts, len(current.Parts))
+	if obj.AppendParts > 10000 {
+		return ErrTooManyParts
+	}
+	obj.Data = append(current.Data[:len(current.Data):len(current.Data)], obj.Data...)
+	obj.Size = int64(len(obj.Data))
+	obj.Metadata = current.Metadata
+	obj.ContentType = current.ContentType
+	obj.CacheControl = current.CacheControl
+	obj.ContentDisposition = current.ContentDisposition
+	obj.ContentEncoding = current.ContentEncoding
+	obj.ContentLanguage = current.ContentLanguage
+	obj.Expires = current.Expires
+	if obj.SSEKMSKeyId == "" {
+		obj.ETag = fmt.Sprintf("\"%x\"", md5.Sum(obj.Data))
+	}
+	obj.setFullChecksum(obj.ChecksumAlgorithm)
 	return nil
 }
