@@ -781,13 +781,16 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		if requestedOwnership == "" {
 			requestedOwnership = backend.ObjectOwnershipBucketOwnerEnforced
+			if h.options.LegacyBucketDefaults {
+				requestedOwnership = backend.ObjectOwnershipObjectWriter
+			}
 		}
 		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced && (headerACL != nil || r.Header.Get("x-amz-acl") != "" && r.Header.Get("x-amz-acl") != "private") {
 			backend.WriteError(w, 400, "InvalidBucketAclWithObjectOwnership", "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting")
 			return
 		}
 		err := h.hooks.createBucket(h, bucketName, backend.CreateBucketOptions{
-			Owner: requestAccessKey, Location: locationConstraint, Tags: tags, ACL: requestedACL, Ownership: requestedOwnership,
+			LegacyPublicAccess: h.options.LegacyBucketDefaults, Owner: requestAccessKey, Location: locationConstraint, Tags: tags, ACL: requestedACL, Ownership: requestedOwnership,
 			ObjectLock: r.Header.Get("x-amz-bucket-object-lock-enabled") == "true",
 		})
 		if err != nil {
