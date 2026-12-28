@@ -4,7 +4,9 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"hash/crc32"
 	"hash/crc64"
@@ -12,6 +14,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/cespare/xxhash/v2"
+	"github.com/zeebo/xxh3"
 )
 
 // Inverted NVME polynomial value used by Go's crc64 implementation.
@@ -114,6 +119,19 @@ func checksumForAlgorithm(algorithm string, data []byte) (string, bool) {
 	case "SHA1":
 		sum := sha1.Sum(data)
 		return base64.StdEncoding.EncodeToString(sum[:]), true
+	case "MD5":
+		sum := md5.Sum(data)
+		return base64.StdEncoding.EncodeToString(sum[:]), true
+	case "XXHASH64":
+		return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint64(nil, xxhash.Sum64(data))), true
+	case "XXHASH3":
+		return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint64(nil, xxh3.Hash(data))), true
+	case "XXHASH128":
+		sum := xxh3.Hash128(data).Bytes()
+		return base64.StdEncoding.EncodeToString(sum[:]), true
+	case "SHA512":
+		sum := sha512.Sum512(data)
+		return base64.StdEncoding.EncodeToString(sum[:]), true
 	case "SHA256":
 		sum := sha256.Sum256(data)
 		return base64.StdEncoding.EncodeToString(sum[:]), true
@@ -138,6 +156,16 @@ func providedChecksumForPut(algorithm string, opts PutObjectOptions) string {
 		return opts.ChecksumCRC64NVME
 	case "SHA1":
 		return opts.ChecksumSHA1
+	case "MD5":
+		return opts.ChecksumMD5
+	case "XXHASH3":
+		return opts.ChecksumXXHASH3
+	case "XXHASH64":
+		return opts.ChecksumXXHASH64
+	case "XXHASH128":
+		return opts.ChecksumXXHASH128
+	case "SHA512":
+		return opts.ChecksumSHA512
 	case "SHA256":
 		return opts.ChecksumSHA256
 	default:
@@ -261,6 +289,16 @@ func (obj *Object) setFullChecksum(algorithm string) string {
 		obj.ChecksumCRC64NVME = value
 	case "SHA1":
 		obj.ChecksumSHA1 = value
+	case "MD5":
+		obj.ChecksumMD5 = value
+	case "XXHASH3":
+		obj.ChecksumXXHASH3 = value
+	case "XXHASH64":
+		obj.ChecksumXXHASH64 = value
+	case "XXHASH128":
+		obj.ChecksumXXHASH128 = value
+	case "SHA512":
+		obj.ChecksumSHA512 = value
 	case "SHA256":
 		obj.ChecksumSHA256 = value
 	}

@@ -65,3 +65,30 @@ func TestDeleteObjectsIntegrityBeforeMutation(t *testing.T) {
 		}
 	}
 }
+
+func TestAdditionalObjectChecksums(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "checksum-test")
+	const url = "http://example.test/checksum-test/key"
+	for algorithm, want := range map[string]string{
+		"MD5":      "XUFAKrxLKna5cZ2REBfFkg==",
+		"XXHASH64": "JseCfYifbaM=", "XXHASH3": "lVXoVVxi3P0=", "XXHASH128": "tenBrQcbPn/Hec+qXlI4GA==",
+		"SHA512": "m3HSJL1i83hdltRq0+o9czGb+8KJDKra4t/3JRlnPKcjI8PZm6XBHXx6zG4UuMXaDEZjR1wuXDre9G9zvN7AQw==",
+	} {
+		header := "x-amz-checksum-" + strings.ToLower(algorithm)
+		w := doRequest(h, newRequest(http.MethodPut, url, "hello", map[string]string{header: want}))
+		requireStatus(t, w, http.StatusOK)
+		if w.Header().Get(header) != want {
+			t.Fatal(w.Header())
+		}
+		w = doRequest(h, newRequest(http.MethodGet, url+"?attributes", "", map[string]string{"x-amz-object-attributes": "Checksum"}))
+		requireStatus(t, w, http.StatusOK)
+		if !strings.Contains(w.Body.String(), "<Checksum"+algorithm+">"+want+"<") {
+			t.Fatal(w.Body.String())
+		}
+		w = doRequest(h, newRequest(http.MethodPut, url, "different", map[string]string{header: want}))
+		requireStatus(t, w, http.StatusBadRequest)
+		requireS3ErrorCode(t, w, "BadDigest")
+	}
+}

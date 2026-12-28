@@ -3,14 +3,10 @@ package handler
 import (
 	"context"
 	"crypto/md5"
-	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash/crc32"
-	"hash/crc64"
 	"math"
 	"net/http"
 	"net/url"
@@ -436,6 +432,21 @@ func setChecksumResponseHeaders(w http.ResponseWriter, obj *backend.Object) {
 	if obj.ChecksumSHA1 != "" {
 		w.Header().Set("x-amz-checksum-sha1", obj.ChecksumSHA1)
 	}
+	if obj.ChecksumMD5 != "" {
+		w.Header().Set("x-amz-checksum-md5", obj.ChecksumMD5)
+	}
+	if obj.ChecksumXXHASH3 != "" {
+		w.Header().Set("x-amz-checksum-xxhash3", obj.ChecksumXXHASH3)
+	}
+	if obj.ChecksumXXHASH64 != "" {
+		w.Header().Set("x-amz-checksum-xxhash64", obj.ChecksumXXHASH64)
+	}
+	if obj.ChecksumXXHASH128 != "" {
+		w.Header().Set("x-amz-checksum-xxhash128", obj.ChecksumXXHASH128)
+	}
+	if obj.ChecksumSHA512 != "" {
+		w.Header().Set("x-amz-checksum-sha512", obj.ChecksumSHA512)
+	}
 	if obj.ChecksumSHA256 != "" {
 		w.Header().Set("x-amz-checksum-sha256", obj.ChecksumSHA256)
 	}
@@ -467,6 +478,21 @@ func setPartChecksumResponseHeaders(
 	if part.ChecksumSHA1 != "" {
 		w.Header().Set("x-amz-checksum-sha1", part.ChecksumSHA1)
 	}
+	if part.ChecksumMD5 != "" {
+		w.Header().Set("x-amz-checksum-md5", part.ChecksumMD5)
+	}
+	if part.ChecksumXXHASH3 != "" {
+		w.Header().Set("x-amz-checksum-xxhash3", part.ChecksumXXHASH3)
+	}
+	if part.ChecksumXXHASH64 != "" {
+		w.Header().Set("x-amz-checksum-xxhash64", part.ChecksumXXHASH64)
+	}
+	if part.ChecksumXXHASH128 != "" {
+		w.Header().Set("x-amz-checksum-xxhash128", part.ChecksumXXHASH128)
+	}
+	if part.ChecksumSHA512 != "" {
+		w.Header().Set("x-amz-checksum-sha512", part.ChecksumSHA512)
+	}
 	if part.ChecksumSHA256 != "" {
 		w.Header().Set("x-amz-checksum-sha256", part.ChecksumSHA256)
 	}
@@ -475,21 +501,14 @@ func setPartChecksumResponseHeaders(
 // inferChecksumAlgorithmFromTrailer infers the checksum algorithm from the x-amz-trailer header value.
 // The trailer header contains the name of the trailing header, e.g. "x-amz-checksum-crc32c".
 func inferChecksumAlgorithmFromTrailer(trailer string) string {
-	trailer = strings.ToLower(strings.TrimSpace(trailer))
-	switch {
-	case strings.Contains(trailer, "checksum-crc32c"):
-		return "CRC32C"
-	case strings.Contains(trailer, "checksum-crc32"):
-		return "CRC32"
-	case strings.Contains(trailer, "checksum-crc64nvme"):
-		return "CRC64NVME"
-	case strings.Contains(trailer, "checksum-sha1"):
-		return "SHA1"
-	case strings.Contains(trailer, "checksum-sha256"):
-		return "SHA256"
-	default:
-		return ""
+	for _, name := range strings.Split(trailer, ",") {
+		for _, c := range checksumHeaders {
+			if strings.EqualFold(strings.TrimSpace(name), c.header) {
+				return c.algorithm
+			}
+		}
 	}
+	return ""
 }
 
 // getPartData returns the data slice and size for a specific part number of a multipart object.
@@ -686,29 +705,28 @@ func evaluateDeletePreconditions(
 
 func computePartChecksums(data []byte, algorithm string) backend.GetObjectAttributesPartItem {
 	item := backend.GetObjectAttributesPartItem{}
+	value, _ := backend.ComputeChecksumBase64(algorithm, data)
 	switch strings.ToUpper(algorithm) {
 	case "CRC32":
-		h := crc32.NewIEEE()
-		_, _ = h.Write(data)
-		item.ChecksumCRC32 = base64.StdEncoding.EncodeToString(h.Sum(nil))
+		item.ChecksumCRC32 = value
 	case "CRC32C":
-		h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-		_, _ = h.Write(data)
-		item.ChecksumCRC32C = base64.StdEncoding.EncodeToString(h.Sum(nil))
+		item.ChecksumCRC32C = value
 	case "CRC64NVME":
-		table := crc64.MakeTable(crc64NVME)
-		sum := crc64.Checksum(data, table)
-		buf := []byte{
-			byte(sum >> 56), byte(sum >> 48), byte(sum >> 40), byte(sum >> 32),
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		}
-		item.ChecksumCRC64NVME = base64.StdEncoding.EncodeToString(buf)
+		item.ChecksumCRC64NVME = value
 	case "SHA1":
-		sum := sha1.Sum(data)
-		item.ChecksumSHA1 = base64.StdEncoding.EncodeToString(sum[:])
+		item.ChecksumSHA1 = value
 	case "SHA256":
-		sum := sha256.Sum256(data)
-		item.ChecksumSHA256 = base64.StdEncoding.EncodeToString(sum[:])
+		item.ChecksumSHA256 = value
+	case "MD5":
+		item.ChecksumMD5 = value
+	case "XXHASH3":
+		item.ChecksumXXHASH3 = value
+	case "XXHASH64":
+		item.ChecksumXXHASH64 = value
+	case "XXHASH128":
+		item.ChecksumXXHASH128 = value
+	case "SHA512":
+		item.ChecksumSHA512 = value
 	}
 	return item
 }
@@ -1704,18 +1722,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	}
 	defer func() { _ = r.Body.Close() }()
 
-	if values, present := r.Header["Content-Md5"]; present && len(values) > 0 {
-		if code, msg := validateContentMD5(values[0], body); code != "" {
-			backend.WriteError(w, http.StatusBadRequest, code, msg)
-			return
-		}
-	}
-	if _, code, msg := objectChecksumAlgorithm(r.Header, nil); code != "" {
-		backend.WriteError(w, http.StatusBadRequest, code, msg)
-		return
-	}
-	if code, msg := verifyChecksums(r.Header, nil, body); code != "" {
-		backend.WriteError(w, http.StatusBadRequest, code, msg)
+	if !validateObjectPayload(w, r, body) {
 		return
 	}
 
@@ -2856,6 +2863,21 @@ func (h *Handler) handleGetObjectAttributes(
 			if p.ChecksumSHA1 != "" {
 				checksumItem.ChecksumSHA1 = p.ChecksumSHA1
 			}
+			if p.ChecksumMD5 != "" {
+				checksumItem.ChecksumMD5 = p.ChecksumMD5
+			}
+			if p.ChecksumXXHASH3 != "" {
+				checksumItem.ChecksumXXHASH3 = p.ChecksumXXHASH3
+			}
+			if p.ChecksumXXHASH64 != "" {
+				checksumItem.ChecksumXXHASH64 = p.ChecksumXXHASH64
+			}
+			if p.ChecksumXXHASH128 != "" {
+				checksumItem.ChecksumXXHASH128 = p.ChecksumXXHASH128
+			}
+			if p.ChecksumSHA512 != "" {
+				checksumItem.ChecksumSHA512 = p.ChecksumSHA512
+			}
 			if p.ChecksumSHA256 != "" {
 				checksumItem.ChecksumSHA256 = p.ChecksumSHA256
 			}
@@ -2895,6 +2917,9 @@ func (h *Handler) handleRestoreObject(
 		return
 	}
 
+	if !validateObjectPayload(w, r, body) {
+		return
+	}
 	var restoreReq backend.RestoreRequest
 	if len(body) > 0 {
 		if xmlErr := xml.Unmarshal(body, &restoreReq); xmlErr != nil {
@@ -2932,14 +2957,25 @@ func (h *Handler) handleRestoreObject(
 	w.WriteHeader(result.StatusCode)
 }
 
+// XML checksum fields hold only the base64 digest. The part-count suffix
+// belongs to the composite value on GetObject and HeadObject response headers.
 func objectChecksum(obj *backend.Object) backend.GetObjectAttributesChecksum {
+	digest := func(s string) string {
+		value, _, _ := strings.Cut(s, "-")
+		return value
+	}
 	return backend.GetObjectAttributesChecksum{
 		ChecksumType:      obj.ChecksumType,
-		ChecksumCRC32:     obj.ChecksumCRC32,
-		ChecksumCRC32C:    obj.ChecksumCRC32C,
-		ChecksumCRC64NVME: obj.ChecksumCRC64NVME,
-		ChecksumSHA1:      obj.ChecksumSHA1,
-		ChecksumSHA256:    obj.ChecksumSHA256,
+		ChecksumCRC32:     digest(obj.ChecksumCRC32),
+		ChecksumCRC32C:    digest(obj.ChecksumCRC32C),
+		ChecksumCRC64NVME: digest(obj.ChecksumCRC64NVME),
+		ChecksumSHA1:      digest(obj.ChecksumSHA1),
+		ChecksumMD5:       digest(obj.ChecksumMD5),
+		ChecksumXXHASH3:   digest(obj.ChecksumXXHASH3),
+		ChecksumXXHASH64:  digest(obj.ChecksumXXHASH64),
+		ChecksumXXHASH128: digest(obj.ChecksumXXHASH128),
+		ChecksumSHA512:    digest(obj.ChecksumSHA512),
+		ChecksumSHA256:    digest(obj.ChecksumSHA256),
 	}
 }
 
@@ -2980,4 +3016,23 @@ func objectChecksumAlgorithm(header, trailer http.Header) (string, string, strin
 		algorithm = check.algorithm
 	}
 	return algorithm, "", ""
+}
+
+func validateObjectPayload(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	if values, present := r.Header["Content-Md5"]; present && len(values) > 0 {
+		if code, msg := validateContentMD5(values[0], body); code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return false
+		}
+	}
+	if _, code, msg := objectChecksumAlgorithm(r.Header, nil); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return false
+	}
+	if code, msg := verifyChecksums(r.Header, nil, body); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return false
+	}
+
+	return true
 }
