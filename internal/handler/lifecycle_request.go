@@ -201,17 +201,18 @@ var lifecyclePacific = func() *time.Location {
 	return loc
 }()
 
-func lifecycleDate(value string) (time.Time, *configurationError) {
-	if value == "" {
+func lifecycleDate(value *string) (time.Time, *configurationError) {
+	if *value == "" {
 		return time.Time{}, nil
 	}
-	d, err := parseLifecycleExpirationDate(value)
+	d, err := parseLifecycleExpirationDate(*value)
 	if err != nil {
 		return time.Time{}, malformedConfig
 	}
 	if !d.Equal(d.Truncate(24 * time.Hour)) {
 		return time.Time{}, lifecycleArgument("Date", d.In(lifecyclePacific).Format("Mon Jan 02 15:04:05 MST 2006"), "'Date' must be at midnight GMT")
 	}
+	*value = d.Format(s3Timestamp)
 	return d, nil
 }
 
@@ -226,7 +227,7 @@ func validateTransitionSchedule(rule backend.LifecycleRule) *configurationError 
 	e := rule.Expiration
 	if e != nil {
 		var err *configurationError
-		expiry, err = lifecycleDate(e.Date)
+		expiry, err = lifecycleDate(&e.Date)
 		if err != nil {
 			return err
 		}
@@ -239,8 +240,9 @@ func validateTransitionSchedule(rule backend.LifecycleRule) *configurationError 
 	}
 	scope := lifecycleScope(rule)
 	current := make([]scheduledTransition, 0, len(rule.Transition))
-	for _, t := range rule.Transition {
-		d, err := lifecycleDate(t.Date)
+	for i := range rule.Transition {
+		t := &rule.Transition[i]
+		d, err := lifecycleDate(&t.Date)
 		if err != nil {
 			return err
 		}

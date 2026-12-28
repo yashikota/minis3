@@ -280,7 +280,11 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		h.setCORSHeadersForRequest(w, bucketName, origin, corsMethod, "")
 	}
-	if !h.ownerMatches(bucketName, r.Header.Get("x-amz-expected-bucket-owner")) {
+	if expected := r.Header.Get("x-amz-expected-bucket-owner"); !h.ownerMatches(bucketName, expected) {
+		if !validExpectedOwner(expected) {
+			backend.WriteError(w, 400, "InvalidBucketOwnerAWSAccountID", "The value of the expected bucket owner parameter must be an AWS Account ID... ["+expected+"]")
+			return
+		}
 		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 		return
 	}
@@ -1830,6 +1834,15 @@ func corsHeaderMatch(pattern, header string) bool {
 
 // Expected-owner headers carry an AWS account number. Local credentials also
 // support their canonical ID for callers that use the ACL representation.
+// Accept local canonical IDs in addition to twelve-digit AWS account IDs.
+func validExpectedOwner(value string) bool {
+	if len(value) == 64 {
+		_, err := hex.DecodeString(value)
+		return err == nil
+	}
+	return len(value) == 12 && strings.Trim(value, "0123456789") == ""
+}
+
 func (h *Handler) ownerMatches(bucket, expected string) bool {
 	if expected == "" {
 		return true
