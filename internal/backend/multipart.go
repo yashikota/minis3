@@ -431,6 +431,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	applyDefaultRetention(bucket, obj)
 
 	addVersionToObject(bucket, key, obj)
+	b.replicateLocked(bucket, obj)
 
 	// Clean up the upload
 	delete(b.uploads, uploadId)

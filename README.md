@@ -145,7 +145,7 @@ New uploads default to SSE-S3 (`AES256`). Use the continuation token returned by
 
 ### Scope of emulation
 
-Directory buckets support zonal names, sessions, listings and atomic `RenameObject` requests. Local IAM roles and STS sessions model a subset of authorization. Notification, metadata and replication configuration APIs do not provision external resources, deliver to AWS messaging services or run cross-region replication.
+Directory buckets support zonal names, sessions, listings and atomic `RenameObject` requests. Local IAM roles and STS sessions model a subset of authorization. Replication runs synchronously between local versioned buckets, using rule filters, priority and local IAM permissions. No AWS resources are provisioned and notifications are not delivered to external messaging services.
 
 ### Selected operations by category
 

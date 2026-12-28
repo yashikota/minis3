@@ -1404,6 +1404,9 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		setStorageAndEncryptionHeaders(w, obj)
 		// Set x-amz-restore header for archived objects
 		setRestoreHeader(w, obj)
+		if obj.ReplicationStatus != "" {
+			w.Header().Set("x-amz-replication-status", obj.ReplicationStatus)
+		}
 		h.setLifecycleExpirationHeader(w, bucketName, key, obj)
 		// Set Website Redirect Location header
 		if obj.WebsiteRedirectLocation != "" {

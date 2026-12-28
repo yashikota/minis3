@@ -1644,6 +1644,10 @@ func (h *Handler) handlePutBucketVersioning(
 	}
 
 	err = h.hooks.setBucketVersioning(h, bucketName, status, mfaDelete)
+	if errors.Is(err, backend.ErrReplicationConfigured) {
+		backend.WriteError(w, http.StatusConflict, "InvalidBucketState", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(

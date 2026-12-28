@@ -194,6 +194,10 @@ func (b *Backend) PutObjectRetention(
 
 	obj.RetentionMode = retention.Mode
 	obj.RetainUntilDate = newRetainUntil
+	b.syncReplicaMetadataLocked(bucketName, obj, "GetObjectRetention", "ReplicateObject", func(replica *Object) {
+		replica.RetentionMode = obj.RetentionMode
+		replica.RetainUntilDate = snapshot(obj.RetainUntilDate)
+	})
 
 	return nil
 }
@@ -266,6 +270,7 @@ func (b *Backend) PutObjectLegalHold(
 	}
 
 	obj.LegalHoldStatus = legalHold.Status
+	b.syncReplicaMetadataLocked(bucketName, obj, "GetObjectLegalHold", "ReplicateObject", func(replica *Object) { replica.LegalHoldStatus = obj.LegalHoldStatus })
 	return nil
 }
 

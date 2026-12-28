@@ -57,6 +57,7 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	Replication             *ReplicationPlan
 	Metadata                *BucketMetadata
 	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
 	ABACEnabled             bool
@@ -95,6 +96,8 @@ type ObjectVersions struct {
 
 // Object represents an S3 object with its metadata and content
 type Object struct {
+	ReplicationStatus string
+	Replicas          []string
 	KMSSettings
 	Annotations       map[string]Annotation
 	Key               string

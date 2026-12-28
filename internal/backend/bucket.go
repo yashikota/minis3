@@ -367,6 +367,9 @@ func (b *Backend) SetBucketVersioning(
 		return ErrBucketNotFound
 	}
 
+	if bucket.Replication != nil && status == VersioningSuspended {
+		return ErrReplicationConfigured
+	}
 	// Cannot suspend versioning on Object Lock enabled buckets
 	if bucket.ObjectLockEnabled && status == VersioningSuspended {
 		return ErrObjectLockNotEnabled
@@ -832,6 +835,7 @@ func (b *Backend) PutObjectACL(bucketName, key, versionId string, acl *AccessCon
 	}
 
 	obj.ACL = normalizeACL(acl)
+	b.syncReplicaMetadataLocked(bucketName, obj, "GetObjectVersionAcl", "ReplicateObject", func(replica *Object) { replica.ACL = snapshot(obj.ACL) })
 	return nil
 }
 
