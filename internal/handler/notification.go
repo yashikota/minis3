@@ -2,6 +2,7 @@ package handler
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -186,7 +187,9 @@ func (h *Handler) putNotifications(r *http.Request, name string) *configurationE
 	for i := range doc.Rules {
 		rule := &doc.Rules[i]
 		if rule.ID == "" {
-			rule.ID = rand.Text()
+			var id [36]byte
+			_, _ = rand.Read(id[:])
+			rule.ID = base64.StdEncoding.EncodeToString(id[:])
 		}
 		if len(rule.ID) > 255 {
 			return invalidNotification("Id", &rule.ID, "ID length exceeded allowed limit of 255")
@@ -225,12 +228,16 @@ func (h *Handler) putNotifications(r *http.Request, name string) *configurationE
 		if err != nil {
 			return err
 		}
+		// Overlapping selectors within a single rule are an event error,
+		// regardless of that rule's key filter.
+		ruleStart := len(matches)
 		for _, event := range rule.Event {
 			m.event = event
-			for _, previous := range matches {
+			for j, previous := range matches {
 				if previous.overlaps(m) {
-					if previous.prefix == "" && previous.suffix == "" && m.prefix == "" &&
-						m.suffix == "" {
+					if j >= ruleStart ||
+						previous.prefix == "" && previous.suffix == "" && m.prefix == "" &&
+							m.suffix == "" {
 						return invalidNotification(
 							"Event",
 							new(previous.event+", "+event),
