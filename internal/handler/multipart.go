@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"crypto/md5"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
@@ -381,12 +382,7 @@ func (h *Handler) handleUploadPart(
 
 	partNumber, err := strconv.Atoi(partNumberStr)
 	if err != nil || partNumber < 1 || partNumber > 10000 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidArgument",
-			"Part number must be an integer between 1 and 10000, inclusive",
-		)
+		backend.WriteInvalidArgument(w, "partNumber", &partNumberStr, "Part number must be an integer between 1 and 10000, inclusive")
 		return
 	}
 
@@ -416,8 +412,17 @@ func (h *Handler) handleUploadPart(
 	defer func() { _ = r.Body.Close() }()
 
 	if _, present := r.Header["Content-Md5"]; present {
-		if code, msg := validateContentMD5(r.Header.Get("Content-MD5"), data); code != "" {
-			backend.WriteError(w, http.StatusBadRequest, code, msg)
+		v := r.Header.Get("Content-MD5")
+		if code, msg := validateContentMD5(v, data); code != "" {
+			detail := backend.ErrorResponse{Code: code, Message: msg}
+			if code == "BadDigest" {
+				sum := md5.Sum(data)
+				detail.CalculatedDigest = base64.StdEncoding.EncodeToString(sum[:])
+				detail.ExpectedDigest = v
+			} else {
+				detail.ContentMD5 = v
+			}
+			backend.WriteDetailedError(w, http.StatusBadRequest, detail)
 			return
 		}
 	}
@@ -522,7 +527,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 		return
 	}
 	if v := r.Header.Get("If-None-Match"); v != "" && v != "*" {
-		backend.WriteError(w, http.StatusNotImplemented, "NotImplemented", "A header you provided implies functionality that is not implemented")
+		backend.WriteDetailedError(w, http.StatusNotImplemented, backend.ErrorResponse{Code: "NotImplemented", Message: "A header you provided implies functionality that is not implemented", Header: "If-None-Match", AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API"})
 		return
 	}
 	check := func(etag string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
@@ -550,29 +555,27 @@ func (h *Handler) handleCompleteMultipartUpload(
 				)
 				return
 			}
-		} else if errors.Is(err, backend.ErrInvalidPart) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidPart",
-				"One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.",
-			)
-			return
-		} else if errors.Is(err, backend.ErrInvalidPartOrder) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidPartOrder",
-				"The list of parts was not in ascending order. Parts must be ordered by part number.",
-			)
-			return
-		} else if errors.Is(err, backend.ErrEntityTooSmall) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"EntityTooSmall",
-				"Your proposed upload is smaller than the minimum allowed size",
-			)
+		} else if errors.Is(err, backend.ErrInvalidPart) || errors.Is(err, backend.ErrEntityTooSmall) || errors.Is(err, backend.ErrInvalidPartOrder) {
+			detail := backend.ErrorResponse{Code: "InvalidPart", Message: "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.", UploadId: uploadId}
+			if errors.Is(err, backend.ErrInvalidPartOrder) {
+				detail.Code = "InvalidPartOrder"
+				detail.Message = "The list of parts was not in ascending order. Parts must be ordered by part number."
+			}
+			var part *backend.MultipartPartError
+			if errors.As(err, &part) {
+				detail.PartNumber = part.Number
+				detail.ETag = part.ETag
+			}
+			if errors.Is(err, backend.ErrEntityTooSmall) {
+				detail.Code = "EntityTooSmall"
+				detail.Message = "Your proposed upload is smaller than the minimum allowed size"
+				detail.UploadId = ""
+				detail.MinSizeAllowed = 5 << 20
+				if part != nil {
+					detail.ProposedSize = &part.Size
+				}
+			}
+			backend.WriteDetailedError(w, http.StatusBadRequest, detail)
 			return
 		} else if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -680,18 +683,19 @@ func (h *Handler) handleListMultipartUploads(
 
 	maxUploads, msg := multipartListInt(query, "max-uploads", 1000)
 	if msg != "" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", msg)
+		v := query.Get("max-uploads")
+		backend.WriteInvalidArgument(w, "max-uploads", &v, msg)
 		return
 	}
 	maxUploads = min(maxUploads, 1000)
 	encoding := query.Get("encoding-type")
 	if encoding != "" && encoding != "url" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid Encoding Method specified in Request")
+		backend.WriteInvalidArgument(w, "encoding-type", &encoding, "Invalid Encoding Method specified in Request")
 		return
 	}
 	if marker := query.Get("upload-id-marker"); marker != "" && query.Get("key-marker") != "" {
 		if u, ok := h.backend.GetUpload(marker); !ok || u.Bucket != bucketName {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid uploadId marker")
+			backend.WriteInvalidArgument(w, "upload-id-marker", &marker, "Invalid uploadId marker")
 			return
 		}
 	}
@@ -793,12 +797,14 @@ func (h *Handler) handleListParts(
 
 	partNumberMarker, msg := multipartListInt(query, "part-number-marker", 0)
 	if msg != "" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", msg)
+		v := query.Get("part-number-marker")
+		backend.WriteInvalidArgument(w, "part-number-marker", &v, msg)
 		return
 	}
 	maxParts, msg := multipartListInt(query, "max-parts", 1000)
 	if msg != "" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", msg)
+		v := query.Get("max-parts")
+		backend.WriteInvalidArgument(w, "max-parts", &v, msg)
 		return
 	}
 	maxParts = min(maxParts, 1000)
@@ -889,12 +895,7 @@ func (h *Handler) handleUploadPartCopy(
 
 	partNumber, err := strconv.Atoi(partNumberStr)
 	if err != nil || partNumber < 1 || partNumber > 10000 {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidArgument",
-			"Part number must be an integer between 1 and 10000, inclusive",
-		)
+		backend.WriteInvalidArgument(w, "partNumber", &partNumberStr, "Part number must be an integer between 1 and 10000, inclusive")
 		return
 	}
 
@@ -1015,10 +1016,8 @@ func (h *Handler) handleUploadPartCopy(
 				"The source of a copy request may not specifically refer to a delete marker by version id.",
 			)
 		} else if errors.Is(err, backend.ErrInvalidRange) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
+			v := r.Header.Get("x-amz-copy-source-range")
+			backend.WriteInvalidArgument(w, "x-amz-copy-source-range", &v,
 				fmt.Sprintf("Range specified is not valid for source object of size: %d", srcObj.Size),
 			)
 		} else if errors.Is(err, backend.ErrInvalidRequest) {
@@ -1261,7 +1260,7 @@ func applyCompleteChecksums(
 			return invalidCompletion(fmt.Sprintf("The upload was created using a %s checksum. The complete request must include the checksum for each part. It was missing for part %d in the request.", strings.ToLower(algorithm), p.PartNumber))
 		}
 		if provided != "" && provided != expected {
-			return backend.ErrInvalidPart
+			return &backend.MultipartPartError{Cause: backend.ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
 		}
 		partChecksums = append(partChecksums, expected)
 		partsData = append(partsData, part.Data)

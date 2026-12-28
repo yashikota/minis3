@@ -81,3 +81,32 @@ func TestConcurrentMultipartConditionalCompletion(t *testing.T) {
 		t.Fatalf("conditional completions: %v", counts)
 	}
 }
+
+func TestMultipartArgumentErrors(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustPublicWriteBucket(t, b, "mp-errors", "minis3-access-key")
+	id := createMultipartUpload(t, h, "mp-errors", "key", nil)
+	target := "http://example.test/mp-errors/key?uploadId=" + id
+	for _, tc := range []struct{ method, path, argument, value string }{
+		{http.MethodPut, target + "&partNumber=0", "partNumber", "0"},
+		{http.MethodGet, target + "&part-number-marker=-2", "part-number-marker", "-2"},
+		{http.MethodGet, target + "&max-parts=x", "max-parts", "x"},
+		{http.MethodGet, "http://example.test/mp-errors?uploads&max-uploads=-1", "max-uploads", "-1"},
+		{http.MethodGet, "http://example.test/mp-errors?uploads&encoding-type=xml", "encoding-type", "xml"},
+		{http.MethodGet, "http://example.test/mp-errors?uploads&key-marker=a&upload-id-marker=fake", "upload-id-marker", "fake"},
+	} {
+		w := doRequest(h, newRequest(tc.method, tc.path, "", map[string]string{"Authorization": authHeader("minis3-access-key")}))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, "InvalidArgument")
+		if !strings.Contains(w.Body.String(), "<ArgumentName>"+tc.argument+"</ArgumentName>") || !strings.Contains(w.Body.String(), "<ArgumentValue>"+tc.value+"</ArgumentValue>") {
+			t.Fatalf("argument detail missing: %s", w.Body.String())
+		}
+	}
+	w := doRequest(h, newRequest(http.MethodPut, target+"&partNumber=1", "abc", map[string]string{"Content-MD5": "AAAAAAAAAAAAAAAAAAAAAA=="}))
+	requireStatus(t, w, 400)
+	requireS3ErrorCode(t, w, "BadDigest")
+	if !strings.Contains(w.Body.String(), "<CalculatedDigest>kAFQmDzST7DWlj99KOF/cg==</CalculatedDigest>") {
+		t.Fatalf("missing digest: %s", w.Body.String())
+	}
+}

@@ -171,6 +171,17 @@ func (b *Backend) UploadPart(
 	return snapshot(part), nil
 }
 
+// MultipartPartError identifies the rejected part without exposing its payload.
+type MultipartPartError struct {
+	Cause  error
+	Number int
+	ETag   string
+	Size   int64
+}
+
+func (e *MultipartPartError) Error() string { return e.Cause.Error() }
+func (e *MultipartPartError) Unwrap() error { return e.Cause }
+
 // CompleteMultipartUpload completes a multipart upload by assembling previously uploaded parts.
 func (b *Backend) CompleteMultipartUpload(
 	bucketName, key, uploadId string,
@@ -233,7 +244,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	for _, p := range normalizedParts {
 		uploadedPart, exists := upload.Parts[p.PartNumber]
 		if !exists {
-			return nil, ErrInvalidPart
+			return nil, &MultipartPartError{Cause: ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
 		}
 
 		// Normalize ETags for comparison (remove quotes if present)
@@ -241,13 +252,13 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 		uploadedETag := strings.Trim(uploadedPart.ETag, "\"")
 
 		if requestETag != uploadedETag {
-			return nil, ErrInvalidPart
+			return nil, &MultipartPartError{Cause: ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
 		}
 
 		// Check minimum part size (5MB) for all parts except the last one
 		if p.PartNumber != normalizedParts[len(normalizedParts)-1].PartNumber &&
 			uploadedPart.Size < 5*1024*1024 {
-			return nil, ErrEntityTooSmall
+			return nil, &MultipartPartError{Cause: ErrEntityTooSmall, Number: p.PartNumber, ETag: uploadedETag, Size: uploadedPart.Size}
 		}
 
 		combinedData.Write(uploadedPart.Data)

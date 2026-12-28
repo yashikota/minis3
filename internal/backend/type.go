@@ -91,6 +91,15 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	Header                string   `xml:"Header,omitempty"`
+	AdditionalMessage     string   `xml:"additionalMessage,omitempty"`
+	ContentMD5            string   `xml:"Content-MD5,omitempty"`
+	ExpectedDigest        string   `xml:"ExpectedDigest,omitempty"`
+	CalculatedDigest      string   `xml:"CalculatedDigest,omitempty"`
+	PartNumber            int      `xml:"PartNumber,omitempty"`
+	ETag                  string   `xml:"ETag,omitempty"`
+	ProposedSize          *int64   `xml:"ProposedSize,omitempty"`
+	MinSizeAllowed        int      `xml:"MinSizeAllowed,omitempty"`
 	RangeRequested        string   `xml:"RangeRequested,omitempty"`
 	ActualObjectSize      *int64   `xml:"ActualObjectSize,omitempty"`
 	PartNumberRequested   int      `xml:"PartNumberRequested,omitempty"`
