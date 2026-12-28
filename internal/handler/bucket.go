@@ -493,8 +493,16 @@ func writeNotImplemented(w http.ResponseWriter) {
 // handleBucket handles bucket-level operations.
 func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketName string) {
 	if r.Method == http.MethodPut && !r.URL.Query().Has("metadataConfiguration") {
-		if algorithm := r.Header.Get("x-amz-sdk-checksum-algorithm"); algorithm != "" && !knownChecksum(algorithm) {
-			backend.WriteError(w, 400, "InvalidRequest", "Value for x-amz-sdk-checksum-algorithm header is invalid.")
+		if algorithm := r.Header.Get(
+			"x-amz-sdk-checksum-algorithm",
+		); algorithm != "" &&
+			!knownChecksum(algorithm) {
+			backend.WriteError(
+				w,
+				400,
+				"InvalidRequest",
+				"Value for x-amz-sdk-checksum-algorithm header is invalid.",
+			)
 			return
 		}
 	}
@@ -1120,8 +1128,9 @@ func (h *Handler) handlePostObjectFormUpload(
 	}
 	writeRequest := r.Clone(r.Context())
 	writeRequest.Header = make(http.Header)
-	for _, field := range []string{"x-amz-storage-class", encryptionHeader, encryptionHeader + "-aws-kms-key-id", encryptionHeader + "-context", encryptionHeader + "-bucket-key-enabled", encryptionHeader + "-customer-algorithm", encryptionHeader + "-customer-key", encryptionHeader + "-customer-key-md5"} {
-		if v, ok := formFields[field]; ok {
+	for field, v := range formFields {
+		if field == "x-amz-storage-class" || field == encryptionHeader ||
+			strings.HasPrefix(field, encryptionHeader+"-") {
 			writeRequest.Header.Set(field, v)
 		}
 	}
@@ -1725,7 +1734,8 @@ func (h *Handler) handlePutBucketVersioning(
 		MfaDelete []string
 		Unknown   []struct{} `xml:",any"`
 	}
-	if xml.Unmarshal(body, &doc) != nil || len(doc.Status) > 1 || len(doc.MfaDelete) > 1 || len(doc.Unknown) > 0 ||
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Status) > 1 || len(doc.MfaDelete) > 1 ||
+		len(doc.Unknown) > 0 ||
 		len(doc.Status) == 1 && doc.Status[0] != "Enabled" && doc.Status[0] != "Suspended" ||
 		len(doc.MfaDelete) == 1 && doc.MfaDelete[0] != "Enabled" && doc.MfaDelete[0] != "Disabled" {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
@@ -1753,7 +1763,12 @@ func (h *Handler) handlePutBucketVersioning(
 	if mfaDelete == backend.MFADeleteEnabled || currentMFADelete == backend.MFADeleteEnabled {
 		mfaHeader := r.Header.Get("x-amz-mfa")
 		if mfaHeader == "" && config.MFADelete != "" {
-			backend.WriteError(w, 403, "AccessDenied", "Mfa Authentication must be used for this request")
+			backend.WriteError(
+				w,
+				403,
+				"AccessDenied",
+				"Mfa Authentication must be used for this request",
+			)
 			return
 		}
 		if err := validateMFAHeader(mfaHeader); err != nil {
@@ -1965,7 +1980,9 @@ func (h *Handler) handlePutBucketTagging(
 		}
 		Unknown []struct{} `xml:",any"`
 	}
-	if xml.Unmarshal(body, &tagging) != nil || len(tagging.TagSet) != 1 || len(tagging.Unknown) > 0 || len(tagging.TagSet[0].Unknown) > 0 {
+	if xml.Unmarshal(body, &tagging) != nil || len(tagging.TagSet) != 1 ||
+		len(tagging.Unknown) > 0 ||
+		len(tagging.TagSet[0].Unknown) > 0 {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
@@ -2286,11 +2303,16 @@ func (h *Handler) handlePutBucketOwnershipControls(
 		}
 		Unknown []struct{} `xml:",any"`
 	}
-	if xml.Unmarshal(body, &doc) != nil || len(doc.Rule) != 1 || len(doc.Rule[0].ObjectOwnership) != 1 || len(doc.Rule[0].Unknown) > 0 || len(doc.Unknown) > 0 {
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Rule) != 1 ||
+		len(doc.Rule[0].ObjectOwnership) != 1 ||
+		len(doc.Rule[0].Unknown) > 0 ||
+		len(doc.Unknown) > 0 {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-	controls := backend.OwnershipControls{Rules: []backend.OwnershipControlsRule{{ObjectOwnership: doc.Rule[0].ObjectOwnership[0]}}}
+	controls := backend.OwnershipControls{
+		Rules: []backend.OwnershipControlsRule{{ObjectOwnership: doc.Rule[0].ObjectOwnership[0]}},
+	}
 	if err := h.hooks.putBucketOwnershipControls(h, bucketName, &controls); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
