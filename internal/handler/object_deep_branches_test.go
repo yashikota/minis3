@@ -278,8 +278,8 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 				ssecReqHeaders,
 			),
 		)
-		requireStatus(t, w2, http.StatusBadRequest)
-		requireS3ErrorCode(t, w2, "InvalidPart")
+		requireStatus(t, w2, http.StatusRequestedRangeNotSatisfiable)
+		requireS3ErrorCode(t, w2, "InvalidPartNumber")
 	})
 
 	t.Run("head branch variants", func(t *testing.T) {

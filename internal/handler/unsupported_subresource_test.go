@@ -10,11 +10,6 @@ func TestUnsupportedBucketSubresourcesReturn501(t *testing.T) {
 	unsupportedQueries := []string{
 		"notification",
 		"replication",
-		"analytics",
-		"inventory",
-		"metrics",
-		"accelerate",
-		"intelligent-tiering",
 		"select",
 		"select-type",
 	}
@@ -51,14 +46,6 @@ func TestUnsupportedBucketSubresourcesWithValueReturn501(t *testing.T) {
 		method string
 		target string
 	}{
-		{"GET analytics id", http.MethodGet, "http://example.test/notimpl-bucket?analytics&id=1"},
-		{"GET inventory id", http.MethodGet, "http://example.test/notimpl-bucket?inventory&id=1"},
-		{"GET metrics id", http.MethodGet, "http://example.test/notimpl-bucket?metrics&id=1"},
-		{
-			"GET intelligent-tiering id",
-			http.MethodGet,
-			"http://example.test/notimpl-bucket?intelligent-tiering&id=1",
-		},
 		{
 			"POST select-type value",
 			http.MethodPost,

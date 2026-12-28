@@ -53,6 +53,7 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	Configurations          map[string]map[string]string // Validated XML by subresource and configuration ID
 	Name                    string
 	CreationDate            time.Time
 	OwnerAccessKey          string           // Access key of the bucket creator

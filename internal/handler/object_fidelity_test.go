@@ -1,0 +1,67 @@
+package handler
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestObjectIntegrityRoundTrip(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "integrity")
+	const url = "http://example.test/integrity/key"
+	w := doRequest(h, newRequest(http.MethodPut, url, "hello", nil))
+	requireStatus(t, w, http.StatusOK)
+	if w.Header().Get("x-amz-checksum-crc64nvme") != mustChecksumBase64(t, "CRC64NVME", []byte("hello")) || w.Header().Get("x-amz-server-side-encryption") != "AES256" {
+		t.Fatalf("default headers %v", w.Header())
+	}
+	w = doRequest(h, newRequest(http.MethodPut, url, "hello", map[string]string{"x-amz-checksum-crc32": "NhCmhg=="}))
+	requireStatus(t, w, http.StatusOK)
+	for _, headers := range []map[string]string{
+		{"x-amz-checksum-crc32": "NhCmhg==", "x-amz-sdk-checksum-algorithm": "SHA256"},
+		{"x-amz-checksum-crc32": "NhCmhg==", "x-amz-checksum-sha1": "invalid"},
+		{"x-amz-sdk-checksum-algorithm": "bogus"},
+	} {
+		w = doRequest(h, newRequest(http.MethodPut, url, "other", headers))
+		requireStatus(t, w, http.StatusBadRequest)
+		requireS3ErrorCode(t, w, "InvalidRequest")
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, tc := range []struct {
+			value            string
+			status           int
+			length, checksum string
+		}{
+			{"bytes=1-2", 206, "2", ""},
+			{"bytes=1-2,3-4", 200, "5", "NhCmhg=="},
+			{"bytes=-0", 416, "", ""},
+		} {
+			w = doRequest(h, newRequest(method, url, "", map[string]string{"Range": tc.value, "x-amz-checksum-mode": "enabled"}))
+			requireStatus(t, w, tc.status)
+			if w.Header().Get("Content-Length") != tc.length || w.Header().Get("x-amz-checksum-crc32") != tc.checksum {
+				t.Fatalf("%s %s: %v", method, tc.value, w.Header())
+			}
+		}
+	}
+	w = doRequest(h, newRequest(http.MethodPut, url+"-copy", "", map[string]string{"x-amz-copy-source": "/integrity/key"}))
+	requireStatus(t, w, http.StatusOK)
+	if !strings.Contains(w.Body.String(), "<ChecksumCRC32>NhCmhg==</ChecksumCRC32>") || !strings.Contains(w.Body.String(), "<ChecksumType>FULL_OBJECT</ChecksumType>") {
+		t.Fatal(w.Body.String())
+	}
+}
+
+func TestDeleteObjectsIntegrityBeforeMutation(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "batch-integrity")
+	mustPutObject(t, b, "batch-integrity", "key", "value")
+	for header, code := range map[string]string{"Content-MD5": "InvalidDigest", "x-amz-checksum-crc32": "BadDigest", "x-amz-sdk-checksum-algorithm": "InvalidRequest"} {
+		w := doRequest(h, newRequest(http.MethodPost, "http://example.test/batch-integrity?delete", "<Delete><Object><Key>key</Key></Object></Delete>", map[string]string{header: "AAAAAA=="}))
+		requireStatus(t, w, http.StatusBadRequest)
+		requireS3ErrorCode(t, w, code)
+		if _, err := b.GetObject("batch-integrity", "key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
