@@ -225,7 +225,7 @@ var operationRoutes = []operationRoute{
 	{method: "PUT", target: "/obj?legal-hold", op: "PutObjectLegalHold"},
 	{method: "DELETE", target: "/obj?legal-hold", op: ""},
 	{method: "GET", target: "/obj?torrent", op: ""},
-	{method: "POST", target: "/obj?select&select-type=2", op: ""},
+	{method: "POST", target: "/obj?select&select-type=2", op: "SelectObjectContent"},
 	// Multipart uploads.
 	{method: "POST", target: "/obj?uploads", op: "CreateMultipartUpload"},
 	{method: "PUT", target: "/obj?uploadId={upload}&partNumber=1", body: "part", op: "UploadPart"},
@@ -406,6 +406,7 @@ var wantOperationActions = map[string][2]string{
 	"CopyObject":                      {"s3:PutObject"},
 	"GetObject":                       {"s3:GetObject", "s3:GetObjectVersion"},
 	"HeadObject":                      {"s3:GetObject", "s3:GetObjectVersion"},
+	"SelectObjectContent":             {"s3:GetObject"},
 	"DeleteObject":                    {"s3:DeleteObject", "s3:DeleteObjectVersion"},
 }
 

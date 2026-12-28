@@ -394,7 +394,16 @@ func (h *Handler) handleIAMCreateUser(w http.ResponseWriter, r *http.Request) {
 		path = "/"
 	}
 
-	user, err := h.backend.CreateIAMUser(userName, path)
+	var user *backend.IAMUser
+	var err error
+	if account := h.backend.PrincipalForAccessKey(
+		extractAccessKey(r),
+	).AccountID; validExpectedOwner(account) &&
+		len(account) == 12 {
+		user, err = h.backend.CreateIAMUserInAccount(account, userName, path)
+	} else {
+		user, err = h.backend.CreateIAMUser(userName, path)
+	}
 	if err != nil {
 		writeIAMError(w, http.StatusConflict, "EntityAlreadyExists",
 			"User with name "+userName+" already exists.")

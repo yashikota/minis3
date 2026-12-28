@@ -805,7 +805,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		requestedACL := backend.NewDefaultACLForOwner(owner)
 		headerACL, aclErr := aclFromGrantHeaders(r, owner)
 		if aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
+			aclErr.write(w, "id")
 			return
 		}
 		if headerACL != nil {
