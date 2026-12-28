@@ -501,7 +501,7 @@ func TestGetObjectAttributesAdditionalBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/attr-bkt/k?attributes&versionId=nope",
+				"http://example.test/attr-bkt/k?attributes&versionId="+backend.GenerateVersionId(),
 				"",
 				map[string]string{"x-amz-object-attributes": "ETag"},
 			),

@@ -433,7 +433,15 @@ func (b *Backend) GetObjectVersion(bucketName, key, versionId string) (*Object, 
 	if err != nil {
 		return nil, err
 	}
-	return snapshot(obj), nil
+	out := snapshot(obj)
+	if !out.RestoreReadyAt.IsZero() {
+		now := time.Now()
+		out.RestoreOngoing = out.RestoreReadyAt.After(now)
+		if out.RestoreExpiryDate != nil && !out.RestoreExpiryDate.After(now) {
+			out.RestoreExpiryDate = nil
+		}
+	}
+	return out, nil
 }
 
 // objectVersionLocked returns the stored version, including delete markers.

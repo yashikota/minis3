@@ -33,7 +33,7 @@ func TestHandleRestoreObject(t *testing.T) {
 		requireStatus(t, w, http.StatusAccepted)
 	})
 
-	t.Run("restore already restored returns 200", func(t *testing.T) {
+	t.Run("duplicate restore returns 409", func(t *testing.T) {
 		req := newRequest(
 			http.MethodPost,
 			"/bucket/glacier-key?restore",
@@ -41,7 +41,8 @@ func TestHandleRestoreObject(t *testing.T) {
 			nil,
 		)
 		w := doRequest(h, req)
-		requireStatus(t, w, http.StatusOK)
+		requireStatus(t, w, http.StatusConflict)
+		requireS3ErrorCode(t, w, "RestoreAlreadyInProgress")
 	})
 
 	t.Run("restore non-GLACIER object returns 403 InvalidObjectState", func(t *testing.T) {
@@ -87,7 +88,7 @@ func TestHandleRestoreObject(t *testing.T) {
 		requireS3ErrorCode(t, w, "MalformedXML")
 	})
 
-	t.Run("empty body is accepted", func(t *testing.T) {
+	t.Run("empty body is malformed", func(t *testing.T) {
 		// Re-create a fresh GLACIER object for clean state
 		_, err := b.PutObject("bucket", "glacier-key2", []byte("data"), backend.PutObjectOptions{
 			StorageClass: "GLACIER",
@@ -97,7 +98,8 @@ func TestHandleRestoreObject(t *testing.T) {
 		}
 		req := newRequest(http.MethodPost, "/bucket/glacier-key2?restore", "", nil)
 		w := doRequest(h, req)
-		requireStatus(t, w, http.StatusAccepted)
+		requireStatus(t, w, http.StatusBadRequest)
+		requireS3ErrorCode(t, w, "MalformedXML")
 	})
 }
 
@@ -191,11 +193,43 @@ func TestRestoreObjectVersionNotFound(t *testing.T) {
 
 	req := newRequest(
 		http.MethodPost,
-		"/bucket/key?restore&versionId=bad-version",
+		"/bucket/key?restore&versionId="+backend.GenerateVersionId(),
 		`<RestoreRequest><Days>1</Days></RestoreRequest>`,
 		nil,
 	)
 	w := doRequest(h, req)
 	requireStatus(t, w, http.StatusNotFound)
 	requireS3ErrorCode(t, w, "NoSuchVersion")
+}
+
+func TestRestoreStateTransitions(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "archive")
+	if _, err := b.PutObject("archive", "key", []byte("data"), backend.PutObjectOptions{StorageClass: "GLACIER"}); err != nil {
+		t.Fatal(err)
+	}
+	const target = "http://example.test/archive/key"
+	restore := func(tier string, want int) {
+		t.Helper()
+		body := "<RestoreRequest><Days>2</Days><GlacierJobParameters><Tier>" + tier + "</Tier></GlacierJobParameters></RestoreRequest>"
+		requireStatus(t, doRequest(h, newRequest(http.MethodPost, target+"?restore", body, nil)), want)
+	}
+	restore("Instant", 400)
+	restore("Bulk", 202)
+	restore("Bulk", 409)
+	restore("Standard", 202)
+	w := doRequest(h, newRequest(http.MethodHead, target, "", nil))
+	if got := w.Header().Get("x-amz-restore"); got != `ongoing-request="true"` {
+		t.Fatal(got)
+	}
+	requireStatus(t, doRequest(h, newRequest(http.MethodGet, target, "", nil)), 403)
+	if err := b.UpdateObject("archive", "key", "", func(o *backend.Object) { o.RestoreReadyAt = o.LastModified }); err != nil {
+		t.Fatal(err)
+	}
+	w = doRequest(h, newRequest(http.MethodGet, target, "", nil))
+	if w.Body.String() != "data" || w.Header().Get("x-amz-storage-class") != "GLACIER" {
+		t.Fatal(w.Body, w.Header())
+	}
+	restore("Standard", 200)
 }

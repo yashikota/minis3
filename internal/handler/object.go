@@ -191,7 +191,7 @@ func isArchivedStorageClass(sc string) bool {
 
 // isObjectRestored returns true if the object has been restored and the restore has not expired.
 func isObjectRestored(obj *backend.Object) bool {
-	return obj.RestoreExpiryDate != nil && obj.RestoreExpiryDate.After(time.Now().UTC())
+	return !obj.RestoreOngoing && obj.RestoreExpiryDate != nil && obj.RestoreExpiryDate.After(time.Now().UTC())
 }
 
 // setRestoreHeader sets the x-amz-restore header for objects with restore information.
@@ -742,6 +742,10 @@ func parseRangeDigits(s string) (int64, bool) {
 // handleObject handles object-level operations.
 func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketName, key string) {
 	query := r.URL.Query()
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		w.Header().Set("Server", "AmazonS3")
+	}
+
 	if query.Has("acl") && query.Has("tagging") {
 		backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
 			Code: "InvalidArgument", Message: "Conflicting query string parameters: acl, tagging",
@@ -1094,6 +1098,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 	case http.MethodGet, http.MethodHead:
 		versionId := query.Get("versionId")
+		if !backend.ValidVersionID(versionId) {
+			backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
+			return
+		}
 
 		// Reject SSE write-headers on read operations
 		if r.Header.Get("x-amz-server-side-encryption") != "" {
@@ -1136,6 +1144,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			w.Header().Set("x-amz-delete-marker", "true")
 			w.Header().Set("x-amz-version-id", obj.VersionId)
 			if versionId != "" {
+				w.Header().Set("Allow", "DELETE")
 				// AWS: addressing a delete marker by version ID is 405
 				// MethodNotAllowed with its Last-Modified time.
 				w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
@@ -1723,7 +1732,7 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 
-	if srcVersionId != "" && srcVersionId != backend.NullVersionId && len(srcVersionId) != 32 {
+	if !backend.ValidVersionID(srcVersionId) {
 		backend.WriteError(w, 400, "InvalidRequest", "Invalid Request")
 		return
 	}
@@ -2268,6 +2277,10 @@ func (h *Handler) handleGetObjectAttributes(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
+	if !backend.ValidVersionID(versionId) {
+		backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
+		return
+	}
 
 	if r.Header.Get("Range") != "" || r.URL.Query().Has("partNumber") {
 		invalidObjectArgument(w, "partNumber", "This operation does not accept partNumber", new("partNumber"))
@@ -2533,6 +2546,10 @@ func (h *Handler) handleRestoreObject(
 	bucketName, key string,
 ) {
 	versionId := r.URL.Query().Get("versionId")
+	if !backend.ValidVersionID(versionId) {
+		backend.WriteInvalidArgument(w, "versionId", &versionId, "Invalid version id specified")
+		return
+	}
 
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
@@ -2544,19 +2561,11 @@ func (h *Handler) handleRestoreObject(
 		return
 	}
 	var restoreReq backend.RestoreRequest
-	if len(body) > 0 {
-		if xmlErr := xml.Unmarshal(body, &restoreReq); xmlErr != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"MalformedXML",
-				"The XML you provided was not well-formed or did not validate against our published schema.",
-			)
-			return
-		}
+	// S3 checks whether the target is archived before reporting XML errors.
+	if xml.Unmarshal(body, &restoreReq) != nil {
+		restoreReq = backend.RestoreRequest{}
 	}
-
-	result, err := h.hooks.restoreObject(h, bucketName, key, versionId, restoreReq.Days)
+	result, err := h.hooks.restoreObject(h, bucketName, key, versionId, restoreReq)
 	if err != nil {
 		switch {
 		case errors.Is(err, backend.ErrBucketNotFound):
@@ -2568,9 +2577,20 @@ func (h *Handler) handleRestoreObject(
 		case errors.Is(err, backend.ErrVersionNotFound):
 			backend.WriteError(w, http.StatusNotFound, "NoSuchVersion",
 				"The specified version does not exist.")
+		case errors.Is(err, backend.ErrRestoreRequest):
+			backend.WriteDetailedError(w, 400, *malformedConfig)
+		case errors.Is(err, backend.ErrRestoreTier):
+			backend.WriteError(w, 403, "InvalidTier", "Retrieval option is not supported by this storage class.")
+		case errors.Is(err, backend.ErrRestoreAlreadyInProgress):
+			backend.WriteError(w, 409, "RestoreAlreadyInProgress", "Object restore is already in progress")
+		case errors.Is(err, backend.ErrRestoreDeleteMarker):
+			w.Header().Set("Allow", "DELETE")
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", versionId)
+			backend.WriteDetailedError(w, 405, backend.ErrorResponse{Code: "MethodNotAllowed", Method: r.Method, ResourceType: "DeleteMarker", Message: "The specified method is not allowed against this resource."})
 		case errors.Is(err, backend.ErrInvalidObjectState):
 			backend.WriteError(w, http.StatusForbidden, "InvalidObjectState",
-				"The operation is not valid for the object's storage class.")
+				"Restore is not allowed for the object's current storage class")
 		default:
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}

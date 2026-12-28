@@ -186,6 +186,8 @@ type RestoreStatus struct {
 
 // RestoreRequest represents the XML body for POST /{key}?restore.
 type RestoreRequest struct {
+	Unknown              []struct{}            `xml:",any"`
+	Description          string                `xml:"Description,omitempty"`
 	XMLName              xml.Name              `xml:"RestoreRequest"`
 	Days                 int                   `xml:"Days,omitempty"`
 	GlacierJobParameters *GlacierJobParameters `xml:"GlacierJobParameters,omitempty"`
