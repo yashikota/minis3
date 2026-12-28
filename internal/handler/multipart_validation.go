@@ -136,3 +136,26 @@ func validateCompletion(r *http.Request, current string, u *backend.MultipartUpl
 	}
 	return applyCompleteChecksums(r, u, parts)
 }
+
+// Each completed part may carry one Base64 digest of the algorithm's native size.
+func invalidPartChecksums(p backend.CompletePart) string {
+	var values strings.Builder
+	valid := true
+	for _, c := range checksumHeaders {
+		value := checksumFromCompletePart(c.algorithm, p)
+		if value == "" {
+			continue
+		}
+		digest, err := base64.StdEncoding.DecodeString(value)
+		sample, _ := backend.ComputeChecksumBase64(c.algorithm, nil)
+		expected, _ := base64.StdEncoding.DecodeString(sample)
+		if values.Len() > 0 || err != nil || len(digest) != len(expected) {
+			valid = false
+		}
+		values.WriteString(c.algorithm + ":" + value + ";")
+	}
+	if valid {
+		return ""
+	}
+	return values.String()
+}

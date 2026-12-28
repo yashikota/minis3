@@ -318,7 +318,7 @@ func TestCompleteMultipartUploadBranches(t *testing.T) {
 	}
 }
 
-func TestCompleteMultipartUploadDuplicatePartNumberUsesLastEntry(t *testing.T) {
+func TestCompleteMultipartUploadDuplicatePartNumberRejected(t *testing.T) {
 	t.Parallel()
 	b := New()
 	if err := b.CreateBucket("complete-duplicate-part"); err != nil {
@@ -355,9 +355,6 @@ func TestCompleteMultipartUploadDuplicatePartNumberUsesLastEntry(t *testing.T) {
 		t.Fatalf("UploadPart last failed: %v", err)
 	}
 
-	// Duplicate part numbers are allowed: the last entry wins, matching AWS
-	// behavior (see s3-tests test_multipart_resend_first_finishes_last,
-	// where a resent part appears twice in the Complete request).
 	obj, err := b.CompleteMultipartUpload(
 		"complete-duplicate-part",
 		"obj",
@@ -367,25 +364,24 @@ func TestCompleteMultipartUploadDuplicatePartNumberUsesLastEntry(t *testing.T) {
 			{PartNumber: 1, ETag: last.ETag},
 		},
 	)
-	if err != nil {
-		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	if !errors.Is(err, ErrInvalidPartOrder) || obj != nil {
+		t.Fatalf("duplicate completion: %v, %v", obj, err)
 	}
-	if got := string(obj.Data); got != "AAAAAAAA" {
-		t.Fatalf("completed object data = %q, want %q", got, "AAAAAAAA")
+	obj, err = b.CompleteMultipartUpload("complete-duplicate-part", "obj", upload.UploadId, []CompletePart{{PartNumber: 1, ETag: last.ETag}})
+	if err != nil || string(obj.Data) != "AAAAAAAA" {
+		t.Fatalf("retry with latest ETag: %v, %v", obj, err)
 	}
 }
 
-func TestCompleteMultipartUploadDuplicatePartNumbersDeduplicated(t *testing.T) {
+func TestCompleteMultipartUploadPartOrdering(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name      string
 		partNums  []int
 		wantParts int
 	}{
-		// Duplicates collapse to the last entry, then the normalized list
-		// must still be strictly ascending.
-		{name: "adjacent duplicate", partNums: []int{1, 2, 2, 3}, wantParts: 3},
-		{name: "non-adjacent duplicate", partNums: []int{3, 1, 3}, wantParts: 2},
+		{name: "adjacent duplicate", partNums: []int{1, 2, 2, 3}},
+		{name: "non-adjacent duplicate", partNums: []int{3, 1, 3}},
 		{name: "valid ascending", partNums: []int{1, 2, 3}, wantParts: 3},
 	}
 
@@ -434,6 +430,12 @@ func TestCompleteMultipartUploadDuplicatePartNumbersDeduplicated(t *testing.T) {
 				upload.UploadId,
 				parts,
 			)
+			if tt.wantParts == 0 {
+				if !errors.Is(err, ErrInvalidPartOrder) {
+					t.Fatalf("expected InvalidPartOrder, got %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("CompleteMultipartUpload failed: %v", err)
 			}
