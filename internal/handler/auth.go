@@ -157,6 +157,11 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 	}
 
 	canonicalURI := r.URL.EscapedPath()
+	// S3 Tables uses standard SigV4, which escapes percent signs in path
+	// labels a second time. S3 object keys use the single-encoded path.
+	if service == "s3tables" {
+		canonicalURI = strings.ReplaceAll(awsQueryEscape(canonicalURI), "%2F", "/")
+	}
 	if canonicalURI == "" {
 		canonicalURI = "/"
 	}

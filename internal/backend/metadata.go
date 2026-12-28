@@ -6,19 +6,21 @@ import (
 )
 
 type BucketMetadata struct {
-	Journal    MetadataTable
-	Inventory  MetadataTable
-	Annotation MetadataTable
-	CreatedAt  time.Time
+	TableBucketARN, Namespace string
+	Journal                   MetadataTable
+	Inventory                 MetadataTable
+	Annotation                MetadataTable
+	CreatedAt                 time.Time
 }
 
 type MetadataTable struct {
-	Expiration string
-	Days       int32
-	Enabled    bool
-	Role       string
-	Algorithm  string
-	KmsKeyARN  string
+	ARN, Failure string
+	Expiration   string
+	Days         int32
+	Enabled      bool
+	Role         string
+	Algorithm    string
+	KmsKeyARN    string
 }
 
 var (
@@ -42,8 +44,13 @@ func (b *Backend) CreateMetadata(name string, m BucketMetadata) error {
 	if bucket.Metadata != nil {
 		return ErrMetadataExists
 	}
-	m.CreatedAt = time.Now()
+	m.CreatedAt = time.Now().UTC()
 	bucket.Metadata = &m
+	b.provisionMetadataLocked(bucket, "journal", &m.Journal)
+	if m.Journal.Failure == "" {
+		b.provisionMetadataLocked(bucket, "inventory", &m.Inventory)
+		b.provisionMetadataLocked(bucket, "annotation", &m.Annotation)
+	}
 	return nil
 }
 
@@ -58,16 +65,28 @@ func (b *Backend) UpdateMetadata(name, table string, value MetadataTable) error 
 	if m == nil {
 		return ErrMetadataMissing
 	}
-	if !m.JournalReady(time.Now()) {
+	if !m.JournalReady(time.Now()) || m.Journal.Failure != "" {
 		return ErrMetadataPending
 	}
 	switch table {
 	case "journal":
 		m.Journal.Expiration, m.Journal.Days = value.Expiration, value.Days
-	case "inventory":
-		m.Inventory = value
-	case "annotation":
-		m.Annotation = value
+	case "inventory", "annotation":
+		target := &m.Inventory
+		if table == "annotation" {
+			target = &m.Annotation
+		}
+		if target.Enabled && value.Enabled && target.ARN != "" {
+			if table == "annotation" && !b.annotationRoleAllowedLocked(bucket, value.Role) {
+				value.Failure = "InsufficientAnnotationRolePermissions"
+			}
+			value.ARN = target.ARN
+			value.Algorithm = target.Algorithm
+			value.KmsKeyARN = target.KmsKeyARN
+		} else {
+			b.provisionMetadataLocked(bucket, table, &value)
+		}
+		*target = value
 	default:
 		return ErrMetadataMissing
 	}

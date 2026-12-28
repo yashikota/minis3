@@ -14,12 +14,19 @@ import (
 
 // Support the CloudFormation query operations used to provision local S3
 // buckets. Only bucket resources owned by this stack may be changed.
-type bucketStack struct {
-	StackName, StackId, StackStatus string
-	CreationTime                    time.Time
-	Outputs                         []stackOutput `xml:"Outputs>member"`
-	resources                       map[string]stackBucket
-}
+type (
+	stackEvent  struct{ LogicalResourceId, ResourceStatus, ResourceStatusReason string }
+	bucketStack struct {
+		template                        string
+		roles                           map[string]backend.IAMRole
+		events                          []stackEvent
+		StackName, StackId, StackStatus string
+		CreationTime                    time.Time
+		Outputs                         []stackOutput `xml:"Outputs>member"`
+		resources                       map[string]stackBucket
+	}
+)
+
 type stackBucket struct {
 	LogicalResourceId, PhysicalResourceId, ResourceType string
 	created                                             time.Time
@@ -34,6 +41,7 @@ type (
 			StackId   string        `xml:",omitempty"`
 			Stacks    []bucketStack `xml:"Stacks>member"`
 			Resources []stackBucket `xml:"StackResources>member"`
+			Events    []stackEvent  `xml:"StackEvents>member"`
 			Summaries []bucketStack `xml:"StackSummaries>member"`
 			Detail    *stackBucket  `xml:"StackResourceDetail,omitempty"`
 		}
@@ -81,8 +89,9 @@ func (h *Handler) handleBucketStack(w http.ResponseWriter, r *http.Request, acti
 			CreationTime: time.Now().UTC(),
 			resources:    map[string]stackBucket{},
 		}
-		if err := h.deployStack(r, stack, owner, region); err != nil {
-			_ = h.removeStack(stack, owner, true)
+		stack.template = r.Form.Get("TemplateBody")
+		if err := h.deployStack(r, stack, owner, region, nil); err != nil {
+			h.removeStackRoles(stack, caller.AccountID)
 			writeIAMError(
 				w,
 				400,
@@ -96,9 +105,10 @@ func (h *Handler) handleBucketStack(w http.ResponseWriter, r *http.Request, acti
 		response.Result.StackId = stack.StackId
 	case action == "DeleteStack":
 		if stack != nil {
-			if err := h.removeStack(stack, owner, false); err != nil {
+			if err := h.removeStack(stack, owner); err != nil {
 				stack.StackStatus = "DELETE_FAILED"
 			} else {
+				h.removeStackRoles(stack, caller.AccountID)
 				delete(h.stacks, key)
 			}
 		}
@@ -111,6 +121,30 @@ func (h *Handler) handleBucketStack(w http.ResponseWriter, r *http.Request, acti
 	case stack == nil:
 		writeIAMError(w, 400, "ValidationError", "Stack with id "+xmlText(name)+" does not exist")
 		return
+	case action == "DescribeStackEvents":
+		response.Result.Events = stack.events
+	case action == "UpdateStack":
+		if r.Form.Get("UsePreviousTemplate") != "true" {
+			writeIAMError(w, 400, "ValidationError", "Only parameter updates are supported")
+			return
+		}
+		next := *stack
+		next.Outputs = nil
+		next.resources = map[string]stackBucket{}
+		if err := h.deployStack(r, &next, owner, region, stack); err != nil {
+			stack.StackStatus = "UPDATE_ROLLBACK_COMPLETE"
+			for id, res := range next.resources {
+				if strings.Contains(err.Error(), res.PhysicalResourceId) {
+					stack.events = append(
+						[]stackEvent{{id, "UPDATE_FAILED", err.Error()}},
+						stack.events...)
+				}
+			}
+		} else {
+			next.StackStatus = "UPDATE_COMPLETE"
+			h.stacks[key] = &next
+		}
+		response.Result.StackId = stack.StackId
 	case action == "DescribeStacks":
 		response.Result.Stacks = []bucketStack{*stack}
 	case action == "DescribeStackResources":
@@ -137,9 +171,21 @@ func xmlText(value string) string {
 	return b.String()
 }
 
-func (h *Handler) removeStack(s *bucketStack, owner string, rollback bool) error {
+func (h *Handler) removeStackRoles(s *bucketStack, account string) {
+	for _, role := range s.roles {
+		if current, ok := h.backend.GetRole(
+			account,
+			role.RoleName,
+		); ok &&
+			current.RoleId == role.RoleId {
+			_ = h.backend.DeleteRole(account, role.RoleName)
+		}
+	}
+}
+
+func (h *Handler) removeStack(s *bucketStack, owner string) error {
 	for _, res := range s.resources {
-		if res.retain && !rollback {
+		if res.retain {
 			continue
 		}
 		if err := h.backend.DeleteStackBucket(
@@ -154,8 +200,8 @@ func (h *Handler) removeStack(s *bucketStack, owner string, rollback bool) error
 }
 
 type stackResource struct {
-	Type, DeletionPolicy string
-	Properties           map[string]any
+	Type, DeletionPolicy, UpdateReplacePolicy string
+	Properties                                map[string]any
 }
 type stackTemplate struct {
 	Parameters map[string]struct{ Default string }
@@ -194,6 +240,9 @@ func (refs stackRefs) resolve(v any) (any, error) {
 			if refs[id] == "" {
 				return nil, errors.New("unknown bucket")
 			}
+			if arn := refs[id+".Arn"]; arn != "" {
+				return arn, nil
+			}
 			return "arn:aws:s3:::" + refs[id], nil
 		}
 		if join, ok := x["Fn::Join"].([]any); ok && len(join) == 2 {
@@ -225,10 +274,17 @@ func (refs stackRefs) resolve(v any) (any, error) {
 	return v, nil
 }
 
-func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region string) error {
+func (h *Handler) deployStack(
+	r *http.Request,
+	s *bucketStack,
+	owner, region string,
+	previous *bucketStack,
+) error {
+	draft := &Handler{backend: backend.New()}
+	existing := map[string]time.Time{}
 	var doc stackTemplate
-	if json.Unmarshal([]byte(r.Form.Get("TemplateBody")), &doc) != nil || len(doc.Resources) == 0 {
-		return errors.New("expected a JSON template containing S3 resources")
+	if parseStackTemplate(s.template, &doc) != nil || len(doc.Resources) == 0 {
+		return errors.New("expected a template containing S3 resources")
 	}
 	refs := stackRefs{
 		"AWS::Region":    region,
@@ -255,6 +311,43 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 				return err
 			}
 			refs[id], _ = v.(string)
+			if v == nil {
+				refs[id] = "stack-" + strings.ToLower(generateRequestId())
+				if previous != nil {
+					refs[id] = previous.resources[id].PhysicalResourceId
+				}
+			}
+		case "AWS::IAM::Role":
+			if r.Form.Get("Capabilities.member.1") != "CAPABILITY_IAM" {
+				return errors.New("IAM capability required")
+			}
+			if s.roles == nil {
+				s.roles = map[string]backend.IAMRole{}
+			}
+			role, ok := s.roles[id]
+			if !ok {
+				trust, err := refs.resolve(res.Properties["AssumeRolePolicyDocument"])
+				if err != nil {
+					return err
+				}
+				raw, err := json.Marshal(trust)
+				if err != nil {
+					return err
+				}
+				role, err = h.backend.CreateRole(
+					refs["AWS::AccountId"],
+					"stack-"+generateRequestId(),
+					"/",
+					string(raw),
+					3600,
+				)
+				if err != nil {
+					return err
+				}
+				s.roles[id] = role
+			}
+			refs[id] = role.RoleName
+			refs[id+".Arn"] = role.Arn
 		case "AWS::S3::BucketPolicy":
 		default:
 			return fmt.Errorf("unsupported resource %s", res.Type)
@@ -283,13 +376,13 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 				tags[k] = r.Form.Get(prefix + "Value")
 			}
 		}
-		if err := h.backend.CreateGeneralBucket(
+		if err := draft.backend.CreateGeneralBucket(
 			name,
 			backend.CreateBucketOptions{Owner: owner, Location: region, Tags: tags},
 		); err != nil {
 			return err
 		}
-		bucket, ok := h.backend.GetBucket(name)
+		bucket, ok := draft.backend.GetBucket(name)
 		if !ok {
 			return backend.ErrBucketNotFound
 		}
@@ -300,7 +393,16 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 			bucket.CreationDate,
 			res.DeletionPolicy == "Retain",
 		}
-		if err := h.configureStackBucket(name, res.Properties); err != nil {
+		if previous != nil {
+			old := previous.resources[id]
+			if old.PhysicalResourceId == name {
+				existing[name] = old.created
+				s.resources[id] = old
+			} else if res.UpdateReplacePolicy != "Retain" {
+				return errors.New("replacement requires Retain")
+			}
+		}
+		if err := draft.configureStackBucket(name, res.Properties); err != nil {
 			return err
 		}
 	}
@@ -325,7 +427,7 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 		if err != nil {
 			return err
 		}
-		if err := h.backend.UpdateBucket(
+		if err := draft.backend.UpdateBucket(
 			name,
 			func(b *backend.Bucket) { b.Policy = string(policy) },
 		); err != nil {
@@ -339,7 +441,11 @@ func (h *Handler) deployStack(r *http.Request, s *bucketStack, owner, region str
 		}
 		s.Outputs = append(s.Outputs, stackOutput{k, fmt.Sprint(value)})
 	}
-	return nil
+	drafts := map[string]*backend.Bucket{}
+	for _, res := range s.resources {
+		drafts[res.PhysicalResourceId], _ = draft.backend.GetBucket(res.PhysicalResourceId)
+	}
+	return h.backend.PublishStack(owner, drafts, existing)
 }
 
 type stackBucketProperties struct {
@@ -432,11 +538,13 @@ func (h *Handler) configureStackBucket(name string, props map[string]any) error 
 			if rule.ExpirationInDays > 0 {
 				r.Expiration = &backend.LifecycleExpiration{Days: rule.ExpirationInDays}
 			}
-			if len(rule.TagFilters) == 1 && r.Prefix == "" {
-				r.Filter = &backend.LifecycleFilter{Tag: &rule.TagFilters[0]}
-			} else if len(rule.TagFilters) > 0 {
+			if len(rule.TagFilters) > 0 {
 				r.Filter = &backend.LifecycleFilter{
-					And: &backend.LifecycleFilterAnd{Prefix: r.Prefix, Tags: rule.TagFilters},
+					And: &backend.LifecycleFilterAnd{
+						PrefixSet: true,
+						Prefix:    r.Prefix,
+						Tags:      rule.TagFilters,
+					},
 				}
 				r.Prefix = ""
 			}

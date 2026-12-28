@@ -150,7 +150,7 @@ func setObjectLockHeaders(w http.ResponseWriter, obj *backend.Object) {
 	setEventHoldHeaders(w.Header(), obj.EventHold)
 	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
 		w.Header().
-			Set("x-amz-object-lock-retain-until-date", until.Format("2006-01-02T15:04:05.000Z"))
+			Set("x-amz-object-lock-retain-until-date", until.UTC().Format(time.RFC3339Nano))
 	}
 	if obj.LegalHoldStatus != "" {
 		w.Header().Set("x-amz-object-lock-legal-hold", obj.LegalHoldStatus)
@@ -759,10 +759,10 @@ func (h *Handler) objectForRead(
 	bucket, key string,
 ) *backend.Object {
 	v := r.URL.Query().Get("versionId")
-	if !validRequestedVersion(w, r, v) {
+	obj, err := h.backend.GetObjectVersion(bucket, key, v)
+	if !errors.Is(err, backend.ErrBucketNotFound) && !validRequestedVersion(w, r, v) {
 		return nil
 	}
-	obj, err := h.backend.GetObjectVersion(bucket, key, v)
 	if err != nil {
 		if h.validateSSECAccess(w, r, nil) {
 			return nil
@@ -852,7 +852,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		})
 		return
 	}
-	if escapesBucket(key) {
+	if strings.IndexByte(key, 0) >= 0 || escapesBucket(key) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
