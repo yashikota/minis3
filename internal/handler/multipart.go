@@ -3,12 +3,12 @@ package handler
 import (
 	"bytes"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"slices"
-
 	"net/http"
 	"net/url"
 	"strconv"
@@ -214,6 +214,21 @@ func (h *Handler) handleCreateMultipartUpload(
 		ContentEncoding:    r.Header.Get("Content-Encoding"),
 		ContentLanguage:    r.Header.Get("Content-Language"),
 		ContentDisposition: r.Header.Get("Content-Disposition"),
+	}
+	var metadataBytes int
+	for k, v := range opts.Metadata {
+		metadataBytes += len(k) + len(v)
+	}
+	if metadataBytes > 2048 {
+		backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: "MetadataTooLarge", Message: "Your metadata headers exceed the maximum allowed metadata size", Size: metadataBytes, MaxSizeAllowed: 2048})
+		return
+	}
+	if redirect := r.Header.Get("x-amz-website-redirect-location"); redirect != "" {
+		if !strings.HasPrefix(redirect, "/") && !strings.HasPrefix(redirect, "http://") && !strings.HasPrefix(redirect, "https://") {
+			backend.WriteError(w, 400, "InvalidRedirectLocation", "The website redirect location must have a prefix of 'http://' or 'https://' or '/'.")
+			return
+		}
+		opts.WebsiteRedirectLocation = redirect
 	}
 	bucketOwnership := backend.ObjectOwnershipObjectWriter
 	if bucket, ok := h.backend.GetBucket(bucketName); ok && bucket.ObjectOwnership != "" {
@@ -433,6 +448,13 @@ func (h *Handler) handleUploadPart(
 	}
 	defer func() { _ = r.Body.Close() }()
 
+	if hash := r.Header.Get("x-amz-content-sha256"); len(hash) == sha256.Size*2 {
+		sum := sha256.Sum256(data)
+		if !strings.EqualFold(hash, hex.EncodeToString(sum[:])) {
+			backend.WriteError(w, 400, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.")
+			return
+		}
+	}
 	if _, present := r.Header["Content-Md5"]; present {
 		v := r.Header.Get("Content-MD5")
 		if code, msg := validateContentMD5(v, data); code != "" {
@@ -534,9 +556,20 @@ func (h *Handler) handleCompleteMultipartUpload(
 		return
 	}
 	var completeReq backend.CompleteMultipartUploadRequest
-	if err := xml.Unmarshal(body, &completeReq); err != nil || len(completeReq.Parts) == 0 || slices.ContainsFunc(completeReq.Parts, func(p backend.CompletePart) bool { return p.PartNumber == 0 || p.ETag == "" }) {
+	if err := xml.Unmarshal(body, &completeReq); err != nil || len(completeReq.Parts) == 0 {
 		backend.WriteError(w, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
 		return
+	}
+	for _, p := range completeReq.Parts {
+		if p.PartNumber <= 0 {
+			value := strconv.Itoa(p.PartNumber)
+			backend.WriteInvalidArgument(w, "PartNumber", &value, "PartNumber must be >= 1")
+			return
+		}
+		if invalid := invalidPartChecksums(p); invalid != "" {
+			backend.WriteInvalidArgument(w, "Checksum", &invalid, "Invalid Base64 or multiple checksums present in request")
+			return
+		}
 	}
 	if v := r.Header.Get("If-None-Match"); v != "" && v != "*" {
 		backend.WriteDetailedError(w, http.StatusNotImplemented, backend.ErrorResponse{Code: "NotImplemented", Message: "A header you provided implies functionality that is not implemented", Header: "If-None-Match", AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API"})
@@ -718,7 +751,7 @@ func (h *Handler) handleListMultipartUploads(
 	}
 	encode := func(v string) string {
 		if encoding == "url" {
-			return s3URLEncode(v)
+			return strings.ReplaceAll(s3URLEncode(v), "%20", "+")
 		}
 		return v
 	}
@@ -1291,6 +1324,11 @@ func applyCompleteChecksums(
 		if expected == "" {
 			canValidate = false
 			break
+		}
+		for _, candidate := range checksumHeaders {
+			if candidate.algorithm != algorithm && checksumFromCompletePart(candidate.algorithm, p) != "" {
+				return &completionError{400, "BadDigest", fmt.Sprintf("The %s you specified for part %d did not match what we received.", strings.ToLower(candidate.algorithm), p.PartNumber)}
+			}
 		}
 		provided := checksumFromCompletePart(algorithm, p)
 		if provided == "" && checksumType == "COMPOSITE" {

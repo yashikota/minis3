@@ -141,3 +141,43 @@ func TestMultipartAdditionalCompositeDigests(t *testing.T) {
 		})
 	}
 }
+
+func TestMultipartSparsePartsAndInitiationHeaders(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustPublicWriteBucket(t, b, "mp-sparse", "minis3-access-key")
+	target := "http://example.test/mp-sparse/key"
+	w := doRequest(h, newRequest("POST", target+"?uploads", "", map[string]string{"x-amz-meta-note": strings.Repeat("x", 2045)}))
+	requireStatus(t, w, 400)
+	requireS3ErrorCode(t, w, "MetadataTooLarge")
+	id := createMultipartUpload(t, h, "mp-sparse", "key", map[string]string{"x-amz-meta-note": strings.Repeat("x", 2044), "x-amz-website-redirect-location": "/index.html"})
+	target += "?uploadId=" + id
+	wrong := doRequest(h, newRequest("PUT", target+"&partNumber=99", "hello", map[string]string{"x-amz-content-sha256": strings.Repeat("0", 64)}))
+	requireStatus(t, wrong, 400)
+	requireS3ErrorCode(t, wrong, "XAmzContentSHA256Mismatch")
+	part, err := b.UploadPart("mp-sparse", "key", id, 99, []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ fields, code string }{
+		{"", "MalformedXML"},
+		{"<PartNumber>0</PartNumber>", "InvalidArgument"},
+		{"<PartNumber>99</PartNumber><Size>5</Size>", "MalformedXML"},
+		{"<PartNumber>99</PartNumber><ChecksumCRC32>!</ChecksumCRC32>", "InvalidArgument"},
+		{"<PartNumber>99</PartNumber><ChecksumCRC32>NhCmhg==</ChecksumCRC32><ChecksumSHA1>qvTGHdzF6KLavt4PO0gs2a6pQ00=</ChecksumSHA1>", "InvalidArgument"},
+		{"<PartNumber>99</PartNumber>", ""},
+	} {
+		body := fmt.Sprintf(`<CompleteMultipartUpload><Part>%s<ETag>%s</ETag></Part></CompleteMultipartUpload>`, tc.fields, part.ETag)
+		done := doRequest(h, newRequest("POST", target, body, nil))
+		if tc.code != "" {
+			requireStatus(t, done, 400)
+			requireS3ErrorCode(t, done, tc.code)
+			continue
+		}
+		requireStatus(t, done, 200)
+	}
+	obj, err := b.GetObject("mp-sparse", "key")
+	if err != nil || len(obj.Parts) != 1 || obj.Parts[0].PartNumber != 1 || obj.WebsiteRedirectLocation != "/index.html" {
+		t.Fatalf("completed sparse upload: %+v, %v", obj, err)
+	}
+}

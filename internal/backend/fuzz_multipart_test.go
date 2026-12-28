@@ -13,6 +13,8 @@ func FuzzNormalizeCompleteParts(f *testing.F) {
 			{PartNumber: pn1, ETag: etag1, ChecksumCRC32: crc1},
 			{PartNumber: pn2, ETag: etag2, ChecksumCRC32: crc2},
 		}
-		_ = normalizeCompleteParts(parts)
+		if orderedCompleteParts(parts) != (pn1 < pn2) {
+			t.Fatal("incorrect part ordering")
+		}
 	})
 }

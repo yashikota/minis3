@@ -466,41 +466,42 @@ const (
 
 // MultipartUpload represents an in-progress multipart upload.
 type MultipartUpload struct {
-	UploadId             string
-	Bucket               string
-	Key                  string
-	Initiator            *Owner
-	Owner                *Owner
-	Initiated            string // RFC3339 formatted time
-	Parts                map[int]*PartInfo
-	ContentType          string
-	Metadata             map[string]string
-	Tags                 map[string]string
-	CacheControl         string
-	Expires              *time.Time
-	ContentEncoding      string
-	ContentLanguage      string
-	ContentDisposition   string
-	RetentionMode        string
-	RetainUntilDate      *time.Time
-	LegalHoldStatus      string
-	StorageClass         string
-	ServerSideEncryption string
-	SSEKMSKeyId          string
-	SSECustomerAlgorithm string
-	SSECustomerKeyMD5    string
-	ChecksumAlgorithm    string
-	ChecksumType         string
-	ChecksumCRC32        string
-	ChecksumCRC32C       string
-	ChecksumCRC64NVME    string
-	ChecksumSHA1         string
-	ChecksumSHA256       string
-	ChecksumMD5          string
-	ChecksumSHA512       string
-	ChecksumXXHASH3      string
-	ChecksumXXHASH64     string
-	ChecksumXXHASH128    string
+	UploadId                string
+	Bucket                  string
+	Key                     string
+	Initiator               *Owner
+	Owner                   *Owner
+	Initiated               string // RFC3339 formatted time
+	Parts                   map[int]*PartInfo
+	WebsiteRedirectLocation string
+	ContentType             string
+	Metadata                map[string]string
+	Tags                    map[string]string
+	CacheControl            string
+	Expires                 *time.Time
+	ContentEncoding         string
+	ContentLanguage         string
+	ContentDisposition      string
+	RetentionMode           string
+	RetainUntilDate         *time.Time
+	LegalHoldStatus         string
+	StorageClass            string
+	ServerSideEncryption    string
+	SSEKMSKeyId             string
+	SSECustomerAlgorithm    string
+	SSECustomerKeyMD5       string
+	ChecksumAlgorithm       string
+	ChecksumType            string
+	ChecksumCRC32           string
+	ChecksumCRC32C          string
+	ChecksumCRC64NVME       string
+	ChecksumSHA1            string
+	ChecksumSHA256          string
+	ChecksumMD5             string
+	ChecksumSHA512          string
+	ChecksumXXHASH3         string
+	ChecksumXXHASH64        string
+	ChecksumXXHASH128       string
 }
 
 // PartInfo represents an uploaded part.

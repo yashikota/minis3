@@ -412,7 +412,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			newRequest(
 				http.MethodPost,
 				fmt.Sprintf("http://example.test/mp-gap/checksum?uploadId=%s", uploadID),
-				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag+`</ETag><ChecksumSHA256>bad</ChecksumSHA256></Part></CompleteMultipartUpload>`,
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag+`</ETag><ChecksumSHA256>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ChecksumSHA256></Part></CompleteMultipartUpload>`,
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)

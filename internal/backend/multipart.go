@@ -3,10 +3,10 @@ package backend
 import (
 	"bytes"
 	"crypto/md5"
-
 	"encoding/hex"
+	"encoding/xml"
+	"errors"
 	"fmt"
-
 	"io"
 	"sort"
 	"strings"
@@ -15,30 +15,31 @@ import (
 
 // CreateMultipartUploadOptions contains options for CreateMultipartUpload.
 type CreateMultipartUploadOptions struct {
-	ContentType          string
-	Owner                *Owner
-	Metadata             map[string]string
-	Tags                 map[string]string
-	CacheControl         string
-	Expires              *time.Time
-	ContentEncoding      string
-	ContentLanguage      string
-	ContentDisposition   string
-	RetentionMode        string
-	RetainUntilDate      *time.Time
-	LegalHoldStatus      string
-	StorageClass         string
-	ServerSideEncryption string
-	SSEKMSKeyId          string
-	SSECustomerAlgorithm string
-	SSECustomerKeyMD5    string
-	ChecksumAlgorithm    string
-	ChecksumType         string
-	ChecksumCRC32        string
-	ChecksumCRC32C       string
-	ChecksumCRC64NVME    string
-	ChecksumSHA1         string
-	ChecksumSHA256       string
+	WebsiteRedirectLocation string
+	ContentType             string
+	Owner                   *Owner
+	Metadata                map[string]string
+	Tags                    map[string]string
+	CacheControl            string
+	Expires                 *time.Time
+	ContentEncoding         string
+	ContentLanguage         string
+	ContentDisposition      string
+	RetentionMode           string
+	RetainUntilDate         *time.Time
+	LegalHoldStatus         string
+	StorageClass            string
+	ServerSideEncryption    string
+	SSEKMSKeyId             string
+	SSECustomerAlgorithm    string
+	SSECustomerKeyMD5       string
+	ChecksumAlgorithm       string
+	ChecksumType            string
+	ChecksumCRC32           string
+	ChecksumCRC32C          string
+	ChecksumCRC64NVME       string
+	ChecksumSHA1            string
+	ChecksumSHA256          string
 }
 
 // CreateMultipartUpload initiates a multipart upload and returns an upload ID.
@@ -76,36 +77,37 @@ func (b *Backend) CreateMultipartUpload(
 		owner = OwnerForAccessKey(bucket.OwnerAccessKey)
 	}
 	upload := &MultipartUpload{
-		UploadId:             uploadId,
-		Bucket:               bucketName,
-		Key:                  key,
-		Initiator:            owner,
-		Owner:                owner,
-		Initiated:            time.Now().UTC().Format(time.RFC3339),
-		Parts:                make(map[int]*PartInfo),
-		ContentType:          opts.ContentType,
-		Metadata:             opts.Metadata,
-		Tags:                 opts.Tags,
-		CacheControl:         opts.CacheControl,
-		Expires:              opts.Expires,
-		ContentEncoding:      opts.ContentEncoding,
-		ContentLanguage:      opts.ContentLanguage,
-		ContentDisposition:   opts.ContentDisposition,
-		RetentionMode:        opts.RetentionMode,
-		RetainUntilDate:      opts.RetainUntilDate,
-		LegalHoldStatus:      opts.LegalHoldStatus,
-		StorageClass:         bucket.storageClass(opts.StorageClass),
-		ServerSideEncryption: opts.ServerSideEncryption,
-		SSEKMSKeyId:          opts.SSEKMSKeyId,
-		SSECustomerAlgorithm: opts.SSECustomerAlgorithm,
-		SSECustomerKeyMD5:    opts.SSECustomerKeyMD5,
-		ChecksumAlgorithm:    strings.ToUpper(strings.TrimSpace(opts.ChecksumAlgorithm)),
-		ChecksumType:         strings.ToUpper(strings.TrimSpace(opts.ChecksumType)),
-		ChecksumCRC32:        opts.ChecksumCRC32,
-		ChecksumCRC32C:       opts.ChecksumCRC32C,
-		ChecksumCRC64NVME:    opts.ChecksumCRC64NVME,
-		ChecksumSHA1:         opts.ChecksumSHA1,
-		ChecksumSHA256:       opts.ChecksumSHA256,
+		UploadId:                uploadId,
+		Bucket:                  bucketName,
+		Key:                     key,
+		Initiator:               owner,
+		Owner:                   owner,
+		Initiated:               time.Now().UTC().Format(time.RFC3339),
+		Parts:                   make(map[int]*PartInfo),
+		ContentType:             opts.ContentType,
+		WebsiteRedirectLocation: opts.WebsiteRedirectLocation,
+		Metadata:                opts.Metadata,
+		Tags:                    opts.Tags,
+		CacheControl:            opts.CacheControl,
+		Expires:                 opts.Expires,
+		ContentEncoding:         opts.ContentEncoding,
+		ContentLanguage:         opts.ContentLanguage,
+		ContentDisposition:      opts.ContentDisposition,
+		RetentionMode:           opts.RetentionMode,
+		RetainUntilDate:         opts.RetainUntilDate,
+		LegalHoldStatus:         opts.LegalHoldStatus,
+		StorageClass:            bucket.storageClass(opts.StorageClass),
+		ServerSideEncryption:    opts.ServerSideEncryption,
+		SSEKMSKeyId:             opts.SSEKMSKeyId,
+		SSECustomerAlgorithm:    opts.SSECustomerAlgorithm,
+		SSECustomerKeyMD5:       opts.SSECustomerKeyMD5,
+		ChecksumAlgorithm:       strings.ToUpper(strings.TrimSpace(opts.ChecksumAlgorithm)),
+		ChecksumType:            strings.ToUpper(strings.TrimSpace(opts.ChecksumType)),
+		ChecksumCRC32:           opts.ChecksumCRC32,
+		ChecksumCRC32C:          opts.ChecksumCRC32C,
+		ChecksumCRC64NVME:       opts.ChecksumCRC64NVME,
+		ChecksumSHA1:            opts.ChecksumSHA1,
+		ChecksumSHA256:          opts.ChecksumSHA256,
 	}
 
 	// Apply bucket default encryption if no explicit SSE is specified
@@ -169,6 +171,26 @@ func (b *Backend) UploadPart(
 	return snapshot(part), nil
 }
 
+// UnmarshalXML distinguishes a missing part number (invalid document)
+// from a supplied zero (invalid argument).
+func (p *CompletePart) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type wirePart CompletePart
+	var value struct {
+		wirePart
+		Number  *int       `xml:"PartNumber"`
+		Unknown []xml.Name `xml:",any"`
+	}
+	if err := d.DecodeElement(&value, &start); err != nil {
+		return err
+	}
+	if value.Number == nil || value.ETag == "" || len(value.Unknown) > 0 {
+		return errors.New("invalid completion part")
+	}
+	*p = CompletePart(value.wirePart)
+	p.PartNumber = *value.Number
+	return nil
+}
+
 // MultipartPartError identifies the rejected part without exposing its payload.
 type MultipartPartError struct {
 	Cause  error
@@ -216,30 +238,23 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	if len(parts) == 0 {
 		return nil, ErrInvalidPart
 	}
-	// Duplicate part numbers are allowed: the last entry wins, matching AWS
-	// behavior (see s3-tests test_multipart_resend_first_finishes_last, where
-	// a resent part appears twice in the Complete request).
-	normalizedParts := normalizeCompleteParts(parts)
+	if !orderedCompleteParts(parts) {
+		return nil, ErrInvalidPartOrder
+	}
 	if check != nil {
 		currentETag := ""
 		if current := bucket.Objects[key].getCurrentVisibleVersion(); current != nil {
 			currentETag = current.ETag
 		}
 		upload = snapshot(upload)
-		if err := check(currentETag, upload, normalizedParts); err != nil {
+		if err := check(currentETag, upload, parts); err != nil {
 			return nil, err
 		}
 	}
-	for i := 1; i < len(normalizedParts); i++ {
-		if normalizedParts[i].PartNumber <= normalizedParts[i-1].PartNumber {
-			return nil, ErrInvalidPartOrder
-		}
-	}
-
 	var combinedData bytes.Buffer
 	var partETags []string
 
-	for _, p := range normalizedParts {
+	for _, p := range parts {
 		uploadedPart, exists := upload.Parts[p.PartNumber]
 		if !exists {
 			return nil, &MultipartPartError{Cause: ErrInvalidPart, Number: p.PartNumber, ETag: strings.Trim(p.ETag, `"`)}
@@ -254,7 +269,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 		}
 
 		// Check minimum part size (5MB) for all parts except the last one
-		if p.PartNumber != normalizedParts[len(normalizedParts)-1].PartNumber &&
+		if p.PartNumber != parts[len(parts)-1].PartNumber &&
 			uploadedPart.Size < 5*1024*1024 {
 			return nil, &MultipartPartError{Cause: ErrEntityTooSmall, Number: p.PartNumber, ETag: uploadedETag, Size: uploadedPart.Size}
 		}
@@ -272,7 +287,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 		}
 		md5Hash.Write(decoded)
 	}
-	finalETag := fmt.Sprintf("\"%x-%d\"", md5Hash.Sum(nil), len(normalizedParts))
+	finalETag := fmt.Sprintf("\"%x-%d\"", md5Hash.Sum(nil), len(parts))
 
 	data := combinedData.Bytes()
 
@@ -296,29 +311,30 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	}
 
 	obj := &Object{
-		Key:                  key,
-		VersionId:            versionId,
-		IsLatest:             true,
-		IsDeleteMarker:       false,
-		LastModified:         time.Now().UTC(),
-		ETag:                 finalETag,
-		Size:                 int64(len(data)),
-		ContentType:          contentType,
-		Data:                 data,
-		Metadata:             upload.Metadata,
-		Tags:                 upload.Tags,
-		CacheControl:         upload.CacheControl,
-		Expires:              upload.Expires,
-		ContentEncoding:      upload.ContentEncoding,
-		ContentLanguage:      upload.ContentLanguage,
-		ContentDisposition:   upload.ContentDisposition,
-		StorageClass:         storageClass,
-		ServerSideEncryption: upload.ServerSideEncryption,
-		SSEKMSKeyId:          upload.SSEKMSKeyId,
-		SSECustomerAlgorithm: upload.SSECustomerAlgorithm,
-		SSECustomerKeyMD5:    upload.SSECustomerKeyMD5,
-		Owner:                upload.Owner,
-		ACL:                  NewDefaultACLForOwner(upload.Owner),
+		Key:                     key,
+		VersionId:               versionId,
+		IsLatest:                true,
+		IsDeleteMarker:          false,
+		LastModified:            time.Now().UTC(),
+		ETag:                    finalETag,
+		Size:                    int64(len(data)),
+		ContentType:             contentType,
+		WebsiteRedirectLocation: upload.WebsiteRedirectLocation,
+		Data:                    data,
+		Metadata:                upload.Metadata,
+		Tags:                    upload.Tags,
+		CacheControl:            upload.CacheControl,
+		Expires:                 upload.Expires,
+		ContentEncoding:         upload.ContentEncoding,
+		ContentLanguage:         upload.ContentLanguage,
+		ContentDisposition:      upload.ContentDisposition,
+		StorageClass:            storageClass,
+		ServerSideEncryption:    upload.ServerSideEncryption,
+		SSEKMSKeyId:             upload.SSEKMSKeyId,
+		SSECustomerAlgorithm:    upload.SSECustomerAlgorithm,
+		SSECustomerKeyMD5:       upload.SSECustomerKeyMD5,
+		Owner:                   upload.Owner,
+		ACL:                     NewDefaultACLForOwner(upload.Owner),
 	}
 	if strings.EqualFold(bucket.ObjectOwnership, ObjectOwnershipBucketOwnerEnforced) {
 		obj.Owner = OwnerForAccessKey(bucket.OwnerAccessKey)
@@ -370,11 +386,11 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 
 	// Save part information for PartNumber support in GetObject/HeadObject
 	var objectParts []ObjectPart
-	var offset int64
-	for _, p := range normalizedParts {
+	// Completed parts are addressed by position, including sparse uploads.
+	for i, p := range parts {
 		uploadedPart := upload.Parts[p.PartNumber]
 		objectParts = append(objectParts, ObjectPart{
-			PartNumber:        p.PartNumber,
+			PartNumber:        i + 1,
 			Size:              uploadedPart.Size,
 			ETag:              uploadedPart.ETag,
 			ChecksumCRC32:     uploadedPart.ChecksumCRC32,
@@ -388,7 +404,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 			ChecksumXXHASH64:  uploadedPart.ChecksumXXHASH64,
 			ChecksumXXHASH128: uploadedPart.ChecksumXXHASH128,
 		})
-		offset += uploadedPart.Size
+
 	}
 	obj.Parts = objectParts
 
@@ -517,19 +533,15 @@ func (b *Backend) generateUploadIdLocked() string {
 	return fmt.Sprintf("%016x", b.uploadSeq) + generateRandomID(12)
 }
 
-func normalizeCompleteParts(parts []CompletePart) []CompletePart {
-	lastIndexByPartNumber := make(map[int]int, len(parts))
-	for idx, part := range parts {
-		lastIndexByPartNumber[part.PartNumber] = idx
-	}
-
-	normalized := make([]CompletePart, 0, len(lastIndexByPartNumber))
-	for idx, part := range parts {
-		if lastIndexByPartNumber[part.PartNumber] == idx {
-			normalized = append(normalized, part)
+// UploadPart can replace an earlier part, but completion must name
+// each selected part exactly once in strictly ascending order.
+func orderedCompleteParts(parts []CompletePart) bool {
+	for i := 1; i < len(parts); i++ {
+		if parts[i-1].PartNumber >= parts[i].PartNumber {
+			return false
 		}
 	}
-	return normalized
+	return true
 }
 
 // AbortMultipartUpload aborts a multipart upload.
