@@ -64,6 +64,7 @@ type recordingResponseWriter struct {
 	status      int
 	bytes       int64
 	wroteHeader bool
+	request     *http.Request
 }
 
 func (rw *recordingResponseWriter) WriteHeader(statusCode int) {
@@ -109,8 +110,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("x-amz-request-id", requestID)
 	w.Header().Set("x-amz-id-2", hostID)
 	rw := &recordingResponseWriter{
-		ResponseWriter: w,
-		status:         http.StatusOK,
+		ResponseWriter: w, request: r,
+		status: http.StatusOK,
 	}
 	h.handleRequest(rw, r)
 	h.emitServerAccessLog(r, rw.status, rw.bytes, requestID, hostID)
@@ -248,16 +249,13 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		h.setCORSHeadersForRequest(w, bucketName, origin, corsMethod, "")
 	}
-	expectedBucketOwner := r.Header.Get("x-amz-expected-bucket-owner")
-	if expectedBucketOwner != "" {
-		wantID := backend.DefaultOwner().ID
-		if owner := h.bucketOwner(bucketName); owner != nil {
-			wantID = owner.ID
-		}
-		if expectedBucketOwner != wantID {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
+	if !h.ownerMatches(bucketName, r.Header.Get("x-amz-expected-bucket-owner")) {
+		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		return
+	}
+	if len(key) > 1024 {
+		backend.WriteError(w, http.StatusBadRequest, "KeyTooLongError", "Your key is too long")
+		return
 	}
 
 	if op := resolveS3Operation(r, key); op.Auth == authRouter &&
@@ -1794,4 +1792,57 @@ func corsHeaderMatch(pattern, header string) bool {
 	}
 	matched, err := path.Match(pattern, header)
 	return err == nil && matched
+}
+
+// Expected-owner headers carry an AWS account number. Local credentials also
+// support their canonical ID for callers that use the ACL representation.
+func (h *Handler) ownerMatches(bucket, expected string) bool {
+	if expected == "" {
+		return true
+	}
+	b, ok := h.backend.GetBucket(bucket)
+	if !ok {
+		return true
+	}
+	owner := backend.OwnerForAccessKey(b.OwnerAccessKey)
+	account := h.backend.PrincipalForAccessKey(b.OwnerAccessKey)
+	if owner.ID == backend.DefaultOwner().ID && expected == "000000000000" {
+		return true
+	}
+	return expected == owner.ID || account != nil && account.AccountID == expected
+}
+
+// PopulateError supplies the resource identifiers used by the S3 REST XML protocol.
+func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
+	r := rw.request
+	if r == nil {
+		return
+	}
+	bucket, key := extractBucketAndKey(r.URL.Path)
+	switch e.Code {
+	case "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
+		e.BucketName = bucket
+	case "NoSuchVersion":
+		e.VersionId = r.URL.Query().Get("versionId")
+		fallthrough
+	case "NoSuchKey":
+		e.Key = key
+	case "NoSuchUpload":
+		e.UploadId = r.URL.Query().Get("uploadId")
+	case "KeyTooLongError":
+		e.Size = len(key)
+		e.MaxSizeAllowed = 1024
+	case "InvalidStorageClass":
+		e.StorageClassRequested = r.Header.Get("x-amz-storage-class")
+	case "PreconditionFailed":
+		if e.Condition != "" {
+			return
+		}
+		for _, k := range []string{"If-Match", "If-None-Match", "If-Unmodified-Since", "x-amz-copy-source-if-match", "x-amz-copy-source-if-none-match", "x-amz-copy-source-if-unmodified-since", "x-amz-copy-source-if-modified-since"} {
+			if r.Header.Get(k) != "" {
+				e.Condition = k
+				break
+			}
+		}
+	}
 }

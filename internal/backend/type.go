@@ -29,6 +29,8 @@ type Owner struct {
 }
 
 type BucketInfo struct {
+	BucketArn    string `xml:"BucketArn,omitempty"`
+	BucketRegion string `xml:"BucketRegion,omitempty"`
 	Name         string `xml:"Name"`
 	CreationDate string `xml:"CreationDate"`
 }
@@ -89,12 +91,26 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
-	XMLName   xml.Name `xml:"Error"`
-	Code      string   `xml:"Code"`
-	Message   string   `xml:"Message"`
-	Resource  string   `xml:"Resource"`
-	RequestID string   `xml:"RequestId"`
-	HostId    string   `xml:"HostId"` // optional but common
+	RangeRequested        string   `xml:"RangeRequested,omitempty"`
+	ActualObjectSize      *int64   `xml:"ActualObjectSize,omitempty"`
+	PartNumberRequested   int      `xml:"PartNumberRequested,omitempty"`
+	ActualPartCount       int      `xml:"ActualPartCount,omitempty"`
+	MaxSizeAllowed        int      `xml:"MaxSizeAllowed,omitempty"`
+	Size                  int      `xml:"Size,omitempty"`
+	Condition             string   `xml:"Condition,omitempty"`
+	StorageClassRequested string   `xml:"StorageClassRequested,omitempty"`
+	ArgumentValue         *string  `xml:"ArgumentValue,omitempty"`
+	ArgumentName          string   `xml:"ArgumentName,omitempty"`
+	UploadId              string   `xml:"UploadId,omitempty"`
+	VersionId             string   `xml:"VersionId,omitempty"`
+	Key                   string   `xml:"Key,omitempty"`
+	BucketName            string   `xml:"BucketName,omitempty"`
+	XMLName               xml.Name `xml:"Error"`
+	Code                  string   `xml:"Code"`
+	Message               string   `xml:"Message"`
+	Resource              string   `xml:"Resource,omitempty"`
+	RequestID             string   `xml:"RequestId"`
+	HostId                string   `xml:"HostId"` // optional but common
 }
 
 // DeleteObjectsResult represents the result of deleting a single object in batch delete.
@@ -132,6 +148,7 @@ type ListObjectsV2Result struct {
 }
 
 type ObjectInfo struct {
+	ChecksumType      string         `xml:"ChecksumType,omitempty"`
 	Key               string         `xml:"Key"`
 	LastModified      string         `xml:"LastModified"`
 	ETag              string         `xml:"ETag"`
@@ -282,14 +299,16 @@ type ListVersionsResult struct {
 
 // VersionInfo represents a single version in ListObjectVersions.
 type VersionInfo struct {
-	Key          string `xml:"Key"`
-	VersionId    string `xml:"VersionId"`
-	IsLatest     bool   `xml:"IsLatest"`
-	LastModified string `xml:"LastModified"`
-	ETag         string `xml:"ETag"`
-	Size         int64  `xml:"Size"`
-	StorageClass string `xml:"StorageClass"`
-	Owner        *Owner `xml:"Owner,omitempty"`
+	ChecksumAlgorithm string `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType      string `xml:"ChecksumType,omitempty"`
+	Key               string `xml:"Key"`
+	VersionId         string `xml:"VersionId"`
+	IsLatest          bool   `xml:"IsLatest"`
+	LastModified      string `xml:"LastModified"`
+	ETag              string `xml:"ETag"`
+	Size              int64  `xml:"Size"`
+	StorageClass      string `xml:"StorageClass"`
+	Owner             *Owner `xml:"Owner,omitempty"`
 }
 
 // DeleteMarker represents a delete marker in ListObjectVersions.
