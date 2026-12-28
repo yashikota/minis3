@@ -25,7 +25,7 @@ func validateLifecycleRequest(w http.ResponseWriter, r *http.Request, c *backend
 		return invalid(strings.TrimSpace("Invalid TransitionDefaultMinimumObjectSize found: " + raw))
 	}
 	if len(c.Rules) == 0 {
-		backend.WriteError(w, 400, "MalformedXML", malformedConfig.message)
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 		return false
 	}
 	ids := map[string]bool{}

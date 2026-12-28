@@ -9,7 +9,7 @@ import (
 
 func validateCORS(rules []backend.CORSRule) *configurationError {
 	invalid := func(format string, args ...any) *configurationError {
-		return &configurationError{"InvalidRequest", fmt.Sprintf(format, args...)}
+		return &configurationError{Code: "InvalidRequest", Message: fmt.Sprintf(format, args...)}
 	}
 	if len(rules) == 0 {
 		return malformedConfig

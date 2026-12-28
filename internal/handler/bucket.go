@@ -693,7 +693,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 					return
 				}
 				if len(config.Unknown) > 0 {
-					backend.WriteError(w, 400, "MalformedXML", malformedConfig.message)
+					backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 					return
 				}
 				var valid bool
@@ -2742,13 +2742,10 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 }
 
 func sourceAccountIDForLogging(accessKey string) string {
-	switch accessKey {
-	case "root-access-key":
-		return "123456789012"
-	case "altroot-access-key":
-		return "210987654321"
+	if accessKey == "" {
+		return backend.DefaultOwner().ID
 	}
-	return backend.OwnerForAccessKey(accessKey).ID
+	return backend.PrincipalForAccessKey(accessKey).AccountID
 }
 
 // handleGetBucketLifecycleConfiguration handles GetBucketLifecycleConfiguration requests.
@@ -3160,7 +3157,7 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 	if problem := validateCORS(config.CORSRules); problem != nil {
-		backend.WriteError(w, 400, problem.code, problem.message)
+		backend.WriteError(w, 400, problem.Code, problem.Message)
 		return
 	}
 	if err := h.hooks.putBucketCORS(h, bucketName, &config); err != nil {

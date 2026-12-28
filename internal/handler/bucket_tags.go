@@ -22,7 +22,7 @@ func bucketTags(w http.ResponseWriter, entries []bucketTag, creating bool) (map[
 	tags := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		if entry.Key == nil || entry.Value == nil {
-			backend.WriteError(w, 400, "MalformedXML", malformedConfig.message)
+			backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 			return nil, false
 		}
 		k, v := *entry.Key, *entry.Value
