@@ -146,9 +146,10 @@ func setObjectLockHeaders(w http.ResponseWriter, obj *backend.Object) {
 	if obj.RetentionMode != "" {
 		w.Header().Set("x-amz-object-lock-mode", obj.RetentionMode)
 	}
-	if obj.RetainUntilDate != nil {
+	setEventHoldHeaders(w.Header(), obj.EventHold)
+	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
 		w.Header().
-			Set("x-amz-object-lock-retain-until-date", obj.RetainUntilDate.Format(time.RFC3339))
+			Set("x-amz-object-lock-retain-until-date", until.Format(time.RFC3339))
 	}
 	if obj.LegalHoldStatus != "" {
 		w.Header().Set("x-amz-object-lock-legal-hold", obj.LegalHoldStatus)
@@ -2156,6 +2157,7 @@ func (h *Handler) handleCopyObject(
 		}
 	}
 
+	opts.EventHold = common.EventHold
 	opts.RetentionMode = common.RetentionMode
 	opts.RetainUntilDate = common.RetainUntilDate
 	opts.LegalHoldStatus = common.LegalHoldStatus

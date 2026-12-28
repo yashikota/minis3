@@ -98,6 +98,10 @@ func (h *Handler) handlePutObjectLockConfiguration(
 			}
 		}
 	}
+	if config.Rule != nil && config.Rule.DefaultRetention != nil &&
+		!validateEventHoldDuration(w, config.Rule.DefaultRetention.DefaultEventHold) {
+		return
+	}
 	err = h.hooks.putObjectLockConfiguration(h, bucketName, &config)
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -219,7 +223,10 @@ func (h *Handler) handlePutObjectRetention(w http.ResponseWriter, r *http.Reques
 	if !h.readLockXML(w, r, &retention) {
 		return
 	}
-	if len(retention.Unknown) > 0 || (retention.Mode == "") != (retention.RetainUntilDate == "") {
+	if !validateEventHoldRetention(w, &retention) {
+		return
+	}
+	if len(retention.Unknown) > 0 || retention.EventHold == "" && (retention.Mode == "") != (retention.RetainUntilDate == "") {
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}

@@ -332,6 +332,7 @@ func (h *Handler) handleCreateMultipartUpload(
 	if !ok {
 		return
 	}
+	opts.EventHold = write.EventHold
 	opts.RetentionMode = write.RetentionMode
 	opts.RetainUntilDate = write.RetainUntilDate
 	opts.LegalHoldStatus = write.LegalHoldStatus

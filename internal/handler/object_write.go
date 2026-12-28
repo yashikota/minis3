@@ -137,7 +137,11 @@ func parseObjectLockHeaders(
 		until = until.UTC().Truncate(time.Second)
 		opts.RetainUntilDate = &until
 	}
-	if (opts.RetentionMode == "") != (opts.RetainUntilDate == nil) {
+	if !parseEventHoldHeaders(w, h, &opts) {
+		return opts, false
+	}
+	if opts.EventHold.Status != "ON" &&
+		(opts.RetentionMode == "") != (opts.RetainUntilDate == nil) {
 		name := dateHeader
 		if opts.RetentionMode == "" {
 			name = "x-amz-object-lock-mode"
