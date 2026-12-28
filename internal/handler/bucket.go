@@ -453,6 +453,14 @@ var unsupportedBucketSubresources = []string{
 	"intelligent-tiering",
 	"select",
 	"select-type",
+	"abac",
+	"default-storage-class",
+	"metadataAnnotationTable",
+	"metadataConfiguration",
+	"metadataInventoryTable",
+	"metadataJournalTable",
+	"metadataTable",
+	"session",
 }
 
 // isUnsupportedSubresource reports whether q carries an unimplemented S3 subresource.
@@ -463,6 +471,16 @@ func isUnsupportedSubresource(q url.Values) bool {
 		}
 	}
 	return false
+}
+
+// writeMethodNotAllowed writes a 405 MethodNotAllowed S3 error.
+func writeMethodNotAllowed(w http.ResponseWriter) {
+	backend.WriteError(
+		w,
+		http.StatusMethodNotAllowed,
+		"MethodNotAllowed",
+		"The specified method is not allowed against this resource.",
+	)
 }
 
 // writeNotImplemented writes a 501 NotImplemented S3 error for unimplemented subresources.
@@ -635,6 +653,10 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		if isUnsupportedSubresource(r.URL.Query()) {
 			writeNotImplemented(w)
+			return
+		}
+		if hasBucketSubresource(r.URL.Query()) {
+			writeMethodNotAllowed(w)
 			return
 		}
 		locationConstraint := ""
@@ -861,6 +883,10 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			writeNotImplemented(w)
 			return
 		}
+		if hasBucketSubresource(r.URL.Query()) {
+			writeMethodNotAllowed(w)
+			return
+		}
 		err := h.hooks.deleteBucket(h, bucketName)
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotEmpty) {
@@ -1017,6 +1043,10 @@ func (h *Handler) handlePostObjectFormUpload(
 		RequestObjectTags: opts.Tags,
 	}) {
 		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		return
+	}
+	if code, msg := validateStorageClass(formFields["x-amz-storage-class"]); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
 		return
 	}
 	if !validatePostObjectChecksums(formFields, body, &opts) {

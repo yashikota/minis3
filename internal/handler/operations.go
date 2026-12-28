@@ -174,6 +174,9 @@ func resolveBucketOperation(method string, query url.Values) s3Operation {
 	if isUnsupportedSubresource(query) {
 		return unauthorizedOp
 	}
+	if (method == http.MethodPut || method == http.MethodDelete) && hasBucketSubresource(query) {
+		return unauthorizedOp
+	}
 	switch method {
 	case http.MethodGet:
 		if query.Get("list-type") == "2" {
@@ -204,6 +207,9 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 		return unauthorizedOp
 	}
 	if method == http.MethodPost && (query.Has("select") || query.Has("select-type")) {
+		return unauthorizedOp
+	}
+	if isUnsupportedObjectSubresource(query) {
 		return unauthorizedOp
 	}
 	if query.Has("tagging") {

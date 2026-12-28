@@ -203,6 +203,10 @@ func (h *Handler) handleCreateMultipartUpload(
 	r *http.Request,
 	bucketName, key string,
 ) {
+	if code, msg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return
+	}
 	opts := backend.CreateMultipartUploadOptions{
 		ContentType:        r.Header.Get("Content-Type"),
 		Owner:              h.requesterOwner(r),
@@ -291,6 +295,10 @@ func (h *Handler) handleCreateMultipartUpload(
 
 	// Extract Storage Class header
 	if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
+		if code, msg := validateStorageClass(storageClass); code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return
+		}
 		opts.StorageClass = storageClass
 	}
 
@@ -412,12 +420,23 @@ func (h *Handler) handleUploadPart(
 		}
 	}
 
-	data, err := h.hooks.readAll(r.Body)
+	var data []byte
+	var trailer http.Header
+	if isAWSChunkedEncoding(r.Header.Get("Content-Encoding")) {
+		data, trailer, err = decodeAWSChunkedBodyWithTrailer(r.Body)
+	} else {
+		data, err = h.hooks.readAll(r.Body)
+	}
 	if err != nil {
 		backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+
+	if code, msg := verifyChecksums(r.Header, trailer, data); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return
+	}
 
 	part, err := h.hooks.uploadPart(h, bucketName, key, uploadId, partNumber, data)
 	if err != nil {

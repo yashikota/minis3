@@ -84,10 +84,9 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 				"body",
 				map[string]string{
 					"x-amz-object-lock-legal-hold": "ON",
-					"x-amz-checksum-crc32":         "AAAAAA==",
-					"x-amz-checksum-crc32c":        "AAAAAA==",
-					"x-amz-checksum-sha1":          "AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-					"x-amz-checksum-sha256":        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+					"x-amz-checksum-crc32":         "26gLsg==",
+					"x-amz-checksum-sha1":          "Agg/RXngimEkJcDBoX7ket14O5Q=",
+					"x-amz-checksum-sha256":        "Iw2DWNyOiJC0xY3utikS7i8gNXrpKlzIYbmOaP4xrLU=",
 					"x-amz-grant-read":             "badformat",
 				},
 			)

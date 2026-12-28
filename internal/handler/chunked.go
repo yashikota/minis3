@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 )
@@ -14,8 +15,15 @@ import (
 // decodeAWSChunkedBody decodes AWS chunked transfer encoding from the request body.
 // AWS chunked format: <chunk-size in hex>;chunk-signature=<signature>\r\n<data>\r\n...0;chunk-signature=<sig>\r\n\r\n
 func decodeAWSChunkedBody(body io.Reader) ([]byte, error) {
+	data, _, err := decodeAWSChunkedBodyWithTrailer(body)
+	return data, err
+}
+
+// decodeAWSChunkedBodyWithTrailer also returns the trailing headers sent after
+// the last chunk, such as x-amz-checksum-crc32.
+func decodeAWSChunkedBodyWithTrailer(body io.Reader) ([]byte, http.Header, error) {
 	var result bytes.Buffer
-	reader := &chunkedReader{r: body}
+	reader := &chunkedReader{r: body, trailer: http.Header{}}
 
 	for {
 		chunk, err := reader.readChunk()
@@ -23,16 +31,17 @@ func decodeAWSChunkedBody(body io.Reader) ([]byte, error) {
 			if err == io.EOF {
 				break
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		result.Write(chunk)
 	}
 
-	return result.Bytes(), nil
+	return result.Bytes(), reader.trailer, nil
 }
 
 type chunkedReader struct {
-	r io.Reader
+	r       io.Reader
+	trailer http.Header
 }
 
 func (cr *chunkedReader) readChunk() ([]byte, error) {
@@ -77,6 +86,9 @@ func (cr *chunkedReader) readChunk() ([]byte, error) {
 			}
 			if strings.TrimSpace(trailer) == "" {
 				break
+			}
+			if name, value, ok := strings.Cut(trailer, ":"); ok && cr.trailer != nil {
+				cr.trailer.Set(strings.TrimSpace(name), strings.TrimSpace(value))
 			}
 		}
 		return nil, io.EOF
