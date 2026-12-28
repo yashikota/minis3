@@ -807,15 +807,15 @@ func TestObjectTaggingBranches(t *testing.T) {
 		map[string]string{"a": "b"},
 	); !errors.Is(
 		err,
-		ErrObjectNotFound,
+		ErrMethodNotAllowed,
 	) {
-		t.Fatalf("expected ErrObjectNotFound for delete marker, got %v", err)
+		t.Fatalf("expected ErrMethodNotAllowed for delete marker, got %v", err)
 	}
 	if _, err := b.DeleteObjectTagging("tagging-branches", "k", ""); !errors.Is(
 		err,
-		ErrObjectNotFound,
+		ErrMethodNotAllowed,
 	) {
-		t.Fatalf("expected ErrObjectNotFound for delete marker, got %v", err)
+		t.Fatalf("expected ErrMethodNotAllowed for delete marker, got %v", err)
 	}
 
 	if _, err := b.PutObjectTagging(

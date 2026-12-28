@@ -294,24 +294,8 @@ func (h *Handler) handleCreateMultipartUpload(
 		opts.ChecksumSHA256 = v
 	}
 
-	if tagHeader := r.Header.Get("x-amz-tagging"); tagHeader != "" {
-		if code, msg := validateTaggingHeader(tagHeader); code != "" {
-			if code == "InvalidArgument" {
-				backend.WriteInvalidArgument(w, "x-amz-tagging", &tagHeader, msg)
-				return
-			}
-			if len(opts.Tags) > maxTagsPerObject {
-				code = "BadRequest"
-			}
-			for key := range opts.Tags {
-				if len(key) > maxTagKeyLength {
-					msg = "The TagKey you have provided is invalid"
-					break
-				}
-			}
-			backend.WriteError(w, 400, code, msg)
-			return
-		}
+	if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), opts.Tags) {
+		return
 	}
 	// Multipart validates checksum mode and tagging before retention headers.
 	write, ok = parseObjectLockHeaders(w, r.Header, write)

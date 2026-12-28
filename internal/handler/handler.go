@@ -375,7 +375,12 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 		return
 	}
-	if len(key) > 1024 {
+	q := r.URL.Query()
+	// ACL, tagging, lock and in-progress multipart subresources resolve
+	// their own target and do not create a new key.
+	if len(key) > 1024 && !q.Has("tagging") && !q.Has("acl") && !q.Has("retention") &&
+		!q.Has("legal-hold") &&
+		!q.Has("uploadId") {
 		backend.WriteError(w, http.StatusBadRequest, "KeyTooLongError", "Your key is too long")
 		return
 	}
@@ -1914,6 +1919,8 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 		switch e.Code {
 		case "MethodNotAllowed":
 			e.Method = r.Method
+		case "NoSuchBucketPolicy":
+			e.Message = "The bucket policy does not exist"
 		case "NoSuchLifecycleConfiguration":
 			e.Message = "The bucket lifecycle configuration does not exist"
 		case "NoSuchBucket":
@@ -1956,7 +1963,9 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 			e.Message = "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or deleted."
 		}
 	case "KeyTooLongError":
-		e.Size = len(key)
+		if e.Size == 0 {
+			e.Size = len(key)
+		}
 		e.MaxSizeAllowed = 1024
 	case "InvalidStorageClass":
 		e.StorageClassRequested = r.Header.Get("x-amz-storage-class")
@@ -2018,6 +2027,19 @@ func (h *Handler) writeDeniedOperation(
 	r *http.Request,
 	bucket, action, key string,
 ) {
+	// ListBucket authorizes disclosure of absence, never the object's bytes.
+	if action == "s3:GetObject" && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		!r.URL.Query().Has("versionId") {
+		if _, err := h.backend.ObjectACLTarget(
+			bucket,
+			key,
+			"",
+		); errors.Is(err, backend.ErrObjectNotFound) &&
+			h.checkAccess(r, bucket, "s3:ListBucket", "") {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+			return
+		}
+	}
 	backend.WriteError(
 		w,
 		http.StatusForbidden,

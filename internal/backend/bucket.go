@@ -566,7 +566,17 @@ func (b *Backend) putBucketPolicy(bucketName, policy string, denySelfAccess, str
 	if strict {
 		roles = b.iamRoles
 	}
-	if err := validateBucketPolicy(policy, bucketName, roles); err != nil {
+	var directoryARN string
+	if bucket.DirectoryZone != "" {
+		owner := PrincipalForAccessKey(bucket.OwnerAccessKey)
+		if key := b.iamAccessKeys[bucket.OwnerAccessKey]; key != nil {
+			if user := b.iamUsers[key.UserName]; user != nil {
+				owner = PrincipalForIAMUser(user, bucket.OwnerAccessKey)
+			}
+		}
+		directoryARN = bucket.DirectoryARN(owner.AccountID)
+	}
+	if err := validateBucketPolicy(policy, bucketName, roles, directoryARN); err != nil {
 		return err
 	}
 
@@ -1541,4 +1551,8 @@ func (b *Backend) DeleteStackBucket(name, owner string, created time.Time) error
 		return nil
 	}
 	return b.deleteBucketLocked(name)
+}
+// DirectoryARN returns the resource name used by directory bucket policies.
+func (bucket *Bucket) DirectoryARN(account string) string {
+	return fmt.Sprintf("arn:aws:s3express:%s:%s:bucket/%s", bucket.Location, account, bucket.Name)
 }

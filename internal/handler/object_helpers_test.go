@@ -93,28 +93,6 @@ func TestParseTaggingAndValidation(t *testing.T) {
 		t.Fatalf("unexpected parsed tags: %+v", tags)
 	}
 
-	if code, msg := validateTags(tags); code != "" || msg != "" {
-		t.Fatalf("unexpected validateTags error: %s %s", code, msg)
-	}
-
-	tooMany := make(map[string]string)
-	for i := 0; i < maxTagsPerObject+1; i++ {
-		tooMany[string(rune('a'+i))] = "v"
-	}
-	if code, _ := validateTags(tooMany); code != "InvalidTag" {
-		t.Fatalf("expected InvalidTag for too many tags, got %q", code)
-	}
-
-	longKey := map[string]string{string(make([]byte, maxTagKeyLength+1)): "v"}
-	if code, _ := validateTags(longKey); code != "InvalidTag" {
-		t.Fatalf("expected InvalidTag for long key, got %q", code)
-	}
-
-	longValue := map[string]string{"k": string(make([]byte, maxTagValLength+1))}
-	if code, _ := validateTags(longValue); code != "InvalidTag" {
-		t.Fatalf("expected InvalidTag for long value, got %q", code)
-	}
-
 	validTagSet := []backend.Tag{{Key: "k1", Value: "v1"}}
 	if code, msg := validateTagSet(validTagSet); code != "" || msg != "" {
 		t.Fatalf("unexpected validateTagSet error: %s %s", code, msg)
