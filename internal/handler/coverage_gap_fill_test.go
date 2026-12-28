@@ -135,11 +135,11 @@ func TestCoverageGapBucketHelpersAndCreateBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, wEnforcedACL, http.StatusBadRequest)
-		requireS3ErrorCode(t, wEnforcedACL, "AccessControlListNotSupported")
+		requireS3ErrorCode(t, wEnforcedACL, "InvalidBucketAclWithObjectOwnership")
 
 		origCreateBucket := h.hooks.createBucket
-		h.hooks.createBucket = func(*Handler, string) error {
-			return nil
+		h.hooks.createBucket = func(*Handler, string, backend.CreateBucketOptions) error {
+			return errors.New("create failed")
 		}
 		t.Cleanup(func() {
 			h.hooks.createBucket = origCreateBucket
@@ -178,7 +178,7 @@ func TestCoverageGapBucketHelpersAndCreateBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, wCreateACL, http.StatusBadRequest)
-		requireS3ErrorCode(t, wCreateACL, "AccessControlListNotSupported")
+		requireS3ErrorCode(t, wCreateACL, "InvalidBucketAclWithObjectOwnership")
 
 		mustCreateBucket(t, b, "bucket-put-acl")
 		b.SetBucketOwner("bucket-put-acl", "minis3-access-key")
@@ -712,12 +712,8 @@ func TestCoverageGapObjectBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/dst-copy-gap/k2",
-				"",
-				map[string]string{
-					"Authorization":     authHeader("minis3-access-key"),
-					"x-amz-copy-source": "/src-copy-gap/k",
-				},
+				"http://example.test/dst-copy-gap/k2?acl",
+				"", map[string]string{"Authorization": authHeader("minis3-access-key"), "x-amz-acl": "private"},
 			),
 		)
 		requireStatus(t, wCopyACLFail, http.StatusBadRequest)
@@ -1169,12 +1165,12 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 		)
 		requireStatus(t, wCreateWithOwnership, http.StatusOK)
 
-		origPutOwnership := h.hooks.putBucketOwnershipControls
-		h.hooks.putBucketOwnershipControls = func(*Handler, string, *backend.OwnershipControls) error {
+		origCreate := h.hooks.createBucket
+		h.hooks.createBucket = func(*Handler, string, backend.CreateBucketOptions) error {
 			return errors.New("create ownership boom")
 		}
 		t.Cleanup(func() {
-			h.hooks.putBucketOwnershipControls = origPutOwnership
+			h.hooks.createBucket = origCreate
 		})
 		wCreateWithOwnershipErr := doRequest(
 			h,
@@ -1190,7 +1186,7 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 		)
 		requireStatus(t, wCreateWithOwnershipErr, http.StatusInternalServerError)
 		requireS3ErrorCode(t, wCreateWithOwnershipErr, "InternalError")
-		h.hooks.putBucketOwnershipControls = origPutOwnership
+		h.hooks.createBucket = origCreate
 
 		wNoBucketPutOwnership := doRequest(
 			h,
@@ -1217,7 +1213,7 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 		requireS3ErrorCode(t, wNoBucketPutLogging, "NoSuchBucket")
 
 		origGetOwnership := h.hooks.getBucketOwnershipControls
-		origPutOwnership = h.hooks.putBucketOwnershipControls
+		origPutOwnership := h.hooks.putBucketOwnershipControls
 		origDeleteOwnership := h.hooks.deleteBucketOwnershipControls
 		origGetPayment := h.hooks.getBucketRequestPayment
 		origPutPayment := h.hooks.putBucketRequestPayment
@@ -1665,9 +1661,7 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj-left/acl-fail",
-				"v",
-				map[string]string{"Authorization": authHeader("minis3-access-key")},
+				"http://example.test/obj-left/acl-fail?acl", "", map[string]string{"Authorization": authHeader("minis3-access-key"), "x-amz-acl": "private"},
 			),
 		)
 		requireStatus(t, wPutACLFail, http.StatusBadRequest)

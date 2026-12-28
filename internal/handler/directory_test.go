@@ -11,8 +11,10 @@ import (
 	"github.com/yashikota/minis3/internal/backend"
 )
 
-const directoryBody = `<CreateBucketConfiguration><Location><Type>AvailabilityZone</Type><Name>usw2-az1</Name></Location><Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket></CreateBucketConfiguration>`
-const directoryName = "warehouse--usw2-az1--x-s3"
+const (
+	directoryBody = `<CreateBucketConfiguration><Location><Type>AvailabilityZone</Type><Name>usw2-az1</Name></Location><Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket></CreateBucketConfiguration>`
+	directoryName = "warehouse--usw2-az1--x-s3"
+)
 
 func TestDirectoryBucketLifecycle(t *testing.T) {
 	t.Parallel()
@@ -190,4 +192,35 @@ func TestDirectoryBucketRestrictions(t *testing.T) {
 			requireStatus(t, w, 204)
 		}
 	}
+}
+
+func TestDirectoryMoveAndConditionalDelete(t *testing.T) {
+	t.Parallel()
+	h, _ := newTestHandler(t)
+	req := func(method, path, body string, headers map[string]string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		if headers == nil {
+			headers = make(map[string]string)
+		}
+		headers["Authorization"] = authHeader("test")
+		w := doRequest(h, newRequest(method, "http://example.test/"+directoryName+path, body, headers))
+		requireStatus(t, w, status)
+		return w
+	}
+	req("PUT", "", directoryBody, nil, 200)
+	put := req("PUT", "/old", "hello", nil, 200)
+	req("PUT", "/new?renameObject", "", map[string]string{"x-amz-rename-source": "old", "x-amz-rename-source-if-match": "wrong"}, 412)
+	rename := map[string]string{"x-amz-rename-source": "old", "x-amz-client-token": "token", "If-None-Match": "*"}
+	req("PUT", "/new?renameObject", "", rename, 200)
+	req("PUT", "/new?renameObject", "", rename, 200)
+	req("PUT", "/other?renameObject", "", rename, 400)
+	req("GET", "/old", "", nil, 404)
+	req("DELETE", "/new", "", map[string]string{"x-amz-if-match-size": "6"}, 412)
+	got := req("GET", "/new", "", nil, 200)
+	if got.Body.String() != "hello" || got.Header().Get("ETag") != put.Header().Get("ETag") || got.Header().Get("x-amz-expiration") != "NotImplemented" {
+		t.Fatal(got)
+	}
+	req("DELETE", "/new", "", map[string]string{"x-amz-if-match-size": "5"}, 204)
+	req("DELETE", "/new", "", map[string]string{"If-Match": "*"}, 404)
+	req("DELETE", "/new", "", nil, 204)
 }

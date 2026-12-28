@@ -113,7 +113,7 @@ func TestBucketLoggingOwnershipAndRequestPaymentBranches(t *testing.T) {
 			),
 		)
 		requireStatus(t, wInvalid, http.StatusBadRequest)
-		requireS3ErrorCode(t, wInvalid, "InvalidRequest")
+		requireS3ErrorCode(t, wInvalid, "MalformedXML")
 
 		wPutOK := doRequest(
 			h,

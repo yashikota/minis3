@@ -218,6 +218,10 @@ func (h *Handler) setLifecycleExpirationHeader(
 	if obj == nil {
 		return
 	}
+	if strings.HasSuffix(bucketName, "--x-s3") {
+		w.Header().Set("x-amz-expiration", "NotImplemented")
+		return
+	}
 	config, err := h.backend.GetBucketLifecycleConfiguration(bucketName)
 	if err != nil || config == nil {
 		return
@@ -623,6 +627,13 @@ func parseTimestampFlexible(value string) (*time.Time, error) {
 	return nil, fmt.Errorf("invalid timestamp")
 }
 
+type deleteConditionError struct {
+	status        int
+	code, message string
+}
+
+func (e *deleteConditionError) Error() string { return e.message }
+
 func evaluateDeletePreconditions(
 	r *http.Request,
 	obj *backend.Object,
@@ -858,6 +869,14 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	if r.Method == http.MethodPost &&
 		(r.URL.Query().Has("select") || r.URL.Query().Has("select-type")) {
 		writeNotImplemented(w)
+		return
+	}
+	if query.Has("renameObject") && r.Method == http.MethodPut {
+		h.renameObject(w, r, bucketName, key)
+		return
+	}
+	if query.Has("part") && r.Method == http.MethodGet {
+		h.getUploadPart(w, r, bucketName, key)
 		return
 	}
 	if isUnsupportedObjectSubresource(r.URL.Query()) {
@@ -1107,71 +1126,11 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		opts.Tags = inlineTags
 		opts.ChecksumAlgorithm = algorithm
 
-		requestOwner := h.requesterOwner(r)
-		bucketOwner := h.bucketOwner(bucketName)
-		bucketOwnership := backend.ObjectOwnershipObjectWriter
-		if bucket, ok := h.backend.GetBucket(bucketName); ok && bucket.ObjectOwnership != "" {
-			bucketOwnership = bucket.ObjectOwnership
-		}
-		grantHeadersPresent := r.Header.Get("x-amz-grant-full-control") != "" ||
-			r.Header.Get("x-amz-grant-read") != "" ||
-			r.Header.Get("x-amz-grant-write") != "" ||
-			r.Header.Get("x-amz-grant-read-acp") != "" ||
-			r.Header.Get("x-amz-grant-write-acp") != ""
-		if strings.EqualFold(bucketOwnership, backend.ObjectOwnershipBucketOwnerEnforced) &&
-			(grantHeadersPresent ||
-				(r.Header.Get("x-amz-acl") != "" &&
-					!strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)))) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"AccessControlListNotSupported",
-				"The bucket does not allow ACLs",
-			)
+		acl := h.newObjectACL(w, r, bucketName, key)
+		if acl == nil {
 			return
 		}
-		switch bucketOwnership {
-		case backend.ObjectOwnershipBucketOwnerEnforced:
-			opts.Owner = bucketOwner
-		case backend.ObjectOwnershipBucketOwnerPreferred:
-			if strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)) {
-				opts.Owner = bucketOwner
-			} else {
-				opts.Owner = requestOwner
-			}
-		default:
-			opts.Owner = requestOwner
-		}
-		aclOwner := opts.Owner
-		if aclOwner == nil {
-			aclOwner = requestOwner
-		}
-		requestedACL := backend.NewDefaultACLForOwner(aclOwner)
-		headerACL, aclErr := aclFromGrantHeaders(r, requestOwner)
-		if aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
-			return
-		}
-		if headerACL != nil {
-			requestedACL = headerACL
-		} else if cannedACL := r.Header.Get("x-amz-acl"); cannedACL != "" {
-			if !backend.IsValidCannedACL(cannedACL) {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Invalid canned ACL.",
-				)
-				return
-			}
-			requestedACL = backend.CannedACLToPolicyForOwner(cannedACL, aclOwner, bucketOwner)
-		}
-		config := h.getBucketPublicAccessBlock(bucketName)
-		if config != nil && config.BlockPublicAcls && isPublicACL(requestedACL) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-
+		opts.Owner, opts.ACL = acl.Owner, acl
 		if !h.resolveObjectKMS(w, r, bucketName, key, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
 			return
 		}
@@ -1203,32 +1162,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			)
 			return
 		}
-		if !strings.EqualFold(bucketOwnership, backend.ObjectOwnershipBucketOwnerEnforced) {
-			if err := h.hooks.putObjectACL(
-				h,
-				bucketName,
-				key,
-				obj.VersionId,
-				requestedACL,
-			); err != nil {
-				if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-					backend.WriteError(
-						w,
-						http.StatusBadRequest,
-						"AccessControlListNotSupported",
-						"The bucket does not allow ACLs",
-					)
-				} else {
-					backend.WriteError(
-						w,
-						http.StatusInternalServerError,
-						"InternalError",
-						err.Error(),
-					)
-				}
-				return
-			}
-		}
+
 		w.Header().Set("ETag", obj.ETag)
 		// Add version ID header if versioning is enabled
 		if obj.VersionId != backend.NullVersionId {
@@ -1445,7 +1379,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			switch {
 			case part != nil && obj.ChecksumType == "COMPOSITE":
 				setPartChecksumResponseHeaders(w, obj.ChecksumType, part)
-			case part == nil && (!partial || query.Has("partNumber")):
+			case part != nil && part.Size == obj.Size, part == nil && (!partial || query.Has("partNumber")):
 				setChecksumResponseHeaders(w, obj)
 			}
 		}
@@ -1512,31 +1446,23 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			)
 			return
 		}
-		var conditionalObj *backend.Object
-		if versionId != "" {
-			conditionalObj, _ = h.backend.GetObjectVersion(bucketName, key, versionId)
-		} else {
-			conditionalObj = h.backend.DeletePreconditionTarget(bucketName, key)
+		var check func(*backend.Object) error
+		if r.Header.Get("If-Match") != "" || r.Header.Get("x-amz-if-match-size") != "" || r.Header.Get("x-amz-if-match-last-modified-time") != "" {
+			check = func(obj *backend.Object) error {
+				if obj == nil && strings.HasSuffix(bucketName, "--x-s3") {
+					return &deleteConditionError{404, "NoSuchKey", "The specified key does not exist."}
+				}
+				if status, code, msg := evaluateDeletePreconditions(r, obj); status != 0 {
+					return &deleteConditionError{status, code, msg}
+				}
+				return nil
+			}
 		}
-		if status, code, msg := evaluateDeletePreconditions(r, conditionalObj); status != 0 {
-			backend.WriteError(w, status, code, msg)
+		result, err := h.backend.DeleteObjectChecked(bucketName, key, versionId, h.bypassGovernanceAllowed(r, bucketName, key), check)
+		if failure, ok := err.(*deleteConditionError); ok {
+			backend.WriteError(w, failure.status, failure.code, failure.message)
 			return
 		}
-		bypassGovernance := h.bypassGovernanceAllowed(r, bucketName, key)
-		var result *backend.DeleteObjectVersionResult
-		var err error
-
-		if versionId != "" {
-			result, err = h.backend.DeleteObjectVersion(
-				bucketName,
-				key,
-				versionId,
-				bypassGovernance,
-			)
-		} else {
-			result, err = h.backend.DeleteObject(bucketName, key, bypassGovernance)
-		}
-
 		if err != nil {
 			if errors.Is(err, backend.ErrObjectLocked) {
 				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
@@ -1777,6 +1703,9 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 				errMsg = "Access Denied"
 			} else if errors.Is(result.Error, backend.ErrPreconditionFailed) {
 				errCode = "PreconditionFailed"
+				if strings.HasSuffix(bucketName, "--x-s3") {
+					errCode = "412 Precondition Failed"
+				}
 				errMsg = "At least one of the pre-conditions you specified did not hold"
 			}
 			resp.Errors = append(resp.Errors, backend.DeleteError{
@@ -2044,63 +1973,15 @@ func (h *Handler) handleCopyObject(
 		opts.ChecksumAlgorithm = checksumAlgo
 	}
 
-	requestOwner := h.requesterOwner(r)
-	bucketOwner := h.bucketOwner(dstBucket)
-	dstOwnership := backend.ObjectOwnershipObjectWriter
-	if bucket, ok := h.backend.GetBucket(dstBucket); ok && bucket.ObjectOwnership != "" {
-		dstOwnership = bucket.ObjectOwnership
-	}
-	grantHeadersPresent := r.Header.Get("x-amz-grant-full-control") != "" ||
-		r.Header.Get("x-amz-grant-read") != "" ||
-		r.Header.Get("x-amz-grant-write") != "" ||
-		r.Header.Get("x-amz-grant-read-acp") != "" ||
-		r.Header.Get("x-amz-grant-write-acp") != ""
-	if strings.EqualFold(dstOwnership, backend.ObjectOwnershipBucketOwnerEnforced) &&
-		(grantHeadersPresent ||
-			(r.Header.Get("x-amz-acl") != "" &&
-				!strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)))) {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"AccessControlListNotSupported",
-			"The bucket does not allow ACLs",
-		)
+	acl := h.newObjectACL(w, r, dstBucket, dstKey)
+	if acl == nil {
 		return
 	}
-	aclOwner := requestOwner
-	switch dstOwnership {
-	case backend.ObjectOwnershipBucketOwnerEnforced:
-		aclOwner = bucketOwner
-	case backend.ObjectOwnershipBucketOwnerPreferred:
-		if strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)) {
-			aclOwner = bucketOwner
-		}
-	}
-	requestedACL := backend.NewDefaultACLForOwner(aclOwner)
-	headerACL, aclErr := aclFromGrantHeaders(r, requestOwner)
-	if aclErr != nil {
-		backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
-		return
-	}
-	if headerACL != nil {
-		requestedACL = headerACL
-	} else if cannedACL := r.Header.Get("x-amz-acl"); cannedACL != "" {
-		if !backend.IsValidCannedACL(cannedACL) {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid canned ACL.")
-			return
-		}
-		requestedACL = backend.CannedACLToPolicyForOwner(cannedACL, aclOwner, bucketOwner)
-	}
-	config := h.getBucketPublicAccessBlock(dstBucket)
-	if config != nil && config.BlockPublicAcls && isPublicACL(requestedACL) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-		return
-	}
-
+	opts.Owner, opts.ACL = acl.Owner, acl
 	if !h.resolveObjectKMS(w, r, dstBucket, dstKey, &opts.ServerSideEncryption, &opts.SSEKMSKeyId, opts.SSECustomerAlgorithm, &opts.KMSSettings) {
 		return
 	}
-	opts.Owner = aclOwner
+
 	obj, srcVersionIdUsed, err := h.hooks.copyObject(
 		h,
 		srcBucket,
@@ -2151,27 +2032,6 @@ func (h *Handler) handleCopyObject(
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 		}
 		return
-	}
-	if !strings.EqualFold(dstOwnership, backend.ObjectOwnershipBucketOwnerEnforced) {
-		if err := h.hooks.putObjectACL(
-			h,
-			dstBucket,
-			dstKey,
-			obj.VersionId,
-			requestedACL,
-		); err != nil {
-			if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"AccessControlListNotSupported",
-					"The bucket does not allow ACLs",
-				)
-			} else {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			}
-			return
-		}
 	}
 
 	// Add source version ID header if specified
@@ -2258,80 +2118,7 @@ func (h *Handler) handlePutObjectACL(
 	r *http.Request,
 	bucketName, key string,
 ) {
-	versionId := r.URL.Query().Get("versionId")
-	config := h.getBucketPublicAccessBlock(bucketName)
-
-	// Check for canned ACL header first
-	cannedACL := r.Header.Get("x-amz-acl")
-	if cannedACL != "" {
-		if !backend.IsValidCannedACL(cannedACL) {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid canned ACL.")
-			return
-		}
-		requestOwner := h.requesterOwner(r)
-		bucketOwner := h.bucketOwner(bucketName)
-		acl := backend.CannedACLToPolicyForOwner(cannedACL, requestOwner, bucketOwner)
-		if config != nil && config.BlockPublicAcls && isPublicACL(acl) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-		if err := h.backend.PutObjectACL(bucketName, key, versionId, acl); err != nil {
-			h.writePutObjectACLError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// Parse ACL from request body
-	defer func() { _ = r.Body.Close() }()
-	body, err := h.hooks.readAll(r.Body)
-	if err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidRequest",
-			"Failed to read request body.",
-		)
-		return
-	}
-
-	var acl backend.AccessControlPolicy
-	if err := xml.Unmarshal(body, &acl); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedACLError",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
-	}
-
-	skipACLValidation := false
-	if acl.Owner == nil && len(acl.AccessControlList.Grants) == 0 {
-		owner := h.requesterOwner(r)
-		acl = *backend.NewDefaultACLForOwner(owner)
-		skipACLValidation = true
-	} else if acl.Owner == nil || acl.Owner.ID == "" {
-		acl.Owner = h.requesterOwner(r)
-	}
-	if !skipACLValidation {
-		if aclErr := normalizeAndValidateACL(&acl); aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
-			return
-		}
-	}
-	if config != nil && config.BlockPublicAcls && isPublicACL(&acl) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-		return
-	}
-
-	if err := h.backend.PutObjectACL(bucketName, key, versionId, &acl); err != nil {
-		h.writePutObjectACLError(w, err)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
+	h.putACL(w, r, bucketName, key)
 }
 
 // writePutObjectACLError writes the appropriate error response for PutObjectACL.

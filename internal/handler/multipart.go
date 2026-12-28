@@ -2,7 +2,6 @@ package handler
 
 import (
 	"bytes"
-
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -230,33 +229,11 @@ func (h *Handler) handleCreateMultipartUpload(
 		}
 		opts.WebsiteRedirectLocation = redirect
 	}
-	bucketOwnership := backend.ObjectOwnershipObjectWriter
-	if bucket, ok := h.backend.GetBucket(bucketName); ok && bucket.ObjectOwnership != "" {
-		bucketOwnership = bucket.ObjectOwnership
-	}
-	grantHeadersPresent := r.Header.Get("x-amz-grant-full-control") != "" ||
-		r.Header.Get("x-amz-grant-read") != "" ||
-		r.Header.Get("x-amz-grant-write") != "" ||
-		r.Header.Get("x-amz-grant-read-acp") != "" ||
-		r.Header.Get("x-amz-grant-write-acp") != ""
-	if strings.EqualFold(bucketOwnership, backend.ObjectOwnershipBucketOwnerEnforced) &&
-		(grantHeadersPresent ||
-			(r.Header.Get("x-amz-acl") != "" &&
-				!strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)))) {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"AccessControlListNotSupported",
-			"The bucket does not allow ACLs",
-		)
+	acl := h.newObjectACL(w, r, bucketName, key)
+	if acl == nil {
 		return
 	}
-	if strings.EqualFold(bucketOwnership, backend.ObjectOwnershipBucketOwnerEnforced) {
-		opts.Owner = h.bucketOwner(bucketName)
-	} else if strings.EqualFold(bucketOwnership, backend.ObjectOwnershipBucketOwnerPreferred) &&
-		strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)) {
-		opts.Owner = h.bucketOwner(bucketName)
-	}
+	opts.Owner, opts.ACL = acl.Owner, acl
 	checksumAlgo := r.Header.Get("x-amz-checksum-algorithm")
 	if checksumAlgo == "" {
 		checksumAlgo = r.Header.Get("x-amz-sdk-checksum-algorithm")

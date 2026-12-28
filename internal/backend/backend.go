@@ -44,6 +44,7 @@ type Backend struct {
 	// CompleteMultipartUpload for the same upload ID can succeed
 	// idempotently, as on AWS. key: uploadId
 	completedUploads map[string]*completedUpload
+	renames          map[string]map[string]renameRecord
 
 	// IAM state
 	iamRoles        map[string]*IAMRole
@@ -145,7 +146,8 @@ type Object struct {
 	RestoreExpiryDate   *time.Time // when the restored copy expires
 	CloudTransitionedAt *time.Time
 	// Multipart part info (populated after CompleteMultipartUpload)
-	Parts []ObjectPart
+	Parts        []ObjectPart
+	SparseUpload bool // GetPart requires consecutive numbers in the original completion request.
 }
 
 // ObjectPart represents a part of a multipart upload object.
@@ -168,6 +170,7 @@ type ObjectPart struct {
 
 // PutObjectOptions contains options for PutObject operation.
 type PutObjectOptions struct {
+	ACL *AccessControlPolicy
 	KMSSettings
 	ContentType             string
 	Metadata                map[string]string

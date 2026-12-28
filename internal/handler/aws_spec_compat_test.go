@@ -64,7 +64,7 @@ func TestCreateBucketWithCannedACLPreservesRequesterOwner(t *testing.T) {
 			"",
 			map[string]string{
 				"Authorization": authHeader("owner-ak"),
-				"x-amz-acl":     "public-read",
+				"x-amz-acl":     "public-read", "x-amz-object-ownership": "ObjectWriter",
 			},
 		),
 	)

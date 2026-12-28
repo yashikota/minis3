@@ -212,16 +212,18 @@ func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configu
 	}
 }
 
-type metadataTableError struct{ ErrorCode, ErrorMessage string }
-type metadataTableResult struct {
-	Error              *metadataTableError
-	ConfigurationState string `xml:",omitempty"`
-	RecordExpiration   *metadataExpiration
-	Role               string `xml:",omitempty"`
-	TableArn           string `xml:",omitempty"`
-	TableName          string `xml:",omitempty"`
-	TableStatus        string `xml:",omitempty"`
-}
+type (
+	metadataTableError  struct{ ErrorCode, ErrorMessage string }
+	metadataTableResult struct {
+		Error              *metadataTableError
+		ConfigurationState string `xml:",omitempty"`
+		RecordExpiration   *metadataExpiration
+		Role               string `xml:",omitempty"`
+		TableArn           string `xml:",omitempty"`
+		TableName          string `xml:",omitempty"`
+		TableStatus        string `xml:",omitempty"`
+	}
+)
 
 func writeMetadata(w http.ResponseWriter, b *backend.Bucket) {
 	m := b.Metadata

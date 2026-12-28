@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1108,7 +1109,7 @@ func (h *Handler) checkAccessWithContext(
 		return true
 	}
 	// Bucket owner access is preserved unless explicitly denied.
-	if isOwner && (key == "" || ownerImplicit || ownerBypassesObjectACL(action)) {
+	if isOwner && (key == "" || ownerImplicit || bucket.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced || ownerBypassesObjectACL(action)) {
 		return true
 	}
 	// If there is a matching Allow statement but conditions did not match,
@@ -1156,7 +1157,7 @@ func (h *Handler) checkAccessWithContext(
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, r.URL.Query().Get("versionId"))
 		if err != nil {
 			if errors.Is(err, backend.ErrObjectNotFound) ||
 				errors.Is(err, backend.ErrVersionNotFound) {
@@ -1180,7 +1181,7 @@ func (h *Handler) checkAccessWithContext(
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, r.URL.Query().Get("versionId"))
 		if err != nil {
 			if errors.Is(err, backend.ErrObjectNotFound) ||
 				errors.Is(err, backend.ErrVersionNotFound) {
@@ -1205,7 +1206,7 @@ func (h *Handler) checkAccessWithContext(
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, r.URL.Query().Get("versionId"))
 		if err == nil {
 			acl = effectiveACLForResponse(acl, ignorePublicACLs)
 			return aclAllowsRead(acl, requesterCanonicalID, isAnonymous)
@@ -1225,7 +1226,7 @@ func (h *Handler) checkAccessWithContext(
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, r.URL.Query().Get("versionId"))
 		if err == nil {
 			acl = effectiveACLForResponse(acl, ignorePublicACLs)
 			return aclAllowsRead(acl, requesterCanonicalID, isAnonymous)
@@ -1258,7 +1259,7 @@ func (h *Handler) checkAccessWithContext(
 		if key == "" {
 			return false
 		}
-		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, "")
+		acl, err := h.hooks.getObjectACLForAccessCheck(h, bucketName, key, r.URL.Query().Get("versionId"))
 		if err == nil {
 			acl = effectiveACLForResponse(acl, ignorePublicACLs)
 			return aclAllowsWrite(acl, requesterCanonicalID, isAnonymous)
@@ -1493,6 +1494,9 @@ type aclValidationError struct {
 func normalizeAndValidateACL(acl *backend.AccessControlPolicy) *aclValidationError {
 	if acl == nil {
 		return nil
+	}
+	if len(acl.AccessControlList.Grants) > 100 {
+		return &aclValidationError{code: "MalformedACLError", message: malformedConfig.Message}
 	}
 	if acl.Owner != nil && acl.Owner.ID != "" {
 		owner := backend.OwnerForCanonicalID(acl.Owner.ID)
@@ -1849,9 +1853,14 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 		e.VersionId = r.URL.Query().Get("versionId")
 		fallthrough
 	case "NoSuchKey":
-		e.Key = key
+		if e.Key == "" {
+			e.Key = key
+		}
 	case "NoSuchUpload":
 		e.UploadId = r.URL.Query().Get("uploadId")
+		if r.URL.Query().Has("part") {
+			e.Message = "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or deleted."
+		}
 	case "KeyTooLongError":
 		e.Size = len(key)
 		e.MaxSizeAllowed = 1024
@@ -1905,4 +1914,137 @@ func (h *Handler) writeDeniedOperation(w http.ResponseWriter, r *http.Request, b
 		}
 	}
 	h.denyAccess(w, r, action, bucket, key, reason)
+}
+
+// putACL accepts exactly one of S3's three ACL representations.
+func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	owner := h.bucketOwner(bucket)
+	if key != "" {
+		owner = h.requesterOwner(r)
+	}
+	canned := r.Header.Get("x-amz-acl")
+	grants, problem := aclFromGrantHeaders(r, owner)
+	if canned != "" && (grants != nil || problem != nil) {
+		backend.WriteError(w, 400, "InvalidRequest", "Specifying both Canned ACLs and Header Grants is not allowed")
+		return
+	}
+	if problem != nil {
+		backend.WriteError(w, 400, problem.code, problem.message)
+		return
+	}
+	if enabled, err := h.backend.IsBucketACLEnabled(bucket); err == nil && !enabled {
+		h.writePutObjectACLError(w, backend.ErrAccessControlListNotSupported)
+		return
+	}
+	if (canned != "" || grants != nil) && r.ContentLength > 0 {
+		backend.WriteError(w, 400, "UnexpectedContent", "This request does not support content")
+		return
+	}
+	var acl *backend.AccessControlPolicy
+	switch {
+	case canned != "":
+		if !backend.IsValidCannedACL(canned) {
+			backend.WriteError(w, 400, "InvalidArgument", "Invalid canned ACL.")
+			return
+		}
+		acl = backend.CannedACLToPolicyForOwner(canned, owner, h.bucketOwner(bucket))
+	case grants != nil:
+		acl = grants
+	default:
+		defer func() { _ = r.Body.Close() }()
+		body, err := h.hooks.readAll(r.Body)
+		if err != nil {
+			backend.WriteError(w, 400, "InvalidRequest", "Failed to read request body.")
+			return
+		}
+		if !checkContentMD5(w, r, body) {
+			return
+		}
+		acl = &backend.AccessControlPolicy{}
+		if xml.Unmarshal(body, acl) != nil {
+			backend.WriteError(w, 400, "MalformedACLError", malformedConfig.Message)
+			return
+		}
+		if key != "" && acl.Owner == nil && len(acl.AccessControlList.Grants) == 0 {
+			acl = backend.NewDefaultACLForOwner(owner)
+		} else {
+			if key != "" && (acl.Owner == nil || acl.Owner.ID == "") {
+				acl.Owner = owner
+			}
+			if e := normalizeAndValidateACL(acl); e != nil {
+				backend.WriteError(w, 400, e.code, e.message)
+				return
+			}
+		}
+	}
+	if config := h.getBucketPublicAccessBlock(bucket); config != nil && config.BlockPublicAcls && isPublicACL(acl) {
+		action := "s3:PutBucketAcl"
+		if key != "" {
+			action = "s3:PutObjectAcl"
+		}
+		h.denyAccess(w, r, action, bucket, key, "because "+blockedPublicACL)
+		return
+	}
+	var err error
+	if key == "" {
+		err = h.hooks.putBucketACL(h, bucket, acl)
+	} else {
+		err = h.hooks.putObjectACL(h, bucket, key, r.URL.Query().Get("versionId"), acl)
+	}
+	if err != nil {
+		h.writePutObjectACLError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+const blockedPublicACL = "public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."
+
+// newObjectACL resolves ownership before any object or upload is published.
+func (h *Handler) newObjectACL(w http.ResponseWriter, r *http.Request, bucket, key string) *backend.AccessControlPolicy {
+	owner := h.requesterOwner(r)
+	bucketOwner := h.bucketOwner(bucket)
+	canned := r.Header.Get("x-amz-acl")
+	acl, problem := aclFromGrantHeaders(r, owner)
+	if b, ok := h.backend.GetBucket(bucket); ok {
+		switch b.ObjectOwnership {
+		case backend.ObjectOwnershipBucketOwnerEnforced:
+			if acl != nil || problem != nil || canned != "" && canned != string(backend.ACLBucketOwnerFull) {
+				h.writePutObjectACLError(w, backend.ErrAccessControlListNotSupported)
+				return nil
+			}
+			owner = bucketOwner
+		case backend.ObjectOwnershipBucketOwnerPreferred:
+			if canned == string(backend.ACLBucketOwnerFull) {
+				owner = bucketOwner
+			}
+		}
+	}
+	if problem != nil {
+		backend.WriteError(w, 400, problem.code, problem.message)
+		return nil
+	}
+	if canned != "" {
+		if acl != nil {
+			backend.WriteError(w, 400, "InvalidRequest", "Specifying both Canned ACLs and Header Grants is not allowed")
+			return nil
+		}
+		if !backend.IsValidCannedACL(canned) {
+			backend.WriteError(w, 400, "InvalidArgument", "Invalid canned ACL.")
+			return nil
+		}
+		acl = backend.CannedACLToPolicyForOwner(canned, owner, bucketOwner)
+	}
+	if acl == nil {
+		return backend.NewDefaultACLForOwner(owner)
+	}
+	if config := h.getBucketPublicAccessBlock(bucket); config != nil && config.BlockPublicAcls && isPublicACL(acl) {
+		if r.Method == http.MethodPost {
+			backend.WriteError(w, 403, "AccessDenied", blockedPublicACL)
+		} else {
+			h.denyAccess(w, r, "s3:PutObject", bucket, key, "because "+blockedPublicACL)
+		}
+		return nil
+	}
+	return acl
 }

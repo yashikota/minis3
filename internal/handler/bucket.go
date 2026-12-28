@@ -717,24 +717,6 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 		}
-		grantHeadersPresent := r.Header.Get("x-amz-grant-full-control") != "" ||
-			r.Header.Get("x-amz-grant-read") != "" ||
-			r.Header.Get("x-amz-grant-write") != "" ||
-			r.Header.Get("x-amz-grant-read-acp") != "" ||
-			r.Header.Get("x-amz-grant-write-acp") != ""
-		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced &&
-			(grantHeadersPresent ||
-				(r.Header.Get("x-amz-acl") != "" &&
-					!strings.EqualFold(r.Header.Get("x-amz-acl"), string(backend.ACLBucketOwnerFull)))) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"AccessControlListNotSupported",
-				"The bucket does not allow ACLs",
-			)
-			return
-		}
-
 		// Check if Object Lock is requested
 		requestAccessKey := extractAccessKey(r)
 		if existing, exists := h.backend.GetBucket(bucketName); exists {
@@ -776,48 +758,6 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
-		var err error
-		if r.Header.Get("x-amz-bucket-object-lock-enabled") == "true" {
-			err = h.hooks.createBucketWithObjectLock(h, bucketName)
-		} else {
-			err = h.hooks.createBucket(h, bucketName)
-		}
-		if err != nil {
-			if errors.Is(err, backend.ErrBucketAlreadyOwnedByYou) {
-				// For compatibility with some S3-compatible suites in the default region,
-				// treat CreateBucket on an already-owned bucket as idempotent success.
-				setCreatedBucketHeaders(w, bucketName, locationConstraint)
-				w.WriteHeader(http.StatusOK)
-			} else if errors.Is(err, backend.ErrBucketAlreadyExists) {
-				backend.WriteError(w, http.StatusConflict, "BucketAlreadyExists", err.Error())
-			} else if errors.Is(err, backend.ErrInvalidBucketName) {
-				writeBucketNameError(w, bucketName)
-			} else {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			}
-			return
-		}
-
-		if err := h.backend.SetBucketLocation(bucketName, locationConstraint); err != nil {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			return
-		}
-		if len(tags) > 0 {
-			if err := h.backend.PutBucketTagging(bucketName, tags); err != nil {
-				backend.WriteError(w, 500, "InternalError", err.Error())
-				return
-			}
-		}
-		// Set the owner access key
-		h.backend.SetBucketOwner(bucketName, requestAccessKey)
-		if requestedOwnership != "" {
-			if err := h.hooks.putBucketOwnershipControls(h, bucketName, &backend.OwnershipControls{
-				Rules: []backend.OwnershipControlsRule{{ObjectOwnership: requestedOwnership}},
-			}); err != nil {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-				return
-			}
-		}
 		owner := backend.OwnerForAccessKey(requestAccessKey)
 		requestedACL := backend.NewDefaultACLForOwner(owner)
 		headerACL, aclErr := aclFromGrantHeaders(r, owner)
@@ -839,26 +779,33 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 			requestedACL = backend.CannedACLToPolicyForOwner(cannedACL, owner, owner)
 		}
-		if requestedOwnership != backend.ObjectOwnershipBucketOwnerEnforced {
-			if err := h.hooks.putBucketACL(h, bucketName, requestedACL); err != nil {
-				if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-					backend.WriteError(
-						w,
-						http.StatusBadRequest,
-						"AccessControlListNotSupported",
-						"The bucket does not allow ACLs",
-					)
-				} else {
-					backend.WriteError(
-						w,
-						http.StatusInternalServerError,
-						"InternalError",
-						err.Error(),
-					)
-				}
-				return
-			}
+		if requestedOwnership == "" {
+			requestedOwnership = backend.ObjectOwnershipBucketOwnerEnforced
 		}
+		if requestedOwnership == backend.ObjectOwnershipBucketOwnerEnforced && (headerACL != nil || r.Header.Get("x-amz-acl") != "" && r.Header.Get("x-amz-acl") != "private") {
+			backend.WriteError(w, 400, "InvalidBucketAclWithObjectOwnership", "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting")
+			return
+		}
+		err := h.hooks.createBucket(h, bucketName, backend.CreateBucketOptions{
+			Owner: requestAccessKey, Location: locationConstraint, Tags: tags, ACL: requestedACL, Ownership: requestedOwnership,
+			ObjectLock: r.Header.Get("x-amz-bucket-object-lock-enabled") == "true",
+		})
+		if err != nil {
+			if errors.Is(err, backend.ErrBucketAlreadyOwnedByYou) {
+				// For compatibility with some S3-compatible suites in the default region,
+				// treat CreateBucket on an already-owned bucket as idempotent success.
+				setCreatedBucketHeaders(w, bucketName, locationConstraint)
+				w.WriteHeader(http.StatusOK)
+			} else if errors.Is(err, backend.ErrBucketAlreadyExists) {
+				backend.WriteError(w, http.StatusConflict, "BucketAlreadyExists", err.Error())
+			} else if errors.Is(err, backend.ErrInvalidBucketName) {
+				writeBucketNameError(w, bucketName)
+			} else {
+				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
+			}
+			return
+		}
+
 		setCreatedBucketHeaders(w, bucketName, locationConstraint)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodDelete:
@@ -1535,7 +1482,8 @@ func (h *Handler) handleListObjectVersions(
 		if storageClass == "" {
 			storageClass = "STANDARD"
 		}
-		resp.Versions = append(resp.Versions, backend.VersionInfo{ChecksumAlgorithm: obj.ChecksumAlgorithm, ChecksumType: obj.ChecksumType,
+		resp.Versions = append(resp.Versions, backend.VersionInfo{
+			ChecksumAlgorithm: obj.ChecksumAlgorithm, ChecksumType: obj.ChecksumType,
 			Key:          key,
 			VersionId:    obj.VersionId,
 			IsLatest:     obj.IsLatest,
@@ -2133,99 +2081,7 @@ func (h *Handler) handlePutBucketACL(
 	r *http.Request,
 	bucketName string,
 ) {
-	config := h.getBucketPublicAccessBlock(bucketName)
-
-	// Check for canned ACL header first
-	cannedACL := r.Header.Get("x-amz-acl")
-	if cannedACL != "" {
-		if !backend.IsValidCannedACL(cannedACL) {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid canned ACL.")
-			return
-		}
-		bucketOwner := h.bucketOwner(bucketName)
-		acl := backend.CannedACLToPolicyForOwner(cannedACL, bucketOwner, bucketOwner)
-		if config != nil && config.BlockPublicAcls && isPublicACL(acl) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			return
-		}
-		if err := h.hooks.putBucketACL(h, bucketName, acl); err != nil {
-			if errors.Is(err, backend.ErrBucketNotFound) {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchBucket",
-					"The specified bucket does not exist.",
-				)
-			} else if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"AccessControlListNotSupported",
-					"The bucket does not allow ACLs",
-				)
-			} else {
-				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			}
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// Parse ACL from request body
-	defer func() { _ = r.Body.Close() }()
-	body, err := h.hooks.readAll(r.Body)
-	if err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidRequest",
-			"Failed to read request body.",
-		)
-		return
-	}
-
-	var acl backend.AccessControlPolicy
-	if err := xml.Unmarshal(body, &acl); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedACLError",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
-		return
-	}
-	if aclErr := normalizeAndValidateACL(&acl); aclErr != nil {
-		backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
-		return
-	}
-	if config != nil && config.BlockPublicAcls && isPublicACL(&acl) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-		return
-	}
-
-	if err := h.hooks.putBucketACL(h, bucketName, &acl); err != nil {
-		if errors.Is(err, backend.ErrBucketNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchBucket",
-				"The specified bucket does not exist.",
-			)
-		} else if errors.Is(err, backend.ErrAccessControlListNotSupported) {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"AccessControlListNotSupported",
-				"The bucket does not allow ACLs",
-			)
-		} else {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-		}
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
+	h.putACL(w, r, bucketName, "")
 }
 
 func (h *Handler) handleGetBucketOwnershipControls(
@@ -2309,8 +2165,8 @@ func (h *Handler) handlePutBucketOwnershipControls(
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
-				"InvalidRequest",
-				"Invalid ownership controls.",
+				"MalformedXML",
+				malformedConfig.Message,
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())

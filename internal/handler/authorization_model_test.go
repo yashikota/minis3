@@ -72,7 +72,7 @@ func (r authzRequest) decide() bool {
 		return false
 	case r.policy == "allow":
 		return true
-	case r.caller == "owner" && r.kind != "objectAcp":
+	case r.caller == "owner" && (r.enforced || r.kind != "objectAcp"):
 		return true
 	case r.policy == "allowCondFail", r.enforced:
 		return false

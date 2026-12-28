@@ -621,6 +621,7 @@ func TestHandleCreateBucketAppliesGrantHeaders(t *testing.T) {
 	alt := backend.OwnerForAccessKey("minis3-alt-access-key")
 
 	createReq := httptest.NewRequest(http.MethodPut, "/bucket-create-grants", nil)
+	createReq.Header.Set("x-amz-object-ownership", "ObjectWriter")
 	createReq.Header.Set("Authorization", "AWS minis3-access-key:sig")
 	for _, header := range []string{
 		"x-amz-grant-read",

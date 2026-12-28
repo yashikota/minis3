@@ -1612,6 +1612,9 @@ func TestBucketPolicy(t *testing.T) {
 	})
 
 	t.Run("PutAndGetPolicy", func(t *testing.T) {
+		if _, err := client.DeletePublicAccessBlock(context.TODO(), &s3.DeletePublicAccessBlockInput{Bucket: aws.String(bucketName)}); err != nil {
+			t.Fatal(err)
+		}
 		_, err := client.PutBucketPolicy(context.TODO(), &s3.PutBucketPolicyInput{
 			Bucket: aws.String(bucketName),
 			Policy: aws.String(policy),
@@ -2770,18 +2773,16 @@ func TestPublicAccessBlock(t *testing.T) {
 		t.Fatalf("CreateBucket failed: %v", err)
 	}
 
-	t.Run("NoPublicAccessBlockInitially", func(t *testing.T) {
-		_, err := client.GetPublicAccessBlock(context.TODO(), &s3.GetPublicAccessBlockInput{
-			Bucket: aws.String(bucketName),
-		})
-		// Should return NoSuchPublicAccessBlockConfiguration
-		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) ||
-			apiErr.ErrorCode() != "NoSuchPublicAccessBlockConfiguration" {
-			t.Errorf("Expected NoSuchPublicAccessBlockConfiguration, got: %v", err)
+	t.Run("PublicAccessBlockedInitially", func(t *testing.T) {
+		resp, err := client.GetPublicAccessBlock(context.TODO(), &s3.GetPublicAccessBlockInput{Bucket: aws.String(bucketName)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := resp.PublicAccessBlockConfiguration
+		if c == nil || !aws.ToBool(c.BlockPublicAcls) || !aws.ToBool(c.BlockPublicPolicy) || !aws.ToBool(c.IgnorePublicAcls) || !aws.ToBool(c.RestrictPublicBuckets) {
+			t.Fatalf("expected all four public access protections, got %+v", c)
 		}
 	})
-
 	t.Run("PutAndGetPublicAccessBlock", func(t *testing.T) {
 		_, err := client.PutPublicAccessBlock(context.TODO(), &s3.PutPublicAccessBlockInput{
 			Bucket: aws.String(bucketName),

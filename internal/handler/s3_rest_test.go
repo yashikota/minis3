@@ -1,10 +1,11 @@
 package handler
 
 import (
-	"github.com/yashikota/minis3/internal/backend"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 func TestRegionalBucketREST(t *testing.T) {
@@ -134,5 +135,123 @@ func TestWebsiteRulesAndObjectTags(t *testing.T) {
 	saved, err := b.GetBucketWebsite("site")
 	if err != nil || saved.IndexDocument.Suffix != "index.html" {
 		t.Fatalf("invalid update changed website configuration: %v %v", saved, err)
+	}
+}
+
+func TestEnforcedObjectACLAccess(t *testing.T) {
+	t.Parallel()
+	h, _ := newTestHandler(t)
+	req := func(method, path, user, acl string, status int, code string) {
+		t.Helper()
+		w := doRequest(h, newRequest(method, "http://example.test/acl-default"+path, "", map[string]string{"Authorization": authHeader(user), "x-amz-acl": acl}))
+		requireStatus(t, w, status)
+		if code != "" {
+			requireS3ErrorCode(t, w, code)
+		}
+	}
+	req("PUT", "", "test", "public-read", 400, "InvalidBucketAclWithObjectOwnership")
+	req("HEAD", "", "test", "", 404, "")
+	req("PUT", "", "test", "", 200, "")
+	req("PUT", "/key", "test", "", 200, "")
+	req("GET", "/key?acl", "test", "", 200, "")
+	req("GET", "/key?acl", "other", "", 403, "AccessDenied")
+	req("PUT", "/key?acl", "test", "private", 400, "AccessControlListNotSupported")
+}
+
+func TestGetUploadPartLifecycle(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const name = "get-part"
+	if err := b.CreateBucket(name); err != nil {
+		t.Fatal(err)
+	}
+	u, err := b.CreateMultipartUpload(name, "key", backend.CreateMultipartUploadOptions{ChecksumAlgorithm: "CRC32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(key, span string, status int, state, body string) {
+		t.Helper()
+		w := doRequest(h, newRequest("GET", "http://example.test/"+name+"/"+key+"?part&partNumber=1&uploadId="+u.UploadId, "", map[string]string{"Range": span, "x-amz-checksum-mode": "ENABLED"}))
+		requireStatus(t, w, status)
+		if status >= 400 {
+			requireS3ErrorCode(t, w, body)
+			return
+		}
+		if w.Header().Get("x-amz-multipart-upload-status") != state || w.Body.String() != body || (w.Header().Get("x-amz-checksum-crc32") != "") != (body == "hello") {
+			t.Fatalf("headers=%v body=%s", w.Header(), w.Body.String())
+		}
+	}
+	read("key", "", 404, "", "NoSuchPart")
+	p, err := b.UploadPart(name, "key", u.UploadId, 1, []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read("other", "", 404, "", "NoSuchUpload")
+	read("key", "bytes=5-", 416, "", "InvalidRange")
+	read("key", "bytes=0-2,4-", 400, "", "InvalidArgument")
+	read("key", "bytes=2-", 206, "IN_PROGRESS", "llo")
+	read("key", "", 200, "IN_PROGRESS", "hello")
+	if _, err := b.CompleteMultipartUpload(name, "key", u.UploadId, []backend.CompletePart{{PartNumber: 1, ETag: p.ETag}}); err != nil {
+		t.Fatal(err)
+	}
+	read("key", "bytes=-9", 206, "COMPLETED", "hello")
+}
+
+func TestPublicACLRejectedBeforeObjectWrite(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const bucket = "block-acls"
+	mustCreateBucket(t, b, "acl-source")
+	b.SetBucketOwner("acl-source", "test")
+	mustPutObject(t, b, "acl-source", "source", "data")
+	if err := b.CreateGeneralBucket(bucket, backend.CreateBucketOptions{Owner: "test", Ownership: backend.ObjectOwnershipObjectWriter}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ method, path, source string }{
+		{"PUT", "put", ""}, {"PUT", "copy", "/acl-source/source"}, {"POST", "multi?uploads", ""},
+	} {
+		w := doRequest(h, newRequest(tc.method, "http://example.test/"+bucket+"/"+tc.path, "", map[string]string{"x-amz-acl": "public-read", "Authorization": authHeader("test"), "x-amz-copy-source": tc.source}))
+		requireStatus(t, w, 403)
+		requireS3ErrorCode(t, w, "AccessDenied")
+		if !strings.Contains(w.Body.String(), blockedPublicACL) {
+			t.Fatal(w.Body.String())
+		}
+	}
+	for _, suffix := range []string{"?uploads", "?list-type=2"} {
+		w := doRequest(h, newRequest("GET", "http://example.test/"+bucket+suffix, "", map[string]string{"Authorization": authHeader("test")}))
+		requireStatus(t, w, 200)
+		if strings.Contains(w.Body.String(), "<Key>") {
+			t.Fatalf("failed request published data: %s", w.Body.String())
+		}
+	}
+}
+
+func TestLifecycleScheduleValidation(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "schedule")
+	transition := func(class, when string) string {
+		return "<Transition>" + when + "<StorageClass>" + class + "</StorageClass></Transition>"
+	}
+	ia := transition("STANDARD_IA", "<Days>30</Days>")
+	cold := transition("GLACIER", "<Days>60</Days>")
+	for _, tc := range []struct {
+		rules  string
+		status int
+		detail string
+	}{
+		{cold + ia, 200, ""},
+		{ia + ia, 400, "must be different"},
+		{ia + transition("GLACIER", "<Date>2099-01-01T00:00:00Z</Date>"), 400, "mixed"},
+		{ia + transition("GLACIER", "<Days>59</Days>"), 400, "30 days more"},
+		{ia + "<Expiration><Days>30</Days></Expiration>", 400, "must be greater"},
+		{cold + "<Expiration><Days>90</Days><Date>2099-01-01T00:00:00Z</Date></Expiration>", 400, "MalformedXML"},
+	} {
+		body := "<LifecycleConfiguration><Rule><Filter><Prefix>logs/</Prefix></Filter><Status>Enabled</Status>" + tc.rules + "</Rule></LifecycleConfiguration>"
+		w := doRequest(h, newRequest("PUT", "http://example.test/schedule?lifecycle", body, nil))
+		requireStatus(t, w, tc.status)
+		if !strings.Contains(w.Body.String(), tc.detail) {
+			t.Fatalf("expected %q: %s", tc.detail, w.Body.String())
+		}
 	}
 }

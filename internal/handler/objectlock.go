@@ -150,7 +150,7 @@ func (h *Handler) handleGetObjectRetention(
 				w,
 				http.StatusNotFound,
 				"NoSuchObjectLockConfiguration",
-				"The specified object does not have an Object Lock configuration.",
+				"The specified object does not have a ObjectLock configuration",
 			)
 		} else if errors.Is(err, backend.ErrObjectLockNotEnabled) {
 			backend.WriteError(
@@ -250,7 +250,7 @@ func (h *Handler) handlePutObjectRetention(
 				w,
 				http.StatusForbidden,
 				"AccessDenied",
-				"Object is locked.",
+				"Access Denied because object protected by object lock.",
 			)
 		} else if errors.Is(err, backend.ErrInvalidObjectLockConfig) {
 			backend.WriteError(

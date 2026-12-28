@@ -206,6 +206,9 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 	}
 	query := r.URL.Query()
 	method := r.Method
+	if query.Has("renameObject") && method == http.MethodPut {
+		return routerOp("RenameObject", "s3express:CreateSession")
+	}
 	if query.Has("torrent") && method == http.MethodGet {
 		return unauthorizedOp
 	}
@@ -308,6 +311,9 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 		case http.MethodDelete:
 			return routerOp("AbortMultipartUpload", "s3:AbortMultipartUpload")
 		case http.MethodGet:
+			if query.Has("part") {
+				return routerOp("GetPart", "s3:GetObject")
+			}
 			if query.Get("uploadId") != "" {
 				return routerOp("ListParts", "s3:ListMultipartUploadParts")
 			}

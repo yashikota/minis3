@@ -14,8 +14,10 @@ import (
 
 type configurationError = backend.ErrorResponse
 
-var malformedConfig = &configurationError{Code: "MalformedXML", Message: "The XML you provided was not well-formed or did not validate against our published schema"}
-var configIDPattern = regexp.MustCompile(`^[a-zA-Z0-9\-_.]+$`)
+var (
+	malformedConfig = &configurationError{Code: "MalformedXML", Message: "The XML you provided was not well-formed or did not validate against our published schema"}
+	configIDPattern = regexp.MustCompile(`^[a-zA-Z0-9\-_.]+$`)
+)
 
 func validConfigurationID(id string) bool { return len(id) <= 64 && configIDPattern.MatchString(id) }
 

@@ -2,9 +2,10 @@ package handler
 
 import (
 	"fmt"
-	"github.com/yashikota/minis3/internal/backend"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 func validateCORS(rules []backend.CORSRule) *configurationError {

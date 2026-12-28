@@ -69,6 +69,10 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 		backend.WriteInvalidArgument(w, "bucket-region", nil, fmt.Sprintf("Argument value %s is not a valid AWS Region", region))
 		return
 	}
+	if signed, _ := signingScope(r); region != "" && signed != "" && signed != region {
+		backend.WriteInvalidArgument(w, "bucket-region", nil, "Requests with bucket-region specified must be made to the corresponding regional endpoint")
+		return
+	}
 	marker, ok := pageMarker(w, "", opts.ContinuationToken)
 	if !ok {
 		return

@@ -23,8 +23,7 @@ type handlerHooks struct {
 	getObjectVersionForLogging         func(h *Handler, bucketName, key, versionID string) (*backend.Object, error)
 	putObjectForLogging                func(h *Handler, bucketName, key string, data []byte, opts backend.PutObjectOptions) (*backend.Object, error)
 	getBucketACL                       func(h *Handler, bucketName string) (*backend.AccessControlPolicy, error)
-	createBucketWithObjectLock         func(h *Handler, bucketName string) error
-	createBucket                       func(h *Handler, bucketName string) error
+	createBucket                       func(h *Handler, bucketName string, opts backend.CreateBucketOptions) error
 	putBucketACL                       func(h *Handler, bucketName string, acl *backend.AccessControlPolicy) error
 	deleteBucket                       func(h *Handler, bucketName string) error
 	getBucketUsage                     func(h *Handler, bucketName string) (int, int64, error)
@@ -128,11 +127,8 @@ func defaultHooks() handlerHooks {
 		) (*backend.AccessControlPolicy, error) {
 			return h.backend.GetBucketACL(bucketName)
 		},
-		createBucketWithObjectLock: func(h *Handler, bucketName string) error {
-			return h.backend.CreateBucketWithObjectLock(bucketName)
-		},
-		createBucket: func(h *Handler, bucketName string) error {
-			return h.backend.CreateBucket(bucketName)
+		createBucket: func(h *Handler, bucketName string, opts backend.CreateBucketOptions) error {
+			return h.backend.CreateGeneralBucket(bucketName, opts)
 		},
 		putBucketACL: func(
 			h *Handler,

@@ -56,7 +56,7 @@ func TestBucketHTTPBranches(t *testing.T) {
 		func(t *testing.T) {
 			headers := map[string]string{
 				"Authorization": authHeader("minis3-access-key"),
-				"x-amz-acl":     "public-read",
+				"x-amz-acl":     "public-read", "x-amz-object-ownership": "ObjectWriter",
 			}
 			wCreate := doRequest(
 				h,

@@ -404,3 +404,32 @@ func TestForceDeleteBucket(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateGeneralBucketInitialState(t *testing.T) {
+	t.Parallel()
+	b := New()
+	const name = "atomic-creation"
+	opts := CreateBucketOptions{Owner: "test", Location: "us-west-2", ObjectLock: true, Tags: map[string]string{"team": "red"}, ACL: CannedACLToPolicyForOwner("public-read", OwnerForAccessKey("test"), OwnerForAccessKey("test"))}
+	if err := b.CreateGeneralBucket(name, opts); !errors.Is(err, ErrInvalidBucketAclWithObjectOwnership) {
+		t.Fatal(err)
+	}
+	if _, exists := b.GetBucket(name); exists {
+		t.Fatal("failed creation left a bucket")
+	}
+	opts.ACL = nil
+	if err := b.CreateGeneralBucket(name, opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.Tags["team"] = "blue"
+	if err := b.CreateGeneralBucket(name, opts); !errors.Is(err, ErrBucketAlreadyOwnedByYou) {
+		t.Fatal(err)
+	}
+	got, _ := b.GetBucket(name)
+	if got.Tags["team"] != "red" || got.Location != opts.Location || got.OwnerAccessKey != opts.Owner || !got.ObjectLockEnabled || got.VersioningStatus != VersioningEnabled || got.ObjectOwnership != ObjectOwnershipBucketOwnerEnforced {
+		t.Fatalf("wrong initial state: %+v", got)
+	}
+	block := got.PublicAccessBlock
+	if block == nil || !block.BlockPublicAcls || !block.IgnorePublicAcls || !block.BlockPublicPolicy || !block.RestrictPublicBuckets {
+		t.Fatalf("public access settings: %+v", block)
+	}
+}

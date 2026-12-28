@@ -109,6 +109,37 @@ func (b *Backend) CreateBucket(name string) error {
 	return b.insertBucket(&Bucket{Name: name})
 }
 
+// CreateBucketOptions is the validated initial state of a general purpose bucket.
+type CreateBucketOptions struct {
+	Owner, Location, Ownership string
+	Tags                       map[string]string
+	ACL                        *AccessControlPolicy
+	ObjectLock                 bool
+}
+
+// CreateGeneralBucket publishes a fully configured bucket in a single critical section.
+func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) error {
+	if err := ValidateBucketName(name); err != nil {
+		return err
+	}
+	if opts.Ownership == "" {
+		opts.Ownership = ObjectOwnershipBucketOwnerEnforced
+	}
+	owner := OwnerForAccessKey(opts.Owner)
+	if opts.ACL == nil {
+		opts.ACL = NewDefaultACLForOwner(owner)
+	}
+	bucket := &Bucket{
+		Name: name, Location: opts.Location, OwnerAccessKey: opts.Owner, ObjectOwnership: opts.Ownership,
+		ACL: snapshot(opts.ACL), Tags: snapshot(opts.Tags), ObjectLockEnabled: opts.ObjectLock,
+		PublicAccessBlock: &PublicAccessBlockConfiguration{BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true},
+	}
+	if opts.Ownership == ObjectOwnershipBucketOwnerEnforced && !bucketACLCompatibleWithOwnerEnforced(bucket) {
+		return ErrInvalidBucketAclWithObjectOwnership
+	}
+	return b.insertBucket(bucket)
+}
+
 // CreateDirectoryBucket publishes the zonal identity, ownership and encryption
 // defaults together, before a client can create a session against this bucket.
 func (b *Backend) CreateDirectoryBucket(name, zone, region, owner string, tags map[string]string) error {
@@ -132,6 +163,9 @@ func (b *Backend) insertBucket(bucket *Bucket) error {
 	}
 	bucket.CreationDate = time.Now().UTC()
 	bucket.VersioningStatus = VersioningUnset
+	if bucket.ObjectLockEnabled {
+		bucket.VersioningStatus = VersioningEnabled
+	}
 	bucket.MFADelete = MFADeleteDisabled
 	bucket.Objects = make(map[string]*ObjectVersions)
 	bucket.RequestPaymentPayer = RequestPayerBucketOwner
@@ -185,6 +219,7 @@ func (b *Backend) DeleteBucket(name string) error {
 		}
 	}
 	delete(b.buckets, name)
+	delete(b.renames, name)
 	b.purgeBucketUploadsLocked(name)
 	return nil
 }
@@ -217,6 +252,7 @@ func (b *Backend) ForceDeleteBucket(name string) error {
 	}
 
 	delete(b.buckets, name)
+	delete(b.renames, name)
 	b.purgeBucketUploadsLocked(name)
 	return nil
 }
@@ -840,7 +876,7 @@ func (b *Backend) PutBucketOwnershipControls(bucketName string, controls *Owners
 	if !exists {
 		return ErrBucketNotFound
 	}
-	if controls == nil || len(controls.Rules) == 0 {
+	if controls == nil || len(controls.Rules) != 1 {
 		return ErrInvalidRequest
 	}
 	mode := controls.Rules[0].ObjectOwnership

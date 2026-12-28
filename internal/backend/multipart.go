@@ -15,6 +15,7 @@ import (
 
 // CreateMultipartUploadOptions contains options for CreateMultipartUpload.
 type CreateMultipartUploadOptions struct {
+	ACL *AccessControlPolicy
 	KMSSettings
 	WebsiteRedirectLocation string
 	ContentType             string
@@ -83,6 +84,7 @@ func (b *Backend) CreateMultipartUpload(
 		Key:                     key,
 		Initiator:               owner,
 		Owner:                   owner,
+		ACL:                     opts.ACL,
 		Initiated:               time.Now().UTC().Format(time.RFC3339),
 		Parts:                   make(map[int]*PartInfo),
 		ContentType:             opts.ContentType,
@@ -348,7 +350,7 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 		SSECustomerAlgorithm:    upload.SSECustomerAlgorithm,
 		SSECustomerKeyMD5:       upload.SSECustomerKeyMD5,
 		Owner:                   upload.Owner,
-		ACL:                     NewDefaultACLForOwner(upload.Owner),
+		ACL:                     initialObjectACL(upload.Owner, upload.ACL),
 	}
 	if strings.EqualFold(bucket.ObjectOwnership, ObjectOwnershipBucketOwnerEnforced) {
 		obj.Owner = OwnerForAccessKey(bucket.OwnerAccessKey)
@@ -403,21 +405,8 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	// Completed parts are addressed by position, including sparse uploads.
 	for i, p := range parts {
 		uploadedPart := upload.Parts[p.PartNumber]
-		objectParts = append(objectParts, ObjectPart{
-			PartNumber:        i + 1,
-			Size:              uploadedPart.Size,
-			ETag:              uploadedPart.ETag,
-			ChecksumCRC32:     uploadedPart.ChecksumCRC32,
-			ChecksumCRC32C:    uploadedPart.ChecksumCRC32C,
-			ChecksumCRC64NVME: uploadedPart.ChecksumCRC64NVME,
-			ChecksumSHA1:      uploadedPart.ChecksumSHA1,
-			ChecksumSHA256:    uploadedPart.ChecksumSHA256,
-			ChecksumMD5:       uploadedPart.ChecksumMD5,
-			ChecksumSHA512:    uploadedPart.ChecksumSHA512,
-			ChecksumXXHASH3:   uploadedPart.ChecksumXXHASH3,
-			ChecksumXXHASH64:  uploadedPart.ChecksumXXHASH64,
-			ChecksumXXHASH128: uploadedPart.ChecksumXXHASH128,
-		})
+		objectParts = append(objectParts, uploadedPart.ObjectPart(i+1))
+		obj.SparseUpload = obj.SparseUpload || p.PartNumber != i+1
 
 	}
 	obj.Parts = objectParts
@@ -871,4 +860,23 @@ func (b *Backend) GetUpload(uploadId string) (*MultipartUpload, bool) {
 
 	upload, ok := b.uploads[uploadId]
 	return snapshot(upload), ok
+}
+
+// ObjectPart describes the part at its position in an upload or completed object.
+func (uploadedPart *PartInfo) ObjectPart(number int) ObjectPart {
+	return ObjectPart{
+		PartNumber:        number,
+		Size:              uploadedPart.Size,
+		ETag:              uploadedPart.ETag,
+		ChecksumCRC32:     uploadedPart.ChecksumCRC32,
+		ChecksumCRC32C:    uploadedPart.ChecksumCRC32C,
+		ChecksumCRC64NVME: uploadedPart.ChecksumCRC64NVME,
+		ChecksumSHA1:      uploadedPart.ChecksumSHA1,
+		ChecksumSHA256:    uploadedPart.ChecksumSHA256,
+		ChecksumMD5:       uploadedPart.ChecksumMD5,
+		ChecksumSHA512:    uploadedPart.ChecksumSHA512,
+		ChecksumXXHASH3:   uploadedPart.ChecksumXXHASH3,
+		ChecksumXXHASH64:  uploadedPart.ChecksumXXHASH64,
+		ChecksumXXHASH128: uploadedPart.ChecksumXXHASH128,
+	}
 }

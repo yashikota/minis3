@@ -94,7 +94,7 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 		},
 	)
 
-	t.Run("put object ACL write failure after put", func(t *testing.T) {
+	t.Run("put object ACL write failure", func(t *testing.T) {
 		origPutACL := h.hooks.putObjectACL
 		h.hooks.putObjectACL = func(*Handler, string, string, string, *backend.AccessControlPolicy) error {
 			return errors.New("put object acl boom")
@@ -105,7 +105,7 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 
 		w := doRequest(
 			h,
-			newRequest(http.MethodPut, "http://example.test/obj-put-branch/key2", "body", nil),
+			newRequest(http.MethodPut, "http://example.test/obj-put-branch/key2?acl", "", map[string]string{"x-amz-acl": "private"}),
 		)
 		requireStatus(t, w, http.StatusInternalServerError)
 		requireS3ErrorCode(t, w, "InternalError")
@@ -406,43 +406,10 @@ func TestHandleCopyObjectAdditionalBranchesUncovered(t *testing.T) {
 		h.hooks.copyObject = origCopy
 	})
 
-	t.Run("copy put object ACL failure after copy", func(t *testing.T) {
-		origCopy := h.hooks.copyObject
-		origPutACL := h.hooks.putObjectACL
-		h.hooks.copyObject = func(
-			*Handler,
-			string,
-			string,
-			string,
-			string,
-			string,
-			backend.CopyObjectOptions,
-		) (*backend.Object, string, error) {
-			return &backend.Object{
-				ETag:         "\"etag\"",
-				LastModified: time.Now().UTC(),
-				VersionId:    backend.NullVersionId,
-			}, "", nil
-		}
-		h.hooks.putObjectACL = func(*Handler, string, string, string, *backend.AccessControlPolicy) error {
-			return errors.New("put acl after copy boom")
-		}
-		t.Cleanup(func() {
-			h.hooks.copyObject = origCopy
-			h.hooks.putObjectACL = origPutACL
-		})
-
-		req := newRequest(
-			http.MethodPut,
-			"http://example.test/copy-dst/out7",
-			"",
-			map[string]string{"x-amz-copy-source": "/copy-src/k"},
-		)
-		w := doRequest(h, req)
-		requireStatus(t, w, http.StatusInternalServerError)
-		requireS3ErrorCode(t, w, "InternalError")
-		h.hooks.copyObject = origCopy
-		h.hooks.putObjectACL = origPutACL
+	t.Run("invalid copy ACL leaves destination absent", func(t *testing.T) {
+		w := doRequest(h, newRequest(http.MethodPut, "http://example.test/copy-dst/out7", "", map[string]string{"x-amz-copy-source": "/copy-src/k", "x-amz-acl": "invalid"}))
+		requireS3ErrorCode(t, w, "InvalidArgument")
+		requireStatus(t, doRequest(h, newRequest(http.MethodHead, "http://example.test/copy-dst/out7", "", nil)), 404)
 	})
 }
 

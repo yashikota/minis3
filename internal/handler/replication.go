@@ -56,6 +56,7 @@ type replicationDestination struct {
 func replicationRequest(message string) *configurationError {
 	return &configurationError{Code: "InvalidRequest", Message: message}
 }
+
 func replicationArgument(message string) *configurationError {
 	return &configurationError{Code: "InvalidArgument", Message: message}
 }

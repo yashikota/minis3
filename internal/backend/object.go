@@ -370,7 +370,7 @@ func (b *Backend) PutObject(
 		ChecksumAlgorithm:       strings.ToUpper(strings.TrimSpace(opts.ChecksumAlgorithm)),
 		Metadata:                opts.Metadata,
 		Owner:                   owner,
-		ACL:                     NewDefaultACLForOwner(owner),
+		ACL:                     initialObjectACL(owner, opts.ACL),
 		CacheControl:            opts.CacheControl,
 		Expires:                 opts.Expires,
 		ContentEncoding:         opts.ContentEncoding,
@@ -476,11 +476,25 @@ func (b *Backend) DeletePreconditionTarget(bucketName, key string) *Object {
 	if !ok {
 		return nil
 	}
-	versions, ok := bucket.Objects[key]
-	if !ok || len(versions.Versions) == 0 || versions.getLatestVersion() == nil {
+	return snapshot(deleteTarget(bucket.Objects[key], ""))
+}
+
+func deleteTarget(versions *ObjectVersions, id string) *Object {
+	if versions == nil {
 		return nil
 	}
-	return snapshot(versions.Versions[0])
+	if id == "" {
+		if versions.getLatestVersion() == nil {
+			return nil
+		}
+		return versions.Versions[0]
+	}
+	for _, v := range versions.Versions {
+		if v.VersionId == id {
+			return v
+		}
+	}
+	return nil
 }
 
 // DeleteObjectResult contains the result of deleting an object or version.
@@ -507,6 +521,12 @@ func (b *Backend) DeleteObject(
 func (b *Backend) DeleteObjectVersion(
 	bucketName, key, versionId string, bypassGovernance bool,
 ) (*DeleteObjectVersionResult, error) {
+	return b.DeleteObjectChecked(bucketName, key, versionId, bypassGovernance, nil)
+}
+
+// DeleteObjectChecked evaluates the predicate and removes the same version
+// under a single lock so an intervening PUT cannot bypass the conditions.
+func (b *Backend) DeleteObjectChecked(bucketName, key, versionId string, bypassGovernance bool, check func(*Object) error) (*DeleteObjectVersionResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -517,6 +537,12 @@ func (b *Backend) DeleteObjectVersion(
 
 	versions, exists := bucket.Objects[key]
 
+	if check != nil {
+		obj := deleteTarget(versions, versionId)
+		if err := check(snapshot(obj)); err != nil {
+			return nil, err
+		}
+	}
 	if versionId != "" {
 		// Delete specific version
 		if !exists {
@@ -570,6 +596,7 @@ func (b *Backend) DeleteObjectVersion(
 
 // CopyObjectOptions contains options for CopyObject operation.
 type CopyObjectOptions struct {
+	ACL *AccessControlPolicy
 	KMSSettings
 	ExcludeAnnotations bool
 	MetadataDirective  string            // "COPY" (default) or "REPLACE"
@@ -682,7 +709,7 @@ func (b *Backend) CopyObject(
 	if opts.Owner != nil {
 		// A copy is a new object owned by its writer; ACLs are not copied.
 		obj.Owner = opts.Owner
-		obj.ACL = NewDefaultACLForOwner(opts.Owner)
+		obj.ACL = initialObjectACL(opts.Owner, opts.ACL)
 	}
 
 	// CopyObject produces a single part, even for a multipart source.
@@ -1362,4 +1389,11 @@ func (b *Backend) taggingTargetLocked(bucket, key, version string) (*Object, err
 		return nil, ErrObjectNotFound
 	}
 	return obj, nil
+}
+
+func initialObjectACL(owner *Owner, acl *AccessControlPolicy) *AccessControlPolicy {
+	if acl != nil {
+		return acl
+	}
+	return NewDefaultACLForOwner(owner)
 }
