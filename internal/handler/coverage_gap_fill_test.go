@@ -1435,8 +1435,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wDeleteLoggingErr, http.StatusInternalServerError)
-		requireS3ErrorCode(t, wDeleteLoggingErr, "InternalError")
+		requireStatus(t, wDeleteLoggingErr, http.StatusMethodNotAllowed)
+		requireS3ErrorCode(t, wDeleteLoggingErr, "MethodNotAllowed")
 	})
 
 	t.Run("post object form and remaining multipart/object branches", func(t *testing.T) {

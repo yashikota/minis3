@@ -694,6 +694,9 @@ func CannedACLToPolicyForOwner(cannedACL string, owner, bucketOwner *Owner) *Acc
 			newGroupGrant(AllUsersURI, PermissionWrite))
 	case ACLAuthenticatedRead:
 		grants = append(grants, newGroupGrant(AuthenticatedUsersURI, PermissionRead))
+	case ACLLogDeliveryWrite:
+		const uri = "http://acs.amazonaws.com/groups/s3/LogDelivery"
+		grants = append(grants, newGroupGrant(uri, PermissionWrite), newGroupGrant(uri, PermissionReadACP))
 	case ACLBucketOwnerRead:
 		if bucketOwner.ID != owner.ID {
 			grants = append(grants, newCanonicalGrant(bucketOwner, PermissionRead))
@@ -904,19 +907,19 @@ func bucketACLCompatibleWithOwnerEnforced(bucket *Bucket) bool {
 	if bucket == nil {
 		return true
 	}
-	acl := bucket.ACL
+	return OwnerOnlyBucketACL(bucket.ACL, OwnerForAccessKey(bucket.OwnerAccessKey).ID)
+}
+
+// OwnerOnlyBucketACL checks compatibility with bucket owner enforcement.
+func OwnerOnlyBucketACL(acl *AccessControlPolicy, id string) bool {
 	if acl == nil {
 		return true
 	}
-	owner := OwnerForAccessKey(bucket.OwnerAccessKey)
-	for _, grant := range acl.AccessControlList.Grants {
-		if grant.Grantee == nil {
+	for _, g := range acl.AccessControlList.Grants {
+		if g.Grantee == nil {
 			continue
 		}
-		if grant.Grantee.URI != "" {
-			return false
-		}
-		if grant.Grantee.ID != "" && grant.Grantee.ID != owner.ID {
+		if g.Grantee.URI != "" || g.Grantee.ID != id || g.Permission != "" && g.Permission != PermissionFullControl {
 			return false
 		}
 	}

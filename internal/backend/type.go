@@ -92,6 +92,9 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	BucketNamespace       string   `xml:"BucketNamespace,omitempty"`
+	LocationConstraint    string   `xml:"LocationConstraint,omitempty"`
+	Detail                string   `xml:"Detail,omitempty"`
 	TargetBucket          string   `xml:"TargetBucket,omitempty"`
 	ComputedSHA256        string   `xml:"S3ComputedContentSHA256,omitempty"`
 	Method                string   `xml:"Method,omitempty"`

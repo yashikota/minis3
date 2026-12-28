@@ -72,7 +72,7 @@ func (h *Handler) directoryARN(b *backend.Bucket) string {
 }
 
 func (h *Handler) createDirectoryBucket(w http.ResponseWriter, r *http.Request, name string, c directoryConfiguration, location string, tags map[string]string) {
-	if !strings.HasSuffix(name, "--x-s3") || location != "" || c.Bucket != nil && len(c.Bucket.Unknown) > 0 || c.Location != nil && len(c.Location.Unknown) > 0 {
+	if !strings.HasSuffix(name, "--x-s3") || location != "" || c.Bucket != nil && c.Bucket.Type == "" && c.Bucket.DataRedundancy == "" || c.Bucket != nil && len(c.Bucket.Unknown) > 0 || c.Location != nil && len(c.Location.Unknown) > 0 {
 		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 		return
 	}
@@ -99,7 +99,7 @@ func (h *Handler) createDirectoryBucket(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	w.Header().Set("x-amz-bucket-arn", h.directoryARN(&backend.Bucket{Name: name, Location: region, OwnerAccessKey: extractAccessKey(r)}))
-	w.Header().Set("Location", fmt.Sprintf("https://%s.s3express-%s.%s.amazonaws.com/", name, zone, region))
+	w.Header().Set("Location", bucketEndpoint(r, name))
 	w.WriteHeader(200)
 }
 
