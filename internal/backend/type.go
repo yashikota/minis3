@@ -883,6 +883,7 @@ const (
 
 // CORSConfiguration represents bucket CORS settings.
 type CORSConfiguration struct {
+	Unknown   []struct{} `xml:",any"`
 	XMLName   xml.Name   `xml:"CORSConfiguration"`
 	Xmlns     string     `xml:"xmlns,attr,omitempty"`
 	CORSRules []CORSRule `xml:"CORSRule"`
@@ -890,12 +891,13 @@ type CORSConfiguration struct {
 
 // CORSRule represents a single CORS rule.
 type CORSRule struct {
-	ID             string   `xml:"ID,omitempty"`
-	AllowedHeaders []string `xml:"AllowedHeader,omitempty"`
-	AllowedMethods []string `xml:"AllowedMethod"`
-	AllowedOrigins []string `xml:"AllowedOrigin"`
-	ExposeHeaders  []string `xml:"ExposeHeader,omitempty"`
-	MaxAgeSeconds  int      `xml:"MaxAgeSeconds,omitempty"`
+	Unknown        []struct{} `xml:",any"`
+	ID             string     `xml:"ID,omitempty"`
+	AllowedHeaders []string   `xml:"AllowedHeader,omitempty"`
+	AllowedMethods []string   `xml:"AllowedMethod"`
+	AllowedOrigins []string   `xml:"AllowedOrigin"`
+	ExposeHeaders  []string   `xml:"ExposeHeader,omitempty"`
+	MaxAgeSeconds  int        `xml:"MaxAgeSeconds,omitempty"`
 }
 
 // WebsiteConfiguration represents bucket static website hosting settings.
@@ -906,6 +908,26 @@ type WebsiteConfiguration struct {
 	ErrorDocument         *ErrorDocument         `xml:"ErrorDocument,omitempty"`
 	RedirectAllRequestsTo *RedirectAllRequestsTo `xml:"RedirectAllRequestsTo,omitempty"`
 	RoutingRules          []RoutingRule          `xml:"RoutingRules>RoutingRule,omitempty"`
+}
+
+// MarshalXML omits the RoutingRules container when no rules are configured.
+// The encoding/xml nested field tag otherwise emits an empty parent element.
+func (c WebsiteConfiguration) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	type rules struct {
+		Items []RoutingRule `xml:"RoutingRule"`
+	}
+	doc := struct {
+		XMLName               xml.Name               `xml:"WebsiteConfiguration"`
+		Xmlns                 string                 `xml:"xmlns,attr,omitempty"`
+		IndexDocument         *IndexDocument         `xml:",omitempty"`
+		ErrorDocument         *ErrorDocument         `xml:",omitempty"`
+		RedirectAllRequestsTo *RedirectAllRequestsTo `xml:",omitempty"`
+		RoutingRules          *rules                 `xml:",omitempty"`
+	}{Xmlns: c.Xmlns, IndexDocument: c.IndexDocument, ErrorDocument: c.ErrorDocument, RedirectAllRequestsTo: c.RedirectAllRequestsTo}
+	if len(c.RoutingRules) > 0 {
+		doc.RoutingRules = &rules{c.RoutingRules}
+	}
+	return e.Encode(doc)
 }
 
 // IndexDocument specifies the index document for the website.
@@ -932,17 +954,17 @@ type RoutingRule struct {
 
 // RoutingRuleCondition specifies when a routing rule applies.
 type RoutingRuleCondition struct {
-	HttpErrorCodeReturnedEquals string `xml:"HttpErrorCodeReturnedEquals,omitempty"`
+	HttpErrorCodeReturnedEquals *int   `xml:"HttpErrorCodeReturnedEquals,omitempty"`
 	KeyPrefixEquals             string `xml:"KeyPrefixEquals,omitempty"`
 }
 
 // RoutingRuleRedirect specifies where to redirect.
 type RoutingRuleRedirect struct {
-	HostName             string `xml:"HostName,omitempty"`
-	HttpRedirectCode     string `xml:"HttpRedirectCode,omitempty"`
-	Protocol             string `xml:"Protocol,omitempty"`
-	ReplaceKeyPrefixWith string `xml:"ReplaceKeyPrefixWith,omitempty"`
-	ReplaceKeyWith       string `xml:"ReplaceKeyWith,omitempty"`
+	HostName             *string `xml:"HostName,omitempty"`
+	HttpRedirectCode     *int    `xml:"HttpRedirectCode,omitempty"`
+	Protocol             string  `xml:"Protocol,omitempty"`
+	ReplaceKeyPrefixWith string  `xml:"ReplaceKeyPrefixWith,omitempty"`
+	ReplaceKeyWith       string  `xml:"ReplaceKeyWith,omitempty"`
 }
 
 // PublicAccessBlockConfiguration represents bucket public access block settings.

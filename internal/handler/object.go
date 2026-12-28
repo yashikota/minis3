@@ -17,9 +17,6 @@ import (
 	"github.com/yashikota/minis3/internal/backend"
 )
 
-// Inverted NVME polynomial value used by Go's crc64 implementation.
-const crc64NVME = 0x9a6c9329ac4bc9b5
-
 // extractMetadata extracts x-amz-meta-* headers from the request.
 // AWS S3 lowercases all metadata keys, so we do the same for compatibility.
 // Non-ASCII values may be URL-encoded by AWS SDK, so we decode them.

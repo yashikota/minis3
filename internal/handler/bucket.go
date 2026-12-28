@@ -3008,11 +3008,11 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 
-	if !checkContentMD5(w, r, body) {
+	if !validateObjectPayload(w, r, body) {
 		return
 	}
 	var config backend.CORSConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
+	if err := xml.Unmarshal(body, &config); err != nil || len(config.Unknown) != 0 {
 		backend.WriteError(
 			w,
 			http.StatusBadRequest,
