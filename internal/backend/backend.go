@@ -64,6 +64,8 @@ type Bucket struct {
 	NotificationDocument    string
 	Replication             *ReplicationPlan
 	Metadata                *BucketMetadata
+	DirectoryARN            string // Immutable regional resource name for S3 Express policy evaluation
+	DirectoryKeyARN         string // The only customer managed key permitted for this bucket lifetime
 	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
 	ABACEnabled             bool
 	DefaultStorageClass     string
@@ -263,6 +265,9 @@ var (
 	)
 	ErrNoSuchLifecycleConfiguration = errors.New(
 		"the lifecycle configuration does not exist",
+	)
+	ErrDirectoryKeyChange = errors.New(
+		"cannot replace a directory bucket KMS key",
 	)
 	ErrServerSideEncryptionConfigurationNotFound = errors.New(
 		"the server side encryption configuration was not found",

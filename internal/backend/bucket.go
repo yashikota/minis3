@@ -156,6 +156,15 @@ func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) err
 	return b.insertBucket(bucket)
 }
 
+func (b *Backend) DirectoryBucketARN(name, region, owner string) string {
+	return fmt.Sprintf(
+		"arn:aws:s3express:%s:%s:bucket/%s",
+		region,
+		b.PrincipalForAccessKey(owner).AccountID,
+		name,
+	)
+}
+
 // CreateDirectoryBucket publishes the zonal identity, ownership and encryption
 // defaults together, before a client can create a session against this bucket.
 func (b *Backend) CreateDirectoryBucket(
@@ -171,6 +180,7 @@ func (b *Backend) CreateDirectoryBucket(
 	return b.insertBucket(&Bucket{
 		Name:           name,
 		DirectoryZone:  zone,
+		DirectoryARN:   b.DirectoryBucketARN(name, region, owner),
 		Location:       region,
 		OwnerAccessKey: owner,
 		Tags:           snapshot(tags),
@@ -562,7 +572,7 @@ func (b *Backend) putBucketPolicy(bucketName, policy string, denySelfAccess, str
 	if strict {
 		roles = b.iamRoles
 	}
-	if err := validateBucketPolicy(policy, bucketName, roles); err != nil {
+	if err := validateBucketPolicy(policy, bucketName, roles, bucket.DirectoryARN); err != nil {
 		return err
 	}
 
@@ -1344,6 +1354,17 @@ func (b *Backend) PutBucketEncryption(
 		return ErrBucketNotFound
 	}
 
+	// Compare and bind under the same lock as the config update. Switching
+	// back to AES256 or deleting the default must not reset this association.
+	if bucket.DirectoryZone != "" && config != nil && len(config.Rules) == 1 {
+		if d := config.Rules[0].ApplyServerSideEncryptionByDefault; d != nil &&
+			d.SSEAlgorithm == SSEAlgorithmAWSKMS {
+			if bucket.DirectoryKeyARN != "" && d.KMSMasterKeyID != bucket.DirectoryKeyARN {
+				return ErrDirectoryKeyChange
+			}
+			bucket.DirectoryKeyARN = d.KMSMasterKeyID
+		}
+	}
 	bucket.EncryptionConfiguration = snapshot(config)
 	return nil
 }

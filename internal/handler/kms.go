@@ -206,11 +206,29 @@ func (h *Handler) resolveObjectKMS(
 			return false
 		}
 	}
-	if customer != "" || *algorithm == "AES256" {
+	if customer != "" {
 		return true
 	}
 	b, ok := h.backend.GetBucket(bucket)
 	if !ok {
+		return true
+	}
+	if b.DirectoryZone != "" {
+		e := directoryDefaultEncryption(b)
+		if session, ok := r.Context().Value(directorySessionKey{}).(*directorySession); ok {
+			e = session.encryption
+		}
+		if msg := e.validate(r.Header); msg != "" {
+			backend.WriteError(w, 400, "InvalidRequest", msg)
+			return false
+		}
+		if pairs != nil && !directoryContextMatches(b, pairs) {
+			backend.WriteError(w, 400, "InvalidRequest", directoryContextRequired)
+			return false
+		}
+		*algorithm, *id = e.algorithm, e.keyARN
+	}
+	if *algorithm == "AES256" {
 		return true
 	}
 	if cfg := b.EncryptionConfiguration; cfg != nil && len(cfg.Rules) > 0 {
@@ -228,6 +246,9 @@ func (h *Handler) resolveObjectKMS(
 	if v := r.Header.Get(encryptionHeader + "-bucket-key-enabled"); v != "" {
 		settings.BucketKeyEnabled = strings.EqualFold(v, "true")
 	}
+	if b.DirectoryZone != "" {
+		settings.BucketKeyEnabled = true
+	}
 	if *algorithm == "aws:kms:dsse" {
 		settings.BucketKeyEnabled = false
 	}
@@ -236,7 +257,9 @@ func (h *Handler) resolveObjectKMS(
 		return false
 	}
 	*id = arn
-	if pairs != nil {
+	if pairs != nil && b.DirectoryZone != "" {
+		settings.SSEKMSEncryptionContext = r.Header.Get(encryptionHeader + "-context")
+	} else if pairs != nil {
 		resource := bucketARN(bucket)
 		if !settings.BucketKeyEnabled {
 			resource += "/" + key
