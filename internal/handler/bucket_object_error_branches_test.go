@@ -291,7 +291,12 @@ func TestObjectErrorBranches(t *testing.T) {
 		}
 		wVersion := doRequest(
 			h,
-			newRequest(http.MethodGet, "http://example.test/obj/k?acl&versionId=missing", "", nil),
+			newRequest(
+				http.MethodGet,
+				"http://example.test/obj/k?acl&versionId="+backend.GenerateVersionId(),
+				"",
+				nil,
+			),
 		)
 		requireStatus(t, wVersion, http.StatusNotFound)
 		requireS3ErrorCode(t, wVersion, "NoSuchVersion")

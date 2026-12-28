@@ -17,6 +17,7 @@ func TestBuildOwnersByCanonicalID(t *testing.T) {
 		distinct[owner.ID] = struct{}{}
 	}
 	distinct[DefaultOwner().ID] = struct{}{}
+	distinct[ec2BundleReader.ID] = struct{}{}
 	if len(owners) != len(distinct) {
 		t.Fatalf(
 			"buildOwnersByCanonicalID() has %d entries, want %d",

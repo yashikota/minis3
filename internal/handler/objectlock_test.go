@@ -87,7 +87,7 @@ func TestObjectLockConfigurationHandlers(t *testing.T) {
 			newRequest(http.MethodPut, "http://example.test/lock-bucket?object-lock", payload, nil),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidRetentionPeriod")
+		requireS3ErrorCode(t, w, "InvalidArgument")
 	})
 
 	t.Run("put object lock config invalid mode", func(t *testing.T) {

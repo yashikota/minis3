@@ -52,19 +52,7 @@ func validateEventHoldRetention(w http.ResponseWriter, r *backend.ObjectLockRete
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return false
 	}
-	if !validateEventHoldDuration(w, r.EventHoldDuration) {
-		return false
-	}
-	if r.EventHold == "ON" && r.RetainUntilDate != "" {
-		if until, err := backend.ParseRetainUntilDate(
-			r.RetainUntilDate,
-		); err == nil &&
-			until.Before(r.EventHoldDuration.Until(time.Now())) {
-			invalidObjectArgument(w, "RetainUntilDate", holdFloorMessage, &r.RetainUntilDate)
-			return false
-		}
-	}
-	return true
+	return validateEventHoldDuration(w, r.EventHoldDuration)
 }
 
 func parseEventHoldHeaders(

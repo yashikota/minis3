@@ -68,6 +68,7 @@ func TestPutObjectObjectLockValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			headers := map[string]string{
 				"Authorization": authHeader("minis3-access-key"),
+				"Content-MD5":   "jXd/OF09/siBXSD3SWAm3A==",
 			}
 			if tc.mode != "" {
 				headers["x-amz-object-lock-mode"] = tc.mode

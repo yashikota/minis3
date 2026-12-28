@@ -449,6 +449,7 @@ func TestPutObjectRetainUntilDateTruncatesFractionalSeconds(t *testing.T) {
 			"http://example.test/lock-retain-truncate/key",
 			"data",
 			map[string]string{
+				"Content-MD5":                         "jXd/OF09/siBXSD3SWAm3A==",
 				"x-amz-object-lock-mode":              backend.RetentionModeGovernance,
 				"x-amz-object-lock-retain-until-date": retainUntil.Format(time.RFC3339Nano),
 			},

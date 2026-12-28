@@ -692,6 +692,7 @@ type DefaultRetention struct {
 
 // ObjectLockRetention represents the retention settings for an object.
 type ObjectLockRetention struct {
+	Unknown           []struct{}         `xml:",any"`
 	XMLName           xml.Name           `xml:"Retention"`
 	Xmlns             string             `xml:"xmlns,attr,omitempty"`
 	Mode              string             `xml:"Mode,omitempty"`

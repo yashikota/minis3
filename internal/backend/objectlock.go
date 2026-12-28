@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"fmt"
 	"time"
 )
 
@@ -354,6 +355,8 @@ func (b *Backend) CreateBucketWithObjectLock(name string) error {
 	return nil
 }
 
+var ErrLockDeleteMarker = fmt.Errorf("delete marker: %w", ErrObjectNotFound)
+
 // lockTargetLocked shares version resolution across retention and legal holds.
 // The caller must hold the backend lock.
 func (b *Backend) lockTargetLocked(bucketName, key, versionID string) (*Object, error) {
@@ -372,7 +375,7 @@ func (b *Backend) lockTargetLocked(bucketName, key, versionID string) (*Object, 
 		return nil, err
 	}
 	if obj.IsDeleteMarker {
-		return nil, ErrObjectNotFound
+		return nil, ErrLockDeleteMarker
 	}
 	return obj, nil
 }

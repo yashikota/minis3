@@ -259,7 +259,7 @@ func lifecycleScope(rule backend.LifecycleRule) string {
 }
 
 // S3 describes date argument errors using Pacific local time.
-var lifecyclePacific = func() *time.Location {
+var s3Pacific = func() *time.Location {
 	loc, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		return time.FixedZone("PST", -8*3600)
@@ -278,7 +278,7 @@ func lifecycleDate(value *string) (time.Time, *configurationError) {
 	if !d.Equal(d.Truncate(24 * time.Hour)) {
 		return time.Time{}, lifecycleArgument(
 			"Date",
-			d.In(lifecyclePacific).Format("Mon Jan 02 15:04:05 MST 2006"),
+			d.In(s3Pacific).Format("Mon Jan 02 15:04:05 MST 2006"),
 			"'Date' must be at midnight GMT",
 		)
 	}
@@ -421,7 +421,7 @@ func (h *Handler) validateTierOrder(
 		if !t.date.IsZero() {
 			unit = "Date"
 			gap = int((t.date.Unix() - prev.date.Unix()) / 86400)
-			value = t.date.In(lifecyclePacific).Format("2006-01-02T15:04:05.000Z")
+			value = t.date.In(s3Pacific).Format("2006-01-02T15:04:05.000Z")
 		} else if gap < 0 && !noncurrent {
 			value = strconv.Itoa(prev.days)
 		}

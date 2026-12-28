@@ -771,6 +771,8 @@ func (h *Handler) objectForRead(
 		switch {
 		case err == backend.ErrBucketNotFound:
 			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		case v == "" && !h.checkAccess(r, bucket, "s3:ListBucket", ""):
+			h.writeDeniedOperation(w, r, bucket, "s3:ListBucket", "")
 		case v != "":
 			backend.WriteError(w, 404, "NoSuchVersion", "The specified version does not exist.")
 		default:
@@ -784,6 +786,11 @@ func (h *Handler) objectForRead(
 	if !obj.IsDeleteMarker {
 		return obj
 	}
+	writeMarkerError(w, r, obj, v)
+	return nil
+}
+
+func writeMarkerError(w http.ResponseWriter, r *http.Request, obj *backend.Object, v string) {
 	w.Header().Set("x-amz-delete-marker", "true")
 	w.Header().Set("x-amz-version-id", obj.VersionId)
 	w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
@@ -802,7 +809,6 @@ func (h *Handler) objectForRead(
 			},
 		)
 	}
-	return nil
 }
 
 func validRequestedVersion(w http.ResponseWriter, r *http.Request, v string) bool {
@@ -903,7 +909,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 	if r.Method == http.MethodPost &&
 		(r.URL.Query().Has("select") || r.URL.Query().Has("select-type")) {
-		writeNotImplemented(w)
+		backend.WriteDetailedError(
+			w,
+			405,
+			backend.ErrorResponse{
+				Code:         "MethodNotAllowed",
+				Message:      "The specified method is not allowed against this resource.",
+				Method:       r.Method,
+				ResourceType: "OBJECT",
+			},
+		)
 		return
 	}
 	if query.Has("renameObject") && r.Method == http.MethodPut {
@@ -954,17 +969,38 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 	// Handle ACL operations
 	if r.URL.Query().Has("acl") {
+		if b, ok := h.backend.GetBucket(bucketName); ok && b.DirectoryZone != "" {
+			backend.WriteError(w, 501, "NotSupported", "This bucket does not support ACLs")
+			return
+		}
+		v := r.URL.Query().Get("versionId")
+		if !h.options.Ceph && !validRequestedVersion(w, r, v) {
+			return
+		}
+		if obj, err := h.backend.ObjectACLTarget(bucketName, key, v); err == nil {
+			if obj.IsDeleteMarker {
+				writeMarkerError(w, r, obj, v)
+				return
+			}
+			if obj.VersionId != backend.NullVersionId {
+				w.Header().Set("x-amz-version-id", obj.VersionId)
+			}
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.handleGetObjectACL(w, r, bucketName, key)
 		case http.MethodPut:
 			h.handlePutObjectACL(w, r, bucketName, key)
 		default:
-			backend.WriteError(
+			backend.WriteDetailedError(
 				w,
-				http.StatusMethodNotAllowed,
-				"MethodNotAllowed",
-				"The specified method is not allowed against this resource.",
+				405,
+				backend.ErrorResponse{
+					Code:         "MethodNotAllowed",
+					Message:      "The specified method is not allowed against this resource.",
+					Method:       r.Method,
+					ResourceType: "ACL",
+				},
 			)
 		}
 		return
@@ -1124,41 +1160,12 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			storedContentEncoding = stripAWSChunkedContentEncoding(contentEncoding)
 		}
 
-		existingObj, getObjErr := h.backend.GetObject(bucketName, key)
-		bucketExists := !errors.Is(getObjErr, backend.ErrBucketNotFound)
-		objectExists := getObjErr == nil && existingObj != nil && !existingObj.IsDeleteMarker
-		if ifMatch := r.Header.Get("If-Match"); ifMatch != "" && bucketExists {
-			if !objectExists {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
-				return
-			}
-			if !matchesETag(ifMatch, existingObj.ETag) {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold",
-				)
-				return
-			}
+		opts.IfMatch = r.Header.Get("If-Match")
+		opts.IfNoneMatch = r.Header.Get("If-None-Match")
+		if (opts.RetentionMode != "" || opts.LegalHoldStatus != "") && r.Header.Get("Content-MD5") == "" && !hasWriteChecksum(r.Header, trailer) {
+			backend.WriteError(w, 400, "InvalidRequest", "Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters")
+			return
 		}
-		if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" && bucketExists {
-			if objectExists && matchesETag(ifNoneMatch, existingObj.ETag) {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold",
-				)
-				return
-			}
-		}
-
 		opts.ContentType = r.Header.Get("Content-Type")
 		opts.Metadata = extractMetadata(r)
 		opts.CacheControl = r.Header.Get("Cache-Control")
@@ -1188,6 +1195,14 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		obj, err := h.hooks.putObject(h, bucketName, key, data, opts)
 		if err != nil {
+			if errors.Is(err, backend.ErrObjectNotFound) {
+				backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+				return
+			}
+			if errors.Is(err, backend.ErrPreconditionFailed) {
+				backend.WriteError(w, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+				return
+			}
 			if errors.Is(err, backend.ErrInvalidRequest) {
 				backend.WriteError(
 					w,
@@ -1517,11 +1532,15 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return nil
 			}
 		}
+		bypass, allowed := h.authorizeBypass(w, r, bucketName, key)
+		if !allowed {
+			return
+		}
 		result, err := h.backend.DeleteObjectChecked(
 			bucketName,
 			key,
 			versionId,
-			h.bypassGovernanceAllowed(r, bucketName, key),
+			bypass,
 			check,
 		)
 		if failure, ok := err.(*deleteConditionError); ok {
@@ -1709,7 +1728,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 
 	// Each key is authorized on its own, like a single DeleteObject; denied
 	// keys fail individually with AccessDenied.
-	var accessDenied []backend.ObjectIdentifier
+	var accessDenied []backend.DeleteError
 	authorized := deleteReq.Objects[:0:0]
 	bypassGovernance := strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true")
 	for _, obj := range deleteReq.Objects {
@@ -1720,7 +1739,15 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		if !h.checkAccessWithContext(r, bucketName, action, obj.Key, backend.PolicyEvalContext{
 			ExistingObjectTags: h.existingObjectTagsForPolicy(bucketName, obj.Key, obj.VersionId),
 		}) {
-			accessDenied = append(accessDenied, obj)
+			accessDenied = append(
+				accessDenied,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "AccessDenied",
+					Message:   h.operationDenial(r, bucketName, action, obj.Key),
+				},
+			)
 			continue
 		}
 		authorized = append(authorized, obj)
@@ -1743,14 +1770,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	resp := backend.DeleteResult{
 		Xmlns: backend.S3Xmlns,
 	}
-	for _, obj := range accessDenied {
-		resp.Errors = append(resp.Errors, backend.DeleteError{
-			Key:       obj.Key,
-			VersionId: obj.VersionId,
-			Code:      "AccessDenied",
-			Message:   "Access Denied",
-		})
-	}
+	resp.Errors = accessDenied
 	for _, obj := range mfaDenied {
 		resp.Errors = append(resp.Errors, backend.DeleteError{
 			Key:       obj.Key,
@@ -1766,7 +1786,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 			errMsg := result.Error.Error()
 			if errors.Is(result.Error, backend.ErrObjectLocked) {
 				errCode = "AccessDenied"
-				errMsg = "Access Denied"
+				errMsg = objectLockedMessage
 			} else if errors.Is(result.Error, backend.ErrPreconditionFailed) {
 				errCode = "PreconditionFailed"
 				if strings.HasSuffix(bucketName, "--x-s3") {
@@ -2297,7 +2317,7 @@ func (h *Handler) handleGetObjectACL(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	ignorePublicACLs := config != nil && config.IgnorePublicAcls
-	acl = effectiveACLForResponse(acl, ignorePublicACLs)
+	acl = h.aclResponse(acl, ignorePublicACLs)
 
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -2892,4 +2912,13 @@ func validateObjectPayload(w http.ResponseWriter, r *http.Request, body []byte) 
 	}
 
 	return true
+}
+
+func hasWriteChecksum(header, trailer http.Header) bool {
+	for _, check := range checksumHeaders {
+		if header.Get(check.header) != "" || trailer.Get(check.header) != "" {
+			return true
+		}
+	}
+	return false
 }

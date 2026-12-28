@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 func TestObjectDeleteObjectsHandler(t *testing.T) {
@@ -190,7 +192,7 @@ func TestObjectACLAndTaggingHandlers(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj/k?acl&versionId=nope",
+				"http://example.test/obj/k?acl&versionId="+backend.GenerateVersionId(),
 				"",
 				map[string]string{"x-amz-acl": "private"},
 			),

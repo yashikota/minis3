@@ -318,3 +318,22 @@ func verifyPresignedURLOrHeader(r *http.Request) error {
 	}
 	return verifyAuthorizationHeader(r)
 }
+
+func TestPresignedExpiryErrorProfile(t *testing.T) {
+	t.Parallel()
+	h, _ := newTestHandler(t)
+	h.options.Ceph = true
+	for _, expires := range []int64{-1, 0, 604801} {
+		r := newV4PresignedRequest(
+			t,
+			"GET",
+			"/bucket/key",
+			"minis3-access-key",
+			time.Now().UTC(),
+			expires,
+		)
+		w := doRequest(h, r)
+		requireStatus(t, w, 403)
+		requireS3ErrorCode(t, w, "AuthorizationQueryParametersError")
+	}
+}
