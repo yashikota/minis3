@@ -226,3 +226,48 @@ func (h *Handler) addFunctionPermission(w http.ResponseWriter, r *http.Request, 
 	data, _ := json.Marshal(grant)
 	functionJSON(w, 201, map[string]string{"Statement": string(data)})
 }
+
+// Lambda logging destinations have an independent lifetime. A function which
+// has never run does not implicitly create its log group.
+func (h *Handler) handleLogGroup(w http.ResponseWriter, r *http.Request, action string) {
+	caller := h.backend.PrincipalForAccessKey(extractAccessKey(r))
+	if caller.Anonymous || caller.ARN != "arn:aws:iam::"+caller.AccountID+":root" {
+		functionError(w, 403, "AccessDeniedException", "Access denied")
+		return
+	}
+	var in struct {
+		LogGroupName string
+		Tags         map[string]string
+	}
+	if json.NewDecoder(r.Body).Decode(&in) != nil || in.LogGroupName == "" {
+		functionError(w, 400, "InvalidParameterException", "Invalid log group name")
+		return
+	}
+	arn := h.serviceScope(r, "logs") + "log-group:" + in.LogGroupName
+	switch action {
+	case "CreateLogGroup":
+		if !h.backend.CreateDestination(arn, nil, in.Tags) {
+			functionError(
+				w,
+				400,
+				"ResourceAlreadyExistsException",
+				"The specified log group already exists.",
+			)
+			return
+		}
+	case "DeleteLogGroup":
+		if !h.backend.DeleteDestination(arn) {
+			functionError(
+				w,
+				400,
+				"ResourceNotFoundException",
+				"The specified log group does not exist.",
+			)
+			return
+		}
+	default:
+		writeNotImplemented(w)
+		return
+	}
+	functionJSON(w, 200, struct{}{})
+}

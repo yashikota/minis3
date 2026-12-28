@@ -49,13 +49,15 @@ func (b *Backend) CreateDestination(arn string, attrs, tags map[string]string) b
 	return false
 }
 
-func (b *Backend) DeleteDestination(arn string) {
+func (b *Backend) DeleteDestination(arn string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if d := b.destinations[arn]; d != nil {
 		close(d.ready)
 		delete(b.destinations, arn)
+		return true
 	}
+	return false
 }
 
 func (b *Backend) DestinationAttributes(

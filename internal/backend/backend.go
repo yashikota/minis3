@@ -34,6 +34,7 @@ type IAMAccessKey struct {
 
 // Backend holds the state of the S3 world.
 type Backend struct {
+	accessPoints map[string]AccessPoint
 	destinations map[string]*destination
 	sequence     uint64
 	KMS          KMSRegistry

@@ -309,7 +309,11 @@ func (h *Handler) prepareDirectorySession(
 		}
 		return nil, true
 	}
-	name, key := extractBucketAndKey(r.URL.Path)
+	path, valid := h.accessPointPath(w, r)
+	if !valid {
+		return nil, false
+	}
+	name, key := extractBucketAndKey(path)
 	allowed := key != ""
 	if key == "" {
 		switch resolveS3Operation(r, key).Name {

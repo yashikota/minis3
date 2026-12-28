@@ -12,6 +12,7 @@ import (
 )
 
 type IAMRole struct {
+	Attached                                              map[string]string `xml:"-"`
 	Path, RoleName, RoleId, Arn, AssumeRolePolicyDocument string
 	CreateDate                                            time.Time
 	MaxSessionDuration                                    int
@@ -103,7 +104,7 @@ func (b *Backend) DeleteRole(account, name string) error {
 	if !ok {
 		return ErrRoleMissing
 	}
-	if len(role.Policies) != 0 {
+	if len(role.Policies)+len(role.Attached) != 0 {
 		return ErrRoleConflict
 	}
 	delete(b.iamRoles, key)
@@ -216,6 +217,7 @@ func (b *Backend) RoleEffect(s RoleSession, ctx PolicyEvalContext) PolicyEffect 
 		return PolicyEffectDeny
 	}
 	policies := maps.Clone(role.Policies)
+	maps.Copy(policies, role.Attached)
 	b.mu.RUnlock()
 	return rolePolicyEffect(policies, ctx)
 }
@@ -245,4 +247,30 @@ func (b *Backend) UserPolicyEffect(ctx PolicyEvalContext) (PolicyEffect, bool) {
 	policies := maps.Clone(b.iamUserPolicies[key.UserName])
 	b.mu.RUnlock()
 	return rolePolicyEffect(policies, ctx), true
+}
+
+// SetRoleAttachment keeps managed policies separate from inline policies.
+func (b *Backend) SetRoleAttachment(account, name, arn string, attach bool) error {
+	const lambdaLogs = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+	if arn != lambdaLogs {
+		return ErrIAMPolicyNotFound
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	role := b.iamRoles[roleKey(account, name)]
+	if role == nil {
+		return ErrRoleMissing
+	}
+	if !attach {
+		if _, found := role.Attached[arn]; !found {
+			return ErrIAMPolicyNotFound
+		}
+		delete(role.Attached, arn)
+		return nil
+	}
+	if role.Attached == nil {
+		role.Attached = map[string]string{}
+	}
+	role.Attached[arn] = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"],"Resource":"*"}]}`
+	return nil
 }

@@ -341,6 +341,18 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), directorySessionKey{}, session))
 	}
 	path := r.URL.Path
+	if name, found := strings.CutPrefix(
+		path,
+		accessPointPath,
+	); found && r.Header.Get("x-amz-account-id") != "" &&
+		!strings.Contains(name, "/") {
+		h.handleAccessPoint(w, r, name)
+		return
+	}
+	path, ok = h.accessPointPath(w, r)
+	if !ok {
+		return
+	}
 	if _, service := signingScope(
 		r,
 	); service == "s3tables" &&

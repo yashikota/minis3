@@ -921,6 +921,15 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		err := h.hooks.deleteBucket(h, bucketName)
 		if err != nil {
+			if errors.Is(err, backend.ErrAccessPointsAttached) {
+				backend.WriteError(
+					w,
+					400,
+					"BucketHasAccessPointsAttached",
+					"Bucket has access points attached and cannot be deleted.",
+				)
+				return
+			}
 			if errors.Is(err, backend.ErrBucketNotEmpty) {
 				msg := "The bucket you tried to delete is not empty"
 				if status, _, err := h.backend.GetBucketVersioning(

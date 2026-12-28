@@ -15,6 +15,14 @@ import (
 // handleService handles service-level operations (ListBuckets).
 func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	action := iamAction(r)
+	if action, ok := strings.CutPrefix(
+		r.Header.Get("X-Amz-Target"),
+		"Logs_20140328.",
+	); ok &&
+		r.Method == "POST" {
+		h.handleLogGroup(w, r, action)
+		return
+	}
 	if _, ok := h.backend.RoleSession(extractAccessKey(r)); ok && action != "GetCallerIdentity" {
 		writeIAMError(w, 403, "AccessDenied", "Access denied")
 		return
@@ -238,7 +246,7 @@ func (h *Handler) handleIAMAction(w http.ResponseWriter, r *http.Request, action
 		"CreateRole",
 		"DeleteRole",
 		"GetRole",
-		"PutRolePolicy",
+		"AttachRolePolicy", "DetachRolePolicy", "PutRolePolicy",
 		"GetRolePolicy",
 		"DeleteRolePolicy",
 		"ListRolePolicies",

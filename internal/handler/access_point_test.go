@@ -1,0 +1,95 @@
+package handler
+
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/yashikota/minis3/internal/backend"
+)
+
+func TestAccessPointLifetime(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	if err := b.CreateGeneralBucket(
+		"point-bucket",
+		backend.CreateBucketOptions{Owner: "test"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	control := func(method, caller string, status int) {
+		t.Helper()
+		r := newRequest(
+			method,
+			accessPointPath+"reports",
+			"<CreateAccessPointRequest><Bucket>point-bucket</Bucket></CreateAccessPointRequest>",
+			map[string]string{
+				"x-amz-account-id": backend.DefaultAccountID,
+				"Authorization":    "AWS4-HMAC-SHA256 Credential=" + caller + "/20260201/us-east-1/s3/aws4_request",
+			},
+		)
+		w := httptest.NewRecorder()
+		h.handleAccessPoint(w, r, "reports")
+		requireStatus(t, w, status)
+	}
+	control("PUT", "other", 403)
+	control("PUT", "test", 200)
+	control("GET", "test", 200)
+	p, ok := b.AccessPoint("reports-" + backend.DefaultAccountID)
+	if !ok || !strings.HasSuffix(p.Alias, "-s3alias") {
+		t.Fatal(p)
+	}
+	r := newRequest("GET", "http://example.test/"+p.Alias+"/file", "", nil)
+	if path, ok := h.accessPointPath(
+		httptest.NewRecorder(),
+		r,
+	); !ok ||
+		path != "/point-bucket/file" {
+		t.Fatal(path)
+	}
+	if err := b.DeleteBucket("point-bucket"); err != backend.ErrAccessPointsAttached {
+		t.Fatal(err)
+	}
+	control("DELETE", "test", 204)
+	control("GET", "test", 404)
+	if err := b.DeleteBucket("point-bucket"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLambdaLoggingLifecycle(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const account = backend.DefaultAccountID
+	const arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+	if _, err := b.CreateRole(
+		account,
+		"writer",
+		"/",
+		`{"Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}`,
+		3600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetRoleAttachment(account, "writer", arn, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteRole(account, "writer"); err != backend.ErrRoleConflict {
+		t.Fatal(err)
+	}
+	if err := b.SetRoleAttachment(account, "writer", arn, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteRole(account, "writer"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		op     string
+		status int
+	}{{"CreateLogGroup", 200}, {"CreateLogGroup", 400}, {"DeleteLogGroup", 200}, {"DeleteLogGroup", 400}} {
+		r := newRequest("POST", "/", `{"logGroupName":"/aws/lambda/writer"}`, nil)
+		w := httptest.NewRecorder()
+		h.handleLogGroup(w, withCallerAccessKey(r, "test"), tc.op)
+		requireStatus(t, w, tc.status)
+	}
+}

@@ -64,12 +64,20 @@ def local_certificate(directory):
     subprocess.run([
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
         "-sha256", "-days", "2", "-subj", "/CN=localhost",
-        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:*.localhost",
         "-addext", "basicConstraints=critical,CA:TRUE",
         "-addext", "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign",
         "-keyout", str(key), "-out", str(cert),
     ], check=True, stderr=subprocess.PIPE)
     return cert, key
+
+
+def endpoint_host(row):
+    # S3 Control adds an account label to its host. IP literals cannot
+    # represent those names, so use the loopback DNS suffix for these clients.
+    if any(op.startswith("s3control:") for op in row.get("operations", ())):
+        return "localhost"
+    return "127.0.0.1"
 
 
 def run_test(args, row, ports):
@@ -89,7 +97,7 @@ def run_test(args, row, ports):
                 code = subprocess.run(
                     [
                         args.runner, "run", row["path"],
-                        "--endpoint", f"https://127.0.0.1:{port}",
+                        "--endpoint", f"https://{endpoint_host(row)}:{port}",
                         "--ca-bundle", str(args.cert),
                         *behavioral_args(row),
                         "--auth", "off",

@@ -46,7 +46,8 @@ func (h *Handler) handleRoleAction(w http.ResponseWriter, r *http.Request, actio
 	account := caller.AccountID
 	name, policy := iamFormValue(r, "RoleName"), iamFormValue(r, "PolicyName")
 	if !iamRoleName.MatchString(name) ||
-		strings.HasSuffix(action, "RolePolicy") && !backend.IsValidIAMPolicyName(policy) {
+		(action == "PutRolePolicy" || action == "DeleteRolePolicy" || action == "GetRolePolicy") &&
+			!backend.IsValidIAMPolicyName(policy) {
 		writeIAMError(w, 400, "ValidationError", "Invalid role or policy name")
 		return
 	}
@@ -77,6 +78,14 @@ func (h *Handler) handleRoleAction(w http.ResponseWriter, r *http.Request, actio
 			seconds,
 		)
 		result.Role = &role
+	case "AttachRolePolicy", "DetachRolePolicy":
+		err = h.backend.SetRoleAttachment(
+			account,
+			name,
+			iamFormValue(r, "PolicyArn"),
+			action == "AttachRolePolicy",
+		)
+		result = nil
 	case "DeleteRole":
 		err = h.backend.DeleteRole(account, name)
 		result = nil

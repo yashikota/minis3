@@ -1940,6 +1940,23 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 
+	if arn, k, found := strings.Cut(
+		strings.TrimPrefix(decodedCopySource, "/"),
+		"/object/",
+	); found &&
+		strings.HasPrefix(arn, "arn:aws:s3:") {
+		p, ok := h.backend.AccessPoint(arn)
+		if !ok {
+			backend.WriteError(
+				w,
+				404,
+				"NoSuchAccessPoint",
+				"The specified access point does not exist",
+			)
+			return
+		}
+		decodedCopySource = "/" + p.Bucket + "/" + k
+	}
 	srcBucket, srcKey := extractBucketAndKey(decodedCopySource)
 	if srcBucket == "" || srcKey == "" {
 		backend.WriteInvalidArgument(

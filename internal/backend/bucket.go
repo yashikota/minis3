@@ -257,6 +257,11 @@ func (b *Backend) deleteBucketLocked(name string) error {
 		return ErrBucketNotFound
 	}
 
+	for _, p := range b.accessPoints {
+		if p.Bucket == name {
+			return ErrAccessPointsAttached
+		}
+	}
 	if len(bucket.Objects) > 0 {
 		return ErrBucketNotEmpty
 	}
