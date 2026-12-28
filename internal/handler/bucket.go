@@ -1370,6 +1370,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		resp.StartAfter = h.listEncode(startAfter)
 	}
 
+	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Objects {
 		var owner *backend.Owner
 		if fetchOwner {
@@ -1384,12 +1385,13 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 			storageClass = "STANDARD"
 		}
 		info := backend.ObjectInfo{
-			Key:          key,
-			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
-			ETag:         obj.ETag,
-			Size:         obj.Size,
-			StorageClass: storageClass,
-			Owner:        owner,
+			RestoreStatus: listedRestoreStatus(obj, includeRestore),
+			Key:           key,
+			LastModified:  obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
+			ETag:          obj.ETag,
+			Size:          obj.Size,
+			StorageClass:  storageClass,
+			Owner:         owner,
 		}
 		if obj.ChecksumAlgorithm != "" {
 			info.ChecksumType = obj.ChecksumType
@@ -1478,6 +1480,7 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		resp.NextMarker = h.listEncode(resp.NextMarker)
 	}
 
+	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Objects {
 		key := obj.Key
 		if encodingType == "url" {
@@ -1488,12 +1491,13 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 			storageClass = "STANDARD"
 		}
 		info := backend.ObjectInfo{
-			Key:          key,
-			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
-			ETag:         obj.ETag,
-			Size:         obj.Size,
-			StorageClass: storageClass,
-			Owner:        listingOwner(obj),
+			RestoreStatus: listedRestoreStatus(obj, includeRestore),
+			Key:           key,
+			LastModified:  obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
+			ETag:          obj.ETag,
+			Size:          obj.Size,
+			StorageClass:  storageClass,
+			Owner:         listingOwner(obj),
 		}
 		if obj.ChecksumAlgorithm != "" {
 			info.ChecksumType = obj.ChecksumType
@@ -1594,6 +1598,7 @@ func (h *Handler) handleListObjectVersions(
 		resp.NextKeyMarker = s3URLEncode(resp.NextKeyMarker)
 	}
 
+	includeRestore := parseOptionalObjectAttributes(r)["RestoreStatus"]
 	for _, obj := range result.Versions {
 		key := obj.Key
 		if encodingType == "url" {
@@ -1604,6 +1609,7 @@ func (h *Handler) handleListObjectVersions(
 			storageClass = "STANDARD"
 		}
 		resp.Versions = append(resp.Versions, backend.VersionInfo{
+			RestoreStatus:     listedRestoreStatus(obj, includeRestore),
 			ChecksumAlgorithm: obj.ChecksumAlgorithm, ChecksumType: obj.ChecksumType,
 			Key:          key,
 			VersionId:    obj.VersionId,
@@ -3345,3 +3351,19 @@ func (h *Handler) handleDeletePublicAccessBlock(
 const replicationConfiguredMessage = "A replication configuration is present on this bucket, so you cannot change the versioning state. To change the versioning state, first delete the replication configuration."
 
 const abacTaggingMessage = "This S3 general purpose bucket has attribute-based access control (ABAC) enabled. To add tags to this bucket, initiate a TagResource request. To delete tags from this bucket, initiate an UntagResource request."
+
+func listedRestoreStatus(obj *backend.Object, requested bool) *backend.RestoreStatus {
+	if !requested || obj.RestoreExpiryDate == nil {
+		return nil
+	}
+	now := time.Now()
+	if !obj.RestoreExpiryDate.After(now) {
+		return nil
+	}
+	if obj.RestoreReadyAt.After(now) {
+		return &backend.RestoreStatus{IsRestoreInProgress: true}
+	}
+	return &backend.RestoreStatus{
+		RestoreExpiryDate: obj.RestoreExpiryDate.UTC().Format(s3Timestamp),
+	}
+}

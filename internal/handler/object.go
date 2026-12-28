@@ -458,6 +458,15 @@ func getPartData(
 	return nil, 0, nil, false
 }
 
+// Expires is HTTP metadata, independent of lifecycle expiration. Preserve
+// unparseable values such as "0" across reads and copies.
+func expiresHeader(value string) string {
+	if date := parseExpires(value); date != nil {
+		return date.UTC().Format(http.TimeFormat)
+	}
+	return value
+}
+
 // parseExpires parses the Expires header value.
 func parseExpires(value string) *time.Time {
 	if value == "" {
@@ -833,8 +842,8 @@ func setReadMetadata(w http.ResponseWriter, obj *backend.Object, part bool) {
 	if obj.CacheControl != "" {
 		w.Header().Set("Cache-Control", obj.CacheControl)
 	}
-	if obj.Expires != nil {
-		w.Header().Set("Expires", obj.Expires.Format(http.TimeFormat))
+	if obj.Expires != "" {
+		w.Header().Set("Expires", obj.Expires)
 	}
 }
 
@@ -852,7 +861,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		})
 		return
 	}
-	if strings.IndexByte(key, 0) >= 0 {
+	if strings.IndexByte(key, 0) >= 0 || escapesBucket(key) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -1181,7 +1190,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
-		opts.Expires = parseExpires(r.Header.Get("Expires"))
+		opts.Expires = expiresHeader(r.Header.Get("Expires"))
 		opts.ContentEncoding = storedContentEncoding
 		opts.ContentLanguage = r.Header.Get("Content-Language")
 		opts.ContentDisposition = r.Header.Get("Content-Disposition")
@@ -1334,20 +1343,11 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 					r.URL.Query().Get("versionId"),
 					restoreDays,
 				)
-				backend.WriteError(
-					w,
-					http.StatusForbidden,
-					"InvalidObjectState",
-					"The operation is not valid for the object's storage class",
-				)
-				return
 			}
-			backend.WriteError(
-				w,
-				http.StatusForbidden,
-				"InvalidObjectState",
-				"The operation is not valid for the object's storage class",
-			)
+			backend.WriteDetailedError(w, http.StatusForbidden, backend.ErrorResponse{
+				Code: "InvalidObjectState", StorageClass: obj.StorageClass,
+				Message: "The operation is not valid for the object's storage class",
+			})
 			return
 		}
 
@@ -1650,6 +1650,25 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			"The specified method is not allowed against this resource.",
 		)
 	}
+}
+
+// Relative components are literal parts of an S3 key, but the cumulative
+// number of parent segments must never exceed the number of child segments.
+func escapesBucket(key string) bool {
+	depth := 0
+	for part := range strings.SplitSeq(key, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if depth == 0 {
+				return true
+			}
+			depth--
+		default:
+			depth++
+		}
+	}
+	return false
 }
 
 func containsUnreadableURIKeyRune(key string) bool {
@@ -2022,25 +2041,6 @@ func (h *Handler) handleCopyObject(
 	// Extract Website Redirect Location header for copy
 	websiteRedirect := r.Header.Get("x-amz-website-redirect-location")
 
-	// Check for self-copy without REPLACE. Copying an older version onto
-	// its own key is AWS's documented way to restore a previous version,
-	// so a copy source that names a non-current version is allowed.
-	if srcBucket == dstBucket && srcKey == dstKey && metadataDirective != "REPLACE" &&
-		!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
-		websiteRedirect == "" &&
-		r.Header.Get("x-amz-storage-class") == "" &&
-		r.Header.Get(
-			"x-amz-server-side-encryption",
-		) == "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidRequest",
-			"This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.",
-		)
-		return
-	}
-
 	// Get tagging directive
 	taggingDirective := r.Header.Get("x-amz-tagging-directive")
 	if taggingDirective == "" {
@@ -2068,6 +2068,30 @@ func (h *Handler) handleCopyObject(
 		)
 		return
 	}
+	// Build copy options
+	opts := backend.CopyObjectOptions{
+		ExcludeAnnotations: r.Header.Get("x-amz-object-annotation-directive") == "EXCLUDE",
+		MetadataDirective:  metadataDirective,
+		TaggingDirective:   taggingDirective,
+	}
+
+	// If tagging directive is REPLACE, extract new tags from request header
+	if taggingDirective == "REPLACE" {
+		opts.Tags = parseTaggingHeader(r.Header.Get("x-amz-tagging"))
+		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), opts.Tags) {
+			return
+		}
+	}
+
+	// Extract Checksum Algorithm
+	if checksumAlgo := r.Header.Get("x-amz-checksum-algorithm"); checksumAlgo != "" {
+		if !knownChecksum(checksumAlgo) {
+			backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", unsupportedChecksum)
+			return
+		}
+		opts.ChecksumAlgorithm = checksumAlgo
+	}
+
 	common, valid := parseObjectWriteHeaders(w, r)
 	if !valid || !h.allowCustomerEncryption(w, r, dstBucket, dstKey) {
 		return
@@ -2082,6 +2106,12 @@ func (h *Handler) handleCopyObject(
 		common.SSECustomerAlgorithm,
 		&common.KMSSettings,
 	) {
+		return
+	}
+	dst, _ := h.backend.GetBucket(dstBucket)
+	if dst != nil && !dst.ObjectLockEnabled &&
+		(common.LegalHoldStatus != "" || common.RetentionMode != "" || common.EventHold.Status != "") {
+		backend.WriteError(w, 400, "InvalidRequest", "Bucket is missing ObjectLockConfiguration")
 		return
 	}
 	// Validate source encryption before copying data to a new destination.
@@ -2099,11 +2129,15 @@ func (h *Handler) handleCopyObject(
 					},
 				)
 			} else if errors.Is(err, backend.ErrVersionNotFound) {
-				backend.WriteError(
+				backend.WriteDetailedError(
 					w,
-					http.StatusNotFound,
-					"NoSuchVersion",
-					"The specified version does not exist.",
+					404,
+					backend.ErrorResponse{
+						Code:      "NoSuchVersion",
+						Key:       srcKey,
+						VersionId: srcVersionId,
+						Message:   "The specified version does not exist.",
+					},
 				)
 			} else {
 				backend.WriteDetailedError(
@@ -2128,6 +2162,8 @@ func (h *Handler) handleCopyObject(
 				)
 				return
 			}
+			w.Header().Set("x-amz-delete-marker", "true")
+			w.Header().Set("x-amz-version-id", srcObj.VersionId)
 			backend.WriteDetailedError(
 				w,
 				404,
@@ -2141,15 +2177,40 @@ func (h *Handler) handleCopyObject(
 		}
 
 		if isArchivedStorageClass(srcObj.StorageClass) && !isObjectRestored(srcObj) {
-			backend.WriteError(
+			backend.WriteDetailedError(
 				w,
 				403,
-				"InvalidObjectState",
-				"Operation is not valid for the source object's storage class",
+				backend.ErrorResponse{
+					Code:         "InvalidObjectState",
+					StorageClass: srcObj.StorageClass,
+					Message:      "Operation is not valid for the source object's storage class",
+				},
 			)
 			return
 		}
-		if dst, ok := h.backend.GetBucket(dstBucket); ok && dst.DirectoryZone != "" {
+		// Check for self-copy without REPLACE. Copying an older version onto
+		// its own key is AWS's documented way to restore a previous version,
+		// so a copy source that names a non-current version is allowed.
+		if (dst == nil || dst.DefaultStorageClass == "") && srcBucket == dstBucket &&
+			srcKey == dstKey &&
+			metadataDirective != "REPLACE" &&
+			!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
+			websiteRedirect == "" &&
+			r.Header.Get("x-amz-storage-class") == "" &&
+			r.Header.Get(
+				"x-amz-server-side-encryption",
+			) == "" &&
+			r.Header.Get(encryptionHeader+"-customer-algorithm") == "" {
+			backend.WriteError(
+				w,
+				http.StatusBadRequest,
+				"InvalidRequest",
+				"This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.",
+			)
+			return
+		}
+
+		if dst != nil && dst.DirectoryZone != "" {
 			if len(srcObj.Tags) > 0 && taggingDirective == "COPY" {
 				backend.WriteError(
 					w,
@@ -2199,13 +2260,6 @@ func (h *Handler) handleCopyObject(
 		}
 	}
 
-	// Build copy options
-	opts := backend.CopyObjectOptions{
-		ExcludeAnnotations: r.Header.Get("x-amz-object-annotation-directive") == "EXCLUDE",
-		MetadataDirective:  metadataDirective,
-		TaggingDirective:   taggingDirective,
-	}
-
 	// If REPLACE, extract new metadata from request headers
 	if metadataDirective == "REPLACE" {
 		opts.ContentType = r.Header.Get("Content-Type")
@@ -2214,18 +2268,10 @@ func (h *Handler) handleCopyObject(
 			return
 		}
 		opts.CacheControl = r.Header.Get("Cache-Control")
-		opts.Expires = parseExpires(r.Header.Get("Expires"))
+		opts.Expires = expiresHeader(r.Header.Get("Expires"))
 		opts.ContentEncoding = r.Header.Get("Content-Encoding")
 		opts.ContentLanguage = r.Header.Get("Content-Language")
 		opts.ContentDisposition = r.Header.Get("Content-Disposition")
-	}
-
-	// If tagging directive is REPLACE, extract new tags from request header
-	if taggingDirective == "REPLACE" {
-		opts.Tags = parseTaggingHeader(r.Header.Get("x-amz-tagging"))
-		if !h.checkInlineTags(w, r.Header.Get("x-amz-tagging"), opts.Tags) {
-			return
-		}
 	}
 
 	opts.EventHold = common.EventHold
@@ -2238,15 +2284,6 @@ func (h *Handler) handleCopyObject(
 	opts.SSECustomerKeyMD5 = common.SSECustomerKeyMD5
 	opts.StorageClass = common.StorageClass
 	opts.WebsiteRedirectLocation = common.WebsiteRedirectLocation
-
-	// Extract Checksum Algorithm
-	if checksumAlgo := r.Header.Get("x-amz-checksum-algorithm"); checksumAlgo != "" {
-		if !knownChecksum(checksumAlgo) {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", unsupportedChecksum)
-			return
-		}
-		opts.ChecksumAlgorithm = checksumAlgo
-	}
 
 	acl := h.newObjectACL(w, r, dstBucket, dstKey)
 	if acl == nil {
@@ -2336,7 +2373,9 @@ func (h *Handler) handleCopyObject(
 	resp := backend.CopyObjectResult{
 		GetObjectAttributesChecksum: objectChecksum(obj),
 		ETag:                        obj.ETag,
-		LastModified:                obj.LastModified.Format(time.RFC3339),
+		LastModified: obj.LastModified.UTC().
+			Truncate(time.Second).
+			Format(s3Timestamp),
 	}
 
 	w.Header().Set("Content-Type", "application/xml")
@@ -2457,7 +2496,7 @@ func (h *Handler) handleGetObjectTagging(
 			Key:     bucketName + "/" + key,
 			Message: "The specified key does not exist.",
 		}
-		if errors.Is(err, backend.ErrVersionNotFound) {
+		if versionId != "" || errors.Is(err, backend.ErrVersionNotFound) {
 			e.Code = "NoSuchVersion"
 			e.Message = "The specified version does not exist."
 		}
@@ -2470,7 +2509,7 @@ func (h *Handler) handleGetObjectTagging(
 	}
 
 	// Set version ID header if applicable
-	if actualVersionId != "" && actualVersionId != backend.NullVersionId {
+	if actualVersionId != "" && h.exposeObjectVersion(bucketName, actualVersionId) {
 		w.Header().Set("x-amz-version-id", actualVersionId)
 	}
 
@@ -2588,7 +2627,7 @@ func (h *Handler) handlePutObjectTagging(
 	}
 
 	// Set version ID header if applicable
-	if actualVersionId != "" && actualVersionId != backend.NullVersionId {
+	if actualVersionId != "" && h.exposeObjectVersion(bucketName, actualVersionId) {
 		w.Header().Set("x-amz-version-id", actualVersionId)
 	}
 
@@ -2609,7 +2648,7 @@ func (h *Handler) handleDeleteObjectTagging(
 	}
 
 	// Set version ID header if applicable
-	if actualVersionId != "" && actualVersionId != backend.NullVersionId {
+	if actualVersionId != "" && h.exposeObjectVersion(bucketName, actualVersionId) {
 		w.Header().Set("x-amz-version-id", actualVersionId)
 	}
 
@@ -2873,6 +2912,8 @@ func (h *Handler) handleRestoreObject(
 		case errors.Is(err, backend.ErrVersionNotFound):
 			backend.WriteError(w, http.StatusNotFound, "NoSuchVersion",
 				"The specified version does not exist.")
+		case errors.Is(err, backend.ErrRestoreDays):
+			backend.WriteError(w, 400, "InvalidArgument", err.Error())
 		case errors.Is(err, backend.ErrRestoreRequest):
 			backend.WriteDetailedError(w, 400, *malformedConfig)
 		case errors.Is(err, backend.ErrRestoreTier):

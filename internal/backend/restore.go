@@ -16,6 +16,7 @@ type RestoreObjectResult struct {
 var (
 	ErrRestoreDeleteMarker = errors.New("cannot restore a delete marker")
 	ErrRestoreTier         = errors.New("unsupported retrieval tier")
+	ErrRestoreDays         = errors.New("restoration days should be at least 1")
 	ErrRestoreRequest      = errors.New("invalid restore request")
 )
 
@@ -24,7 +25,7 @@ func (b *Backend) RestoreObject(
 	bucketName, key, versionID string,
 	days int,
 ) (*RestoreObjectResult, error) {
-	return b.restore(bucketName, key, versionID, RestoreRequest{Days: days}, true)
+	return b.restore(bucketName, key, versionID, RestoreRequest{Days: &days}, true)
 }
 
 // StartRestore models S3 archive retrieval with shortened local delays. A job
@@ -75,15 +76,23 @@ func (b *Backend) restore(
 	}
 	delay := retrievalDelay(tier)
 	day := restoreDayDuration()
+	if req.Days == nil {
+		return nil, ErrRestoreRequest
+	}
+	days := *req.Days
 	if !immediate {
-		if req.Days <= 0 || day <= 0 || int64(req.Days) > int64((1<<63-1)/day) || delay == 0 ||
+		if days <= 0 {
+			return nil, ErrRestoreDays
+		}
+		if day <= 0 || int64(days) > int64((1<<63-1)/day) || delay == 0 ||
 			len(req.Unknown) > 0 {
 			return nil, ErrRestoreRequest
 		}
 		if obj.StorageClass == "DEEP_ARCHIVE" && tier == "Expedited" {
 			return nil, ErrRestoreTier
 		}
-		if obj.RestoreReadyAt.After(now) && delay >= retrievalDelay(obj.RestoreTier) {
+		if obj.RestoreReadyAt.After(now) &&
+			(obj.RestoreDays != days || delay >= retrievalDelay(obj.RestoreTier)) {
 			return nil, ErrRestoreAlreadyInProgress
 		}
 	}
@@ -95,15 +104,17 @@ func (b *Backend) restore(
 	}
 	obj.RestoreReadyAt = time.Time{}
 	obj.RestoreTier = ""
+	obj.RestoreDays = 0
 	obj.RestoreOngoing = false
 	ready := now
 	if !immediate && status == 202 {
 		ready = now.Add(delay)
 		obj.RestoreReadyAt = ready
 		obj.RestoreTier = tier
+		obj.RestoreDays = days
 	}
-	expiry := ready.Add(time.Duration(req.Days) * day)
-	if req.Days <= 0 {
+	expiry := ready.Add(time.Duration(days) * day)
+	if days <= 0 {
 		obj.StorageClass = "STANDARD"
 		obj.CloudTransitionedAt = nil
 		expiry = now.AddDate(100, 0, 0)

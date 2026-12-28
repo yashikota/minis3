@@ -138,7 +138,7 @@ type Object struct {
 	// Metadata fields
 	Metadata           map[string]string // x-amz-meta-* custom metadata
 	CacheControl       string            // Cache-Control header
-	Expires            *time.Time        // Expires header
+	Expires            string            // Expires header
 	ContentEncoding    string            // Content-Encoding header
 	ContentLanguage    string            // Content-Language header
 	ContentDisposition string            // Content-Disposition header
@@ -158,6 +158,7 @@ type Object struct {
 	WebsiteRedirectLocation string // x-amz-website-redirect-location
 	// Restore (GLACIER) fields
 	RestoreReadyAt      time.Time
+	RestoreDays         int
 	RestoreTier         string
 	RestoreOngoing      bool       // true while restore is in progress
 	RestoreExpiryDate   *time.Time // when the restored copy expires
@@ -195,7 +196,7 @@ type PutObjectOptions struct {
 	Metadata                map[string]string
 	Owner                   *Owner
 	CacheControl            string
-	Expires                 *time.Time
+	Expires                 string
 	ContentEncoding         string
 	ContentLanguage         string
 	ContentDisposition      string

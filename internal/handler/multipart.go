@@ -245,7 +245,7 @@ func (h *Handler) handleCreateMultipartUpload(
 		Metadata:                extractMetadata(r),
 		Tags:                    parseTaggingHeader(r.Header.Get("x-amz-tagging")),
 		CacheControl:            r.Header.Get("Cache-Control"),
-		Expires:                 parseExpires(r.Header.Get("Expires")),
+		Expires:                 expiresHeader(r.Header.Get("Expires")),
 		ContentEncoding:         r.Header.Get("Content-Encoding"),
 		ContentLanguage:         r.Header.Get("Content-Language"),
 		ContentDisposition:      r.Header.Get("Content-Disposition"),

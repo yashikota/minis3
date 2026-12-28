@@ -2001,7 +2001,9 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 			e.BucketName = bucket
 		}
 	case "NoSuchVersion":
-		e.VersionId = r.URL.Query().Get("versionId")
+		if e.VersionId == "" {
+			e.VersionId = r.URL.Query().Get("versionId")
+		}
 		fallthrough
 	case "NoSuchKey":
 		if e.Key == "" {

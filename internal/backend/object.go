@@ -632,7 +632,7 @@ type CopyObjectOptions struct {
 	Metadata           map[string]string // Used when MetadataDirective is "REPLACE"
 	ContentType        string            // Used when MetadataDirective is "REPLACE"
 	CacheControl       string
-	Expires            *time.Time
+	Expires            string
 	ContentEncoding    string
 	ContentLanguage    string
 	ContentDisposition string
@@ -773,10 +773,7 @@ func (b *Backend) CopyObject(
 		obj.ContentEncoding = srcObj.ContentEncoding
 		obj.ContentLanguage = srcObj.ContentLanguage
 		obj.ContentDisposition = srcObj.ContentDisposition
-		if srcObj.Expires != nil {
-			expires := *srcObj.Expires
-			obj.Expires = &expires
-		}
+		obj.Expires = srcObj.Expires
 		if srcObj.Metadata != nil {
 			obj.Metadata = make(map[string]string, len(srcObj.Metadata))
 			for k, v := range srcObj.Metadata {
