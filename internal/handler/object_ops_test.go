@@ -229,7 +229,7 @@ func TestObjectACLAndTaggingHandlers(t *testing.T) {
 			newRequest(http.MethodPut, "http://example.test/obj/k?tagging", sb.String(), nil),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidTag")
+		requireS3ErrorCode(t, w, "BadRequest")
 	})
 
 	t.Run("tagging put/get/delete success", func(t *testing.T) {

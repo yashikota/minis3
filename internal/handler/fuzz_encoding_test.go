@@ -48,10 +48,10 @@ func FuzzS3URLEncode(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, s string) {
 		encoded := s3URLEncode(s)
-		if strings.Trim(encoded, sigV4Unreserved+"%/") != "" {
+		if strings.Trim(encoded, sigV4Unreserved+"%/+") != "" {
 			t.Fatalf("s3URLEncode(%q) = %q leaves a reserved character", s, encoded)
 		}
-		if got, err := url.PathUnescape(encoded); err != nil || got != s {
+		if got, err := url.QueryUnescape(encoded); err != nil || got != s {
 			t.Fatalf("s3URLEncode(%q) = %q does not decode back (%q, %v)", s, encoded, got, err)
 		}
 	})

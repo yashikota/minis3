@@ -90,11 +90,8 @@ func TestUnsupportedObjectSubresourcesReturn501(t *testing.T) {
 	}
 }
 
-func TestObjectTorrentReturns404NoSuchKey(t *testing.T) {
+func TestObjectTorrentMethodNotAllowed(t *testing.T) {
 	t.Parallel()
-	// GetObjectTorrent cannot be served (no torrent generation), and the
-	// s3-tests suite (test_get_object_torrent) accepts 404/NoSuchKey as the
-	// "torrent not configured" signal.
 	cases := []struct {
 		name   string
 		target string
@@ -109,8 +106,8 @@ func TestObjectTorrentReturns404NoSuchKey(t *testing.T) {
 			mustCreateBucket(t, b, "notimpl-bucket")
 			mustPutObject(t, b, "notimpl-bucket", "k", "v")
 			w := doRequest(h, newRequest(http.MethodGet, tc.target, "", nil))
-			requireStatus(t, w, http.StatusNotFound)
-			requireS3ErrorCode(t, w, "NoSuchKey")
+			requireStatus(t, w, http.StatusMethodNotAllowed)
+			requireS3ErrorCode(t, w, "MethodNotAllowed")
 		})
 	}
 }

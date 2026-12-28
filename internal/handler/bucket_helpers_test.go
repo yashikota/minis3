@@ -200,7 +200,7 @@ func TestS3URLEncode(t *testing.T) {
 		want  string
 	}{
 		{input: "simple/path.txt", want: "simple/path.txt"},
-		{input: "a b/日本?.txt", want: "a%20b/%E6%97%A5%E6%9C%AC%3F.txt"},
+		{input: "a b/日本?.txt", want: "a+b/%E6%97%A5%E6%9C%AC%3F.txt"},
 		{input: "-._~/AZaz09", want: "-._~/AZaz09"},
 	}
 

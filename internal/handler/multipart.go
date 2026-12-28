@@ -742,7 +742,7 @@ func (h *Handler) handleListMultipartUploads(
 	}
 	encode := func(v string) string {
 		if encoding == "url" {
-			return strings.ReplaceAll(s3URLEncode(v), "%20", "+")
+			return s3URLEncode(v)
 		}
 		return v
 	}

@@ -451,7 +451,7 @@ func TestListObjectsBranchExpansion(t *testing.T) {
 		if len(resp.Contents) != 1 {
 			t.Fatalf("expected one top-level content, got %+v", resp.Contents)
 		}
-		if resp.Contents[0].Key != "root%20space.txt" {
+		if resp.Contents[0].Key != "root+space.txt" {
 			t.Fatalf("expected url-encoded key, got %q", resp.Contents[0].Key)
 		}
 		if resp.Contents[0].StorageClass != "STANDARD" {

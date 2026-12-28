@@ -407,23 +407,8 @@ func verifyPostPolicySignature(accessKey, signature, policy string) bool {
 	return hmac.Equal([]byte(signature), []byte(expectedSig))
 }
 
-// s3URLEncode encodes a string for S3's encoding-type=url responses.
-// S3 preserves only unreserved characters (RFC 3986): A-Z a-z 0-9 - . _ ~
-// plus '/' which is kept as a path separator. All other characters are percent-encoded.
-func s3URLEncode(s string) string {
-	var buf strings.Builder
-	buf.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-			c == '-' || c == '.' || c == '_' || c == '~' || c == '/' {
-			buf.WriteByte(c)
-		} else {
-			fmt.Fprintf(&buf, "%%%02X", c)
-		}
-	}
-	return buf.String()
-}
+// S3 list results use form encoding but preserve path separators.
+func s3URLEncode(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%2F", "/") }
 
 // parseOptionalObjectAttributes parses the x-amz-optional-object-attributes header
 // and returns a map of requested attribute names.
@@ -3288,6 +3273,21 @@ func (h *Handler) handlePutBucketWebsite(
 		return
 	}
 
+	if _, ok := h.backend.GetBucket(bucketName); !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	if !checkContentMD5(w, r, body) {
+		return
+	}
+	if !websiteShape(body) {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
+		return
+	}
+	if e := validateWebsite(&config); e != nil {
+		backend.WriteDetailedError(w, 400, *e)
+		return
+	}
 	if err := h.hooks.putBucketWebsite(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(

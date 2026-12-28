@@ -15,6 +15,14 @@ type bucketTag struct {
 }
 
 func bucketTags(w http.ResponseWriter, entries []bucketTag, creating bool) (map[string]string, bool) {
+	return validateXMLTags(w, entries, creating, false)
+}
+
+func validateXMLTags(w http.ResponseWriter, entries []bucketTag, creating, object bool) (map[string]string, bool) {
+	if object && len(entries) > 10 {
+		backend.WriteError(w, 400, "BadRequest", "Object tags cannot be greater than 10")
+		return nil, false
+	}
 	if len(entries) > 50 {
 		backend.WriteError(w, 400, "BadRequest", "Bucket tag count cannot be greater than 50")
 		return nil, false
@@ -33,7 +41,9 @@ func bucketTags(w http.ResponseWriter, entries []bucketTag, creating bool) (map[
 			e.Message = "The TagKey you have provided is invalid"
 		case strings.HasPrefix(strings.ToLower(k), "aws:"):
 			e.Message = "System tags cannot be added/updated by requester"
-			if creating {
+			if object {
+				e.Message = "Your TagKey cannot be prefixed with aws:"
+			} else if creating {
 				e.TagKey = nil
 				e.Message = `User-defined tag keys can't start with "aws:". This prefix is reserved for system tags. Remove "aws:" from your tag keys and try again.`
 			}

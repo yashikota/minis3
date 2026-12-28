@@ -828,17 +828,25 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		return
 	}
 
-	// GetObjectTorrent is not implemented: minis3 cannot generate torrent
-	// files. Return 404 NoSuchKey (instead of 501) because the s3-tests
-	// suite explicitly accepts that as the "torrent not configured" signal
-	// (see test_get_object_torrent).
-	if r.URL.Query().Has("torrent") && r.Method == http.MethodGet {
-		backend.WriteError(
-			w,
-			http.StatusNotFound,
-			"NoSuchKey",
-			"The specified key does not exist.",
-		)
+	q := r.URL.Query()
+	if q.Has("partNumber") {
+		for _, param := range []string{"torrent", "tagging"} {
+			if q.Has(param) {
+				backend.WriteInvalidArgument(w, "ResourceType", new("partNumber"), "Conflicting query string parameters: partNumber, "+param)
+				return
+			}
+		}
+	}
+	if q.Has("torrent") && r.Method == http.MethodGet {
+		if _, ok := h.backend.GetBucket(bucketName); !ok {
+			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+			return
+		}
+		if q.Has("versionId") {
+			backend.WriteInvalidArgument(w, "versionId", new(q.Get("versionId")), "This operation does not accept a version-id.")
+			return
+		}
+		backend.WriteDetailedError(w, 405, backend.ErrorResponse{Code: "MethodNotAllowed", Method: r.Method, ResourceType: "TORRENT", Message: "The specified method is not allowed against this resource."})
 		return
 	}
 	if r.Method == http.MethodPost &&
@@ -2399,29 +2407,23 @@ func (h *Handler) handlePutObjectTagging(
 		return
 	}
 
-	var tagging backend.Tagging
-	if err := xml.Unmarshal(body, &tagging); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if !checkContentMD5(w, r, body) {
 		return
 	}
-
-	// Validate tag limits
-	if errCode, errMsg := validateTagSet(tagging.TagSet); errCode != "" {
-		backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
+	var tagging struct {
+		XMLName xml.Name `xml:"Tagging"`
+		TagSet  *struct {
+			Tags []bucketTag `xml:"Tag"`
+		}
+	}
+	if err := xml.Unmarshal(body, &tagging); err != nil || tagging.TagSet == nil {
+		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-
-	// Convert TagSet to map
-	tags := make(map[string]string, len(tagging.TagSet))
-	for _, tag := range tagging.TagSet {
-		tags[tag.Key] = tag.Value
+	tags, valid := validateXMLTags(w, tagging.TagSet.Tags, false, true)
+	if !valid {
+		return
 	}
-
 	action := "s3:PutObjectTagging"
 	if versionId != "" {
 		action = "s3:PutObjectVersionTagging"

@@ -92,6 +92,8 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	Method                string   `xml:"Method,omitempty"`
+	ResourceType          string   `xml:"ResourceType,omitempty"`
 	AnnotationName        string   `xml:"AnnotationName,omitempty"`
 	TagKey                *string  `xml:"TagKey,omitempty"`
 	TagValue              *string  `xml:"TagValue,omitempty"`
