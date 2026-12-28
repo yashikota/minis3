@@ -175,7 +175,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		requestMethod := r.Header.Get("Access-Control-Request-Method")
 		requestHeaders := r.Header.Get("Access-Control-Request-Headers")
-		if origin == "" {
+		if origin == "" || h.options.Ceph && requestMethod == "" {
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
