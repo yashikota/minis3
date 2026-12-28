@@ -78,6 +78,10 @@ func (h *Handler) handlePutObjectLockConfiguration(
 		return
 	}
 
+	if config.Rule != nil && config.Rule.DefaultRetention != nil &&
+		!validateEventHoldDuration(w, config.Rule.DefaultRetention.DefaultEventHold) {
+		return
+	}
 	err = h.hooks.putObjectLockConfiguration(h, bucketName, &config)
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -213,6 +217,9 @@ func (h *Handler) handlePutObjectRetention(
 		return
 	}
 
+	if !validateEventHoldRetention(w, &retention) {
+		return
+	}
 	err = h.hooks.putObjectRetention(
 		h,
 		bucketName,

@@ -90,8 +90,11 @@ func (b *Backend) PutObjectLockConfiguration(
 		if dr.Days < 0 || dr.Years < 0 {
 			return ErrInvalidRetentionPeriod
 		}
-		// Must have at least one of Days or Years
-		if dr.Days == 0 && dr.Years == 0 {
+		if dr.DefaultEventHold != nil {
+			if err := dr.DefaultEventHold.Validate(); err != nil {
+				return ErrInvalidObjectLockConfig
+			}
+		} else if dr.Days == 0 && dr.Years == 0 {
 			return ErrInvalidRetentionPeriod
 		}
 	}
@@ -122,8 +125,13 @@ func (b *Backend) GetObjectRetention(
 	retention := &ObjectLockRetention{
 		Mode: obj.RetentionMode,
 	}
-	if obj.RetainUntilDate != nil {
-		retention.RetainUntilDate = obj.RetainUntilDate.Format(time.RFC3339)
+	retention.EventHold = obj.EventHold.Status
+	if obj.EventHold.Status == "ON" {
+		duration := obj.EventHold.Duration
+		retention.EventHoldDuration = &duration
+	}
+	if until := obj.EffectiveRetainUntil(time.Now()); until != nil {
+		retention.RetainUntilDate = until.Format(time.RFC3339)
 	}
 
 	return retention, nil
@@ -149,49 +157,24 @@ func (b *Backend) PutObjectRetention(
 		return ErrInvalidObjectLockConfig
 	}
 
-	// Mode and RetainUntilDate go together: setting one without the other
-	// would leave a retention that can never expire (or has no mode).
-	// Both empty is the request that clears a governance retention.
-	if (retention.Mode == "") != (retention.RetainUntilDate == "") {
-		return ErrInvalidObjectLockConfig
+	now := time.Now().UTC()
+	hold, newRetainUntil, err := obj.retentionChange(retention, now)
+	if err != nil {
+		return err
 	}
-
-	// Parse new retain-until-date
-	var newRetainUntil *time.Time
-	if retention.RetainUntilDate != "" {
-		t, err := ParseRetainUntilDate(retention.RetainUntilDate)
-		if err != nil {
-			return ErrInvalidRequest
-		}
-		t = t.UTC().Truncate(time.Second)
-		newRetainUntil = &t
-	}
-
-	// For GOVERNANCE mode with bypass, or for COMPLIANCE mode that has expired, allow any change.
-	// For active locks without bypass: only allow extending the retention period (same mode).
-	if obj.RetentionMode == RetentionModeGovernance && !bypassGovernance &&
-		obj.RetainUntilDate != nil && time.Now().Before(*obj.RetainUntilDate) {
-		// Cannot change mode without bypass
-		if retention.Mode != obj.RetentionMode {
-			return ErrObjectLocked
-		}
-		// Can only extend the period
-		if newRetainUntil == nil || newRetainUntil.Before(*obj.RetainUntilDate) {
+	// Both fixed and rolling retention must be accounted for when checking
+	// whether a change would shorten the existing protection.
+	current := obj.EffectiveRetainUntil(now)
+	protected := obj.RetentionMode == RetentionModeCompliance ||
+		(obj.RetentionMode == RetentionModeGovernance && !bypassGovernance)
+	if protected && current != nil && now.Before(*current) {
+		next := Object{RetainUntilDate: newRetainUntil, EventHold: hold}
+		deadline := next.EffectiveRetainUntil(now)
+		if retention.Mode != obj.RetentionMode || deadline == nil || deadline.Before(*current) {
 			return ErrObjectLocked
 		}
 	}
-	if obj.RetentionMode == RetentionModeCompliance &&
-		obj.RetainUntilDate != nil && time.Now().Before(*obj.RetainUntilDate) {
-		// Cannot change mode for COMPLIANCE
-		if retention.Mode != obj.RetentionMode {
-			return ErrObjectLocked
-		}
-		// Can only extend the period
-		if newRetainUntil == nil || newRetainUntil.Before(*obj.RetainUntilDate) {
-			return ErrObjectLocked
-		}
-	}
-
+	obj.EventHold = hold
 	obj.RetentionMode = retention.Mode
 	obj.RetainUntilDate = newRetainUntil
 	b.syncReplicaMetadataLocked(
@@ -200,6 +183,7 @@ func (b *Backend) PutObjectRetention(
 		"GetObjectRetention",
 		"ReplicateObject",
 		func(replica *Object) {
+			replica.EventHold = obj.EventHold
 			replica.RetentionMode = obj.RetentionMode
 			replica.RetainUntilDate = snapshot(obj.RetainUntilDate)
 		},
@@ -222,16 +206,43 @@ func validateRetentionMode(mode string) error {
 	return nil
 }
 
-// validateObjectLockRetention validates a retention mode + retain-until-date pair.
-// Mode must be empty or GOVERNANCE/COMPLIANCE, and AWS requires a
-// retain-until-date whenever a mode is specified.
-func validateObjectLockRetention(mode string, retainUntil *time.Time) error {
-	if err := validateRetentionMode(mode); err != nil {
-		return err
-	}
-	if mode != "" && retainUntil == nil {
+// validateWriteLock checks an explicit destination lock before initiating an
+// upload or publishing a new object version.
+func (bucket *Bucket) validateWriteLock(
+	mode string,
+	until *time.Time,
+	legal string,
+	hold EventHold,
+) error {
+	if !bucket.ObjectLockEnabled && (mode != "" || legal != "" || hold.Status != "") {
 		return ErrInvalidRequest
 	}
+	if !hold.valid() || hold.Status != "" && mode == "" {
+		return ErrInvalidRequest
+	}
+	if mode != "" && until == nil && hold.Status != "ON" {
+		return ErrInvalidRequest
+	}
+	return validateRetentionMode(mode)
+}
+
+// Put, Copy and multipart completion all create a new version. Never inherit a
+// source lock during copy. Apply the bucket default only to implicit retention.
+func (obj *Object) applyWriteLock(
+	bucket *Bucket,
+	mode string,
+	until *time.Time,
+	legal string,
+	hold EventHold,
+) error {
+	if err := bucket.validateWriteLock(mode, until, legal, hold); err != nil {
+		return err
+	}
+	obj.RetentionMode = mode
+	obj.RetainUntilDate = until
+	obj.LegalHoldStatus = legal
+	obj.EventHold = hold
+	applyDefaultRetention(bucket, obj)
 	return nil
 }
 
@@ -302,6 +313,12 @@ func applyDefaultRetention(bucket *Bucket, obj *Object) {
 		return
 	}
 	obj.RetentionMode = dr.Mode
+	if dr.DefaultEventHold != nil {
+		obj.EventHold = EventHold{Status: "ON", Duration: *dr.DefaultEventHold}
+	}
+	if dr.Days == 0 && dr.Years == 0 {
+		return
+	}
 	retainUntil := obj.LastModified
 	if dr.Days > 0 {
 		retainUntil = retainUntil.AddDate(0, 0, dr.Days)

@@ -25,7 +25,7 @@ const crc64NVME = 0x9a6c9329ac4bc9b5
 
 // isObjectLocked checks whether an object is locked and cannot be deleted.
 func isObjectLocked(obj *Object, bypassGovernance bool) bool {
-	if obj.LegalHoldStatus == LegalHoldStatusOn {
+	if obj.LegalHoldStatus == LegalHoldStatusOn || obj.EventHold.Status == "ON" {
 		return true
 	}
 	if obj.RetainUntilDate != nil && obj.RetainUntilDate.After(time.Now().UTC()) {
@@ -400,24 +400,15 @@ func (b *Backend) PutObject(
 		return nil, ErrBadDigest
 	}
 
-	// Set Object Lock fields if provided
-	if opts.RetentionMode != "" || opts.LegalHoldStatus != "" {
-		if err := validateObjectLockRetention(
-			opts.RetentionMode,
-			opts.RetainUntilDate,
-		); err != nil {
-			return nil, err
-		}
-		if !bucket.ObjectLockEnabled {
-			return nil, ErrInvalidRequest
-		}
-		obj.RetentionMode = opts.RetentionMode
-		obj.RetainUntilDate = opts.RetainUntilDate
-		obj.LegalHoldStatus = opts.LegalHoldStatus
+	if err := obj.applyWriteLock(
+		bucket,
+		opts.RetentionMode,
+		opts.RetainUntilDate,
+		opts.LegalHoldStatus,
+		opts.EventHold,
+	); err != nil {
+		return nil, err
 	}
-
-	// Apply bucket default retention when no explicit retention was set
-	applyDefaultRetention(bucket, obj)
 
 	addVersionToObject(bucket, key, obj)
 	b.replicateLocked(bucket, obj)
@@ -642,6 +633,7 @@ type CopyObjectOptions struct {
 	// Object Lock fields (override source object's lock settings)
 	RetentionMode   string
 	RetainUntilDate *time.Time
+	EventHold       EventHold
 	LegalHoldStatus string
 	// Server-Side Encryption fields
 	ServerSideEncryption string
@@ -807,24 +799,15 @@ func (b *Backend) CopyObject(
 		}
 	}
 
-	// Handle Object Lock fields
-	if opts.RetentionMode != "" || opts.LegalHoldStatus != "" {
-		if err := validateObjectLockRetention(
-			opts.RetentionMode,
-			opts.RetainUntilDate,
-		); err != nil {
-			return nil, "", err
-		}
-		// Explicit override: destination bucket must have Object Lock enabled
-		if !dstBkt.ObjectLockEnabled {
-			return nil, "", ErrInvalidRequest
-		}
-		obj.RetentionMode = opts.RetentionMode
-		obj.RetainUntilDate = opts.RetainUntilDate
-		obj.LegalHoldStatus = opts.LegalHoldStatus
+	if err := obj.applyWriteLock(
+		dstBkt,
+		opts.RetentionMode,
+		opts.RetainUntilDate,
+		opts.LegalHoldStatus,
+		opts.EventHold,
+	); err != nil {
+		return nil, "", err
 	}
-	// Locks belong to the source version. A new copy uses only explicit
-	// destination settings and the destination bucket's retention defaults.
 
 	// Website redirects are only applied when explicitly restated on a copy.
 	obj.WebsiteRedirectLocation = opts.WebsiteRedirectLocation
@@ -845,9 +828,6 @@ func (b *Backend) CopyObject(
 		obj.Owner = OwnerForAccessKey(dstBkt.OwnerAccessKey)
 		obj.ACL = NewDefaultACLForOwner(obj.Owner)
 	}
-
-	// Apply bucket default retention when no explicit retention was set
-	applyDefaultRetention(dstBkt, obj)
 
 	addVersionToObject(dstBkt, dstKey, obj)
 	b.replicateLocked(dstBkt, obj)

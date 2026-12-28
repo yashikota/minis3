@@ -139,6 +139,7 @@ type Object struct {
 	// Object Lock fields
 	RetentionMode   string     // GOVERNANCE or COMPLIANCE
 	RetainUntilDate *time.Time // Retention until date
+	EventHold       EventHold  // Rolling event hold
 	LegalHoldStatus string     // ON or OFF
 	// Storage class
 	StorageClass string // e.g., STANDARD, REDUCED_REDUNDANCY, etc.
@@ -193,6 +194,7 @@ type PutObjectOptions struct {
 	Tags                    map[string]string // Inline tags from x-amz-tagging header
 	RetentionMode           string            // Object Lock retention mode (GOVERNANCE or COMPLIANCE)
 	RetainUntilDate         *time.Time        // Object Lock retain until date
+	EventHold               EventHold         // Rolling event hold
 	LegalHoldStatus         string            // Object Lock legal hold (ON or OFF)
 	StorageClass            string            // Storage class (e.g., STANDARD)
 	ServerSideEncryption    string            // Server-side encryption algorithm

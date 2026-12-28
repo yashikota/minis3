@@ -392,7 +392,8 @@ func (h *Handler) handleDirectoryRequest(
 		return true
 	}
 	if q.Has("object-lock") || q.Has("retention") || q.Has("legal-hold") ||
-		r.Header.Get("x-amz-object-lock-mode") != "" ||
+		r.Header.Get("x-amz-object-lock-mode") != "" || r.Header.Get(eventHoldHeader) != "" ||
+		r.Header.Get(holdDaysHeader) != "" || r.Header.Get(holdYearsHeader) != "" ||
 		r.Header.Get("x-amz-object-lock-legal-hold") != "" {
 		backend.WriteError(w, 501, "NotImplemented", "This bucket does not support Object Locks.")
 		return true
