@@ -96,12 +96,17 @@ type Object struct {
 	Size              int64
 	ContentType       string
 	Data              []byte // nil for DeleteMarker
-	ChecksumAlgorithm string // CRC32, CRC32C, SHA1, SHA256
+	ChecksumAlgorithm string // S3 checksum algorithm
 	ChecksumType      string // FULL_OBJECT or COMPOSITE
 	ChecksumCRC32     string
 	ChecksumCRC32C    string
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
+	ChecksumMD5       string
+	ChecksumXXHASH3   string
+	ChecksumXXHASH64  string
+	ChecksumXXHASH128 string
+	ChecksumSHA512    string
 	ChecksumSHA256    string
 	Owner             *Owner
 	ACL               *AccessControlPolicy
@@ -144,6 +149,11 @@ type ObjectPart struct {
 	ChecksumCRC32C    string
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
+	ChecksumMD5       string
+	ChecksumXXHASH3   string
+	ChecksumXXHASH64  string
+	ChecksumXXHASH128 string
+	ChecksumSHA512    string
 	ChecksumSHA256    string
 }
 
@@ -167,11 +177,16 @@ type PutObjectOptions struct {
 	SSECustomerAlgorithm    string            // AES256 (for SSE-C)
 	SSECustomerKeyMD5       string            // MD5 of customer-provided key (for SSE-C)
 	WebsiteRedirectLocation string            // x-amz-website-redirect-location
-	ChecksumAlgorithm       string            // CRC32, CRC32C, SHA1, SHA256
+	ChecksumAlgorithm       string            // S3 checksum algorithm
 	ChecksumCRC32           string            // Client-provided CRC32 checksum
 	ChecksumCRC32C          string            // Client-provided CRC32C checksum
 	ChecksumCRC64NVME       string            // Client-provided CRC64NVME checksum
 	ChecksumSHA1            string            // Client-provided SHA1 checksum
+	ChecksumMD5             string            // Client-provided MD5 checksum
+	ChecksumXXHASH3         string            // Client-provided XXHASH3 checksum
+	ChecksumXXHASH64        string            // Client-provided XXHASH64 checksum
+	ChecksumXXHASH128       string            // Client-provided XXHASH128 checksum
+	ChecksumSHA512          string            // Client-provided SHA512 checksum
 	ChecksumSHA256          string            // Client-provided SHA256 checksum
 }
 
