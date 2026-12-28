@@ -143,3 +143,54 @@ func TestObjectReadErrorPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestConditionalCopyChecksBothObjects(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const bucket = "conditional-copy"
+	const url = "http://example.test/conditional-copy/out"
+	mustCreateBucket(t, b, bucket)
+	mustPutObject(t, b, bucket, "a+b", "source")
+	mustPutObject(t, b, bucket, "out", "old")
+	old, err := b.GetObject(bucket, "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"x-amz-copy-source": "/conditional-copy/a%2Bb", "If-Match": old.ETag, "x-amz-copy-source-if-none-match": "*"}
+	copyObject := func(status int) string {
+		t.Helper()
+		w := doRequest(h, newRequest(http.MethodPut, url, "", headers))
+		requireStatus(t, w, status)
+		return w.Body.String()
+	}
+	if msg := copyObject(412); !strings.Contains(msg, "<Condition>x-amz-copy-source-If-None-Match</Condition>") {
+		t.Fatal(msg)
+	}
+	delete(headers, "x-amz-copy-source-if-none-match")
+	copyObject(200)
+	if msg := copyObject(412); !strings.Contains(msg, "<Condition>If-Match</Condition>") {
+		t.Fatal(msg)
+	}
+	delete(headers, "If-Match")
+	headers["If-None-Match"] = "*"
+	copyObject(412)
+	obj, err := b.GetObject(bucket, "out")
+	if err != nil || string(obj.Data) != "source" {
+		t.Fatal(obj, err)
+	}
+}
+
+func TestCopyArchivedSource(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "archive-copy")
+	if _, err := b.PutObject("archive-copy", "old", []byte("cold"), backend.PutObjectOptions{StorageClass: "GLACIER"}); err != nil {
+		t.Fatal(err)
+	}
+	w := doRequest(h, newRequest(http.MethodPut, "http://example.test/archive-copy/out", "", map[string]string{"x-amz-copy-source": "/archive-copy/old"}))
+	requireStatus(t, w, 403)
+	requireS3ErrorCode(t, w, "InvalidObjectState")
+	if _, err := b.GetObject("archive-copy", "out"); err != backend.ErrObjectNotFound {
+		t.Fatalf("destination lookup: %v", err)
+	}
+}

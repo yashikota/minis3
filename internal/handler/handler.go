@@ -1847,7 +1847,9 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 	}
 	switch e.Code {
 	case "ObjectLockConfigurationNotFoundError", "NoSuchCORSConfiguration", "NoSuchWebsiteConfiguration", "NoSuchTagSet", "OwnershipControlsNotFoundError", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
-		e.BucketName = bucket
+		if e.BucketName == "" {
+			e.BucketName = bucket
+		}
 	case "NoSuchVersion":
 		e.VersionId = r.URL.Query().Get("versionId")
 		fallthrough
@@ -1869,7 +1871,7 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 		if e.Condition != "" {
 			return
 		}
-		for _, k := range []string{"If-Match", "If-None-Match", "If-Unmodified-Since", "x-amz-copy-source-if-match", "x-amz-copy-source-if-none-match", "x-amz-copy-source-if-unmodified-since", "x-amz-copy-source-if-modified-since"} {
+		for _, k := range []string{"If-Match", "If-None-Match", "If-Unmodified-Since", "x-amz-copy-source-If-Match", "x-amz-copy-source-If-None-Match", "x-amz-copy-source-If-Unmodified-Since", "x-amz-copy-source-If-Modified-Since"} {
 			if r.Header.Get(k) != "" {
 				e.Condition = k
 				break

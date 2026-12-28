@@ -599,7 +599,8 @@ func (b *Backend) DeleteObjectChecked(bucketName, key, versionId string, bypassG
 
 // CopyObjectOptions contains options for CopyObject operation.
 type CopyObjectOptions struct {
-	ACL *AccessControlPolicy
+	IfMatch, IfNoneMatch string
+	ACL                  *AccessControlPolicy
 	KMSSettings
 	ExcludeAnnotations bool
 	MetadataDirective  string            // "COPY" (default) or "REPLACE"
@@ -671,8 +672,7 @@ func (b *Backend) CopyObject(
 			return nil, "", ErrCopySourceDeleteMarker
 		}
 	} else {
-		// Get latest non-DeleteMarker version
-		srcObj = srcVersions.getLatestVersion()
+		srcObj = srcVersions.getCurrentVisibleVersion()
 		if srcObj == nil {
 			return nil, "", ErrSourceObjectNotFound
 		}
@@ -682,6 +682,19 @@ func (b *Backend) CopyObject(
 	dstBkt, ok := b.buckets[dstBucket]
 	if !ok {
 		return nil, "", ErrDestinationBucketNotFound
+	}
+	// Destination preconditions and publication must observe the same version.
+	dst := dstBkt.Objects[dstKey].getCurrentVisibleVersion()
+	if opts.IfMatch != "" {
+		if dst == nil {
+			return nil, "", ErrObjectNotFound
+		}
+		if !MatchesETag(opts.IfMatch, dst.ETag) {
+			return nil, "", ErrPreconditionFailed
+		}
+	}
+	if opts.IfNoneMatch != "" && dst != nil && MatchesETag(opts.IfNoneMatch, dst.ETag) {
+		return nil, "", ErrPreconditionFailed
 	}
 	opts = snapshot(opts)
 
@@ -787,12 +800,8 @@ func (b *Backend) CopyObject(
 	// Locks belong to the source version. A new copy uses only explicit
 	// destination settings and the destination bucket's retention defaults.
 
-	// Handle WebsiteRedirectLocation
-	if opts.WebsiteRedirectLocation != "" {
-		obj.WebsiteRedirectLocation = opts.WebsiteRedirectLocation
-	} else {
-		obj.WebsiteRedirectLocation = srcObj.WebsiteRedirectLocation
-	}
+	// Website redirects are only applied when explicitly restated on a copy.
+	obj.WebsiteRedirectLocation = opts.WebsiteRedirectLocation
 
 	if !opts.ExcludeAnnotations {
 		obj.Annotations = maps.Clone(srcObj.Annotations)
@@ -1397,3 +1406,32 @@ func initialObjectACL(owner *Owner, acl *AccessControlPolicy) *AccessControlPoli
 
 // IsLocked reports whether retention or a legal hold prohibits changes without bypass.
 func (obj *Object) IsLocked() bool { return isObjectLocked(obj, false) }
+
+// MatchesETag compares a wildcard or comma-separated condition with an object ETag.
+func MatchesETag(header, etag string) bool {
+	// Handle wildcard
+	if header == "*" {
+		return true
+	}
+
+	// Normalize the object's ETag (ensure it has quotes)
+	normalizedETag := etag
+	if !strings.HasPrefix(etag, "\"") {
+		normalizedETag = "\"" + etag + "\""
+	}
+
+	// Handle comma-separated ETags
+	for _, candidate := range strings.Split(header, ",") {
+		candidate = strings.TrimSpace(candidate)
+		// Remove quotes for comparison if present, then compare
+		candidateNormalized := candidate
+		if !strings.HasPrefix(candidate, "\"") {
+			candidateNormalized = "\"" + candidate + "\""
+		}
+		if candidateNormalized == normalizedETag || candidate == etag {
+			return true
+		}
+	}
+
+	return false
+}
