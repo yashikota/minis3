@@ -210,7 +210,7 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 	if !hmac.Equal([]byte(signature), []byte(expectedSignature)) {
 		return &presignedError{
 			code:    "SignatureDoesNotMatch",
-			message: "The request signature we calculated does not match the signature you provided",
+			message: "The request signature we calculated does not match the signature you provided. Check your key and signing method.",
 		}
 	}
 
@@ -425,7 +425,7 @@ func verifyPresignedURLV4(r *http.Request) error {
 	if !hmac.Equal([]byte(signature), []byte(expectedSignature)) {
 		return &presignedError{
 			code:    "SignatureDoesNotMatch",
-			message: "The request signature we calculated does not match the signature you provided",
+			message: "The request signature we calculated does not match the signature you provided. Check your key and signing method.",
 		}
 	}
 

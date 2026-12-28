@@ -243,9 +243,13 @@ func TestBucketHelperUncoveredBranches(t *testing.T) {
 			},
 		}
 		for i, cfg := range cases {
+			want := "InvalidArgument"
+			if i == 1 || i == 2 || i == 4 || i == 5 {
+				want = "MalformedXML"
+			}
 			if code, _, ok := validateLifecycleConfiguration(&cfg); ok ||
-				code != "InvalidArgument" {
-				t.Fatalf("case %d should fail InvalidArgument: ok=%v code=%s", i, ok, code)
+				code != want {
+				t.Fatalf("case %d should fail %s: ok=%v code=%s", i, want, ok, code)
 			}
 		}
 
@@ -867,7 +871,7 @@ func TestBucketListVersioningAndConfigInternalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/cfg-err?lifecycle",
-				`<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>-1</Days></Expiration></Rule></LifecycleConfiguration>`,
+				`<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status><Expiration><Days>-1</Days></Expiration></Rule></LifecycleConfiguration>`,
 				ownerHeaders,
 			),
 		)
@@ -882,7 +886,7 @@ func TestBucketListVersioningAndConfigInternalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPut,
 				"http://example.test/cfg-err?lifecycle",
-				`<LifecycleConfiguration><Rule><ID>r</ID><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>`,
+				`<LifecycleConfiguration><Rule><Filter/><ID>r</ID><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>`,
 				ownerHeaders,
 			),
 		)

@@ -115,6 +115,9 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 			return
 		}
 		document, ok := configs[id]
+		if c.query == "replication" && bucket.Replication != nil {
+			document, ok = bucket.Replication.Document, true
+		}
 		if !ok {
 			if c.query == "replication" {
 				backend.WriteError(w, 404, "ReplicationConfigurationNotFoundError", "The replication configuration was not found")
@@ -134,6 +137,7 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		return
 	}
 	var document string
+	var plan *backend.ReplicationPlan
 	if r.Method == http.MethodPut {
 		if c.query == "accelerate" && strings.Contains(name, ".") {
 			backend.WriteError(w, 400, "InvalidRequest", "S3 Transfer Acceleration is not supported for buckets with periods (.) in their names")
@@ -141,7 +145,7 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		}
 		var err *configurationError
 		if c.query == "replication" {
-			document, err = h.parseReplication(r, bucket)
+			plan, err = h.parseReplication(r, bucket)
 		} else {
 			document, err = c.parse(r, id)
 		}
@@ -150,7 +154,15 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 			return
 		}
 	}
-	switch h.backend.SetConfiguration(name, c.query, id, document) {
+	var storeErr error
+	if c.query == "replication" {
+		storeErr = h.backend.SetReplication(name, plan)
+	} else {
+		storeErr = h.backend.SetConfiguration(name, c.query, id, document)
+	}
+	switch storeErr {
+	case backend.ErrInvalidRequest:
+		backend.WriteError(w, 400, "InvalidRequest", "Versioning must be 'Enabled' on the bucket to apply a replication configuration")
 	case backend.ErrNoSuchConfiguration:
 		if c.query == "replication" {
 			w.WriteHeader(http.StatusNoContent)

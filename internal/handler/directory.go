@@ -184,10 +184,7 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, b *backe
 		backend.WriteError(w, 400, "InvalidRequest", "Invalid header: x-amz-create-session-mode")
 		return
 	}
-	encryption := backend.SSEAlgorithmAES256
-	if cfg := b.EncryptionConfiguration; cfg != nil && len(cfg.Rules) > 0 && cfg.Rules[0].ApplyServerSideEncryptionByDefault != nil {
-		encryption = cfg.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm
-	}
+	encryption := directoryEncryption(b)
 	if r.Header.Get(encryptionHeader) == "aws:kms" && encryption != "aws:kms" {
 		backend.WriteError(w, 400, "InvalidRequest", "Default Server Side Encryption of Bucket does not specify KMS but request header specifies KMS.")
 		return
@@ -335,6 +332,16 @@ func (h *Handler) handleDirectoryRequest(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	if r.Method == http.MethodPut || r.Method == http.MethodPost && q.Has("uploads") {
+		if v := r.Header.Get(encryptionHeader); v != "" && v != directoryEncryption(b) && (v == "AES256" || v == "aws:kms") {
+			label := func(algorithm string) string {
+				if algorithm == "aws:kms" {
+					return "SSE-KMS"
+				}
+				return algorithm
+			}
+			backend.WriteError(w, 400, "InvalidRequest", "Session was created with ServerSideEncryption as "+label(directoryEncryption(b))+" but request header specifies "+label(v)+".")
+			return true
+		}
 		if v := r.Header.Get("x-amz-storage-class"); v != "" && v != "EXPRESS_ONEZONE" {
 			backend.WriteError(w, 400, "InvalidStorageClass", "The storage class you specified is not valid")
 			return true
@@ -395,4 +402,12 @@ func directoryLifecycleError(r *http.Request, c *backend.LifecycleConfiguration)
 		}
 	}
 	return ""
+}
+
+func directoryEncryption(b *backend.Bucket) string {
+	encryption := backend.SSEAlgorithmAES256
+	if cfg := b.EncryptionConfiguration; cfg != nil && len(cfg.Rules) > 0 && cfg.Rules[0].ApplyServerSideEncryptionByDefault != nil {
+		encryption = cfg.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm
+	}
+	return encryption
 }

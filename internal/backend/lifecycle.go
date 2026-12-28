@@ -182,8 +182,8 @@ func lifecycleTransitionDueAt(
 	lastModified time.Time,
 	dayDuration time.Duration,
 ) (time.Time, bool) {
-	if transition.Days > 0 {
-		return lastModified.Add(time.Duration(transition.Days) * dayDuration), true
+	if transition.Days > 0 || transition.DaysSet {
+		return LifecycleDeadline(lastModified, transition.Days, dayDuration), true
 	}
 	if transition.Date == "" {
 		return time.Time{}, false
@@ -382,7 +382,7 @@ func dueNoncurrentTransitionStorageClass(
 	found := false
 
 	for _, transition := range transitions {
-		if transition.NoncurrentDays <= 0 || strings.TrimSpace(transition.StorageClass) == "" {
+		if transition.NoncurrentDays < 0 || !transition.DaysSet && transition.NoncurrentDays == 0 || strings.TrimSpace(transition.StorageClass) == "" {
 			continue
 		}
 		if transition.NewerNoncurrentVersions > 0 &&
@@ -390,7 +390,7 @@ func dueNoncurrentTransitionStorageClass(
 			continue
 		}
 
-		dueAt := lastModified.Add(time.Duration(transition.NoncurrentDays) * dayDuration)
+		dueAt := LifecycleDeadline(lastModified, transition.NoncurrentDays, dayDuration)
 		if dueAt.After(now) {
 			continue
 		}
@@ -498,6 +498,20 @@ func isLifecycleRuleEnabled(rule LifecycleRule) bool {
 	return rule.Status == LifecycleStatusEnabled
 }
 
+// LifecycleDeadline returns the first UTC midnight after the configured
+// number of days. Accelerated test clocks use continuous simulated days.
+func LifecycleDeadline(base time.Time, days int, dayDuration time.Duration) time.Time {
+	if dayDuration == 24*time.Hour {
+		return base.UTC().Truncate(24*time.Hour).AddDate(0, 0, days+1)
+	}
+	return base.Add(time.Duration(days) * dayDuration)
+}
+
+// LifecycleRuleMatchesObject is shared by execution and S3 response headers.
+func LifecycleRuleMatchesObject(rule LifecycleRule, key string, obj *Object) bool {
+	return lifecycleRuleMatchesObject(rule, key, obj)
+}
+
 func lifecycleRuleMatchesObject(rule LifecycleRule, key string, obj *Object) bool {
 	if obj == nil {
 		return false
@@ -513,7 +527,7 @@ func lifecycleRuleMatchesObject(rule LifecycleRule, key string, obj *Object) boo
 	if filter.Prefix != "" && !strings.HasPrefix(key, filter.Prefix) {
 		return false
 	}
-	if !lifecycleObjectSizeMatch(
+	if filter.GreaterThanSet && obj.Size == 0 || !lifecycleObjectSizeMatch(
 		obj.Size,
 		filter.ObjectSizeGreaterThan,
 		filter.ObjectSizeLessThan,
@@ -528,7 +542,7 @@ func lifecycleRuleMatchesObject(rule LifecycleRule, key string, obj *Object) boo
 		if filter.And.Prefix != "" && !strings.HasPrefix(key, filter.And.Prefix) {
 			return false
 		}
-		if !lifecycleObjectSizeMatch(
+		if filter.And.GreaterThanSet && obj.Size == 0 || !lifecycleObjectSizeMatch(
 			obj.Size,
 			filter.And.ObjectSizeGreaterThan,
 			filter.And.ObjectSizeLessThan,
@@ -571,7 +585,7 @@ func lifecycleExpirationDue(
 		return false
 	}
 	if expiration.Days > 0 {
-		return !lastModified.Add(time.Duration(expiration.Days) * dayDuration).After(now)
+		return !LifecycleDeadline(lastModified, expiration.Days, dayDuration).After(now)
 	}
 	if expiration.Date != "" {
 		date, err := parseLifecycleDate(expiration.Date)
@@ -591,7 +605,7 @@ func lifecycleNoncurrentExpirationDue(
 	if expiration == nil || expiration.NoncurrentDays <= 0 {
 		return false
 	}
-	return !lastModified.Add(time.Duration(expiration.NoncurrentDays) * dayDuration).After(now)
+	return !LifecycleDeadline(lastModified, expiration.NoncurrentDays, dayDuration).After(now)
 }
 
 func shouldDeleteExpiredObjectDeleteMarker(
@@ -622,9 +636,7 @@ func shouldDeleteExpiredObjectDeleteMarker(
 			return true
 		}
 		if expiration.Days > 0 {
-			if !currentDeleteMarker.LastModified.Add(
-				time.Duration(expiration.Days) * dayDuration,
-			).After(now) {
+			if !LifecycleDeadline(currentDeleteMarker.LastModified, expiration.Days, dayDuration).After(now) {
 				return true
 			}
 			continue
@@ -657,26 +669,35 @@ func (b *Backend) applyMultipartLifecycle(now time.Time, dayDuration time.Durati
 		if !ok || bucket.LifecycleConfiguration == nil {
 			continue
 		}
-		initiated, err := time.Parse(time.RFC3339, upload.Initiated)
-		if err != nil {
-			continue
-		}
-
-		for _, rule := range bucket.LifecycleConfiguration.Rules {
-			abort := rule.AbortIncompleteMultipartUpload
-			if !isLifecycleRuleEnabled(rule) || abort == nil || abort.DaysAfterInitiation <= 0 {
-				continue
-			}
-			if !lifecycleRuleMatchesUpload(rule, upload) {
-				continue
-			}
-			expireAt := initiated.Add(time.Duration(abort.DaysAfterInitiation) * dayDuration)
-			if !expireAt.After(now) {
-				delete(b.uploads, uploadID)
-				break
-			}
+		_, deadline := bucket.LifecycleConfiguration.UploadAbort(upload, dayDuration)
+		if !deadline.IsZero() && !deadline.After(now) {
+			delete(b.uploads, uploadID)
 		}
 	}
+}
+
+// UploadAbort returns the first scheduled abort and its rule ID.
+func (c *LifecycleConfiguration) UploadAbort(upload *MultipartUpload, dayDuration time.Duration) (string, time.Time) {
+	if c == nil || upload == nil {
+		return "", time.Time{}
+	}
+	initiated, err := time.Parse(time.RFC3339, upload.Initiated)
+	if err != nil {
+		return "", time.Time{}
+	}
+	var best time.Time
+	var id string
+	for _, r := range c.Rules {
+		a := r.AbortIncompleteMultipartUpload
+		if !isLifecycleRuleEnabled(r) || a == nil || a.DaysAfterInitiation <= 0 || !lifecycleRuleMatchesUpload(r, upload) {
+			continue
+		}
+		deadline := LifecycleDeadline(initiated, a.DaysAfterInitiation, dayDuration)
+		if best.IsZero() || deadline.Before(best) {
+			id, best = r.ID, deadline
+		}
+	}
+	return id, best
 }
 
 func lifecycleRuleMatchesUpload(rule LifecycleRule, upload *MultipartUpload) bool {
@@ -733,10 +754,10 @@ func transitionSizeAllowed(bucket *Bucket, rule LifecycleRule, obj *Object, clas
 		return true
 	}
 	if f := rule.Filter; f != nil {
-		if f.ObjectSizeGreaterThan != 0 || f.ObjectSizeLessThan != 0 {
+		if f.GreaterThanSet || f.ObjectSizeGreaterThan != 0 || f.ObjectSizeLessThan != 0 {
 			return true
 		}
-		if a := f.And; a != nil && (a.ObjectSizeGreaterThan != 0 || a.ObjectSizeLessThan != 0) {
+		if a := f.And; a != nil && (a.GreaterThanSet || a.ObjectSizeGreaterThan != 0 || a.ObjectSizeLessThan != 0) {
 			return true
 		}
 	}

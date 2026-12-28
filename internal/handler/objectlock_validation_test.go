@@ -104,14 +104,14 @@ func TestCreateMultipartObjectLockValidation(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"invalid mode FOO", "FOO", future, true, http.StatusBadRequest, "InvalidRequest"},
+		{"invalid mode FOO", "FOO", future, true, http.StatusBadRequest, "InvalidArgument"},
 		{
 			"mode without date",
 			backend.RetentionModeGovernance,
 			"",
 			false,
 			http.StatusBadRequest,
-			"InvalidRequest",
+			"InvalidArgument",
 		},
 		{
 			"unparsable date",

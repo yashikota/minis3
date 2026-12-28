@@ -92,6 +92,8 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	TargetBucket          string   `xml:"TargetBucket,omitempty"`
+	ComputedSHA256        string   `xml:"S3ComputedContentSHA256,omitempty"`
 	Method                string   `xml:"Method,omitempty"`
 	ResourceType          string   `xml:"ResourceType,omitempty"`
 	AnnotationName        string   `xml:"AnnotationName,omitempty"`
@@ -614,6 +616,7 @@ type UploadInfo struct {
 
 // ListPartsResult is the XML response for ListParts.
 type ListPartsResult struct {
+	EncodingType         string     `xml:"EncodingType,omitempty"`
 	ChecksumAlgorithm    string     `xml:"ChecksumAlgorithm,omitempty"`
 	ChecksumType         string     `xml:"ChecksumType,omitempty"`
 	XMLName              xml.Name   `xml:"ListPartsResult"`
@@ -800,23 +803,26 @@ type LifecycleRule struct {
 
 // LifecycleFilter specifies which objects the rule applies to.
 type LifecycleFilter struct {
-	Prefix                string              `xml:"Prefix,omitempty"`
-	Tag                   *Tag                `xml:"Tag,omitempty"`
-	And                   *LifecycleFilterAnd `xml:"And,omitempty"`
-	ObjectSizeGreaterThan int64               `xml:"ObjectSizeGreaterThan,omitempty"`
-	ObjectSizeLessThan    int64               `xml:"ObjectSizeLessThan,omitempty"`
+	PrefixSet, GreaterThanSet, LessThanSet bool                `xml:"-"`
+	Prefix                                 string              `xml:"Prefix,omitempty"`
+	Tag                                    *Tag                `xml:"Tag,omitempty"`
+	And                                    *LifecycleFilterAnd `xml:"And,omitempty"`
+	ObjectSizeGreaterThan                  int64               `xml:"ObjectSizeGreaterThan,omitempty"`
+	ObjectSizeLessThan                     int64               `xml:"ObjectSizeLessThan,omitempty"`
 }
 
 // LifecycleFilterAnd represents AND logic for filter conditions.
 type LifecycleFilterAnd struct {
-	Prefix                string `xml:"Prefix,omitempty"`
-	Tags                  []Tag  `xml:"Tag,omitempty"`
-	ObjectSizeGreaterThan int64  `xml:"ObjectSizeGreaterThan,omitempty"`
-	ObjectSizeLessThan    int64  `xml:"ObjectSizeLessThan,omitempty"`
+	PrefixSet, GreaterThanSet, LessThanSet bool   `xml:"-"`
+	Prefix                                 string `xml:"Prefix,omitempty"`
+	Tags                                   []Tag  `xml:"Tag,omitempty"`
+	ObjectSizeGreaterThan                  int64  `xml:"ObjectSizeGreaterThan,omitempty"`
+	ObjectSizeLessThan                     int64  `xml:"ObjectSizeLessThan,omitempty"`
 }
 
 // LifecycleExpiration defines when objects expire.
 type LifecycleExpiration struct {
+	MarkerSet                 bool   `xml:"-"`
 	Days                      int    `xml:"Days,omitempty"`
 	Date                      string `xml:"Date,omitempty"`
 	ExpiredObjectDeleteMarker bool   `xml:"ExpiredObjectDeleteMarker,omitempty"`
@@ -824,6 +830,7 @@ type LifecycleExpiration struct {
 
 // LifecycleTransition defines when objects transition to a different storage class.
 type LifecycleTransition struct {
+	DaysSet      bool   `xml:"-"`
 	Days         int    `xml:"Days,omitempty"`
 	Date         string `xml:"Date,omitempty"`
 	StorageClass string `xml:"StorageClass"`
@@ -831,13 +838,15 @@ type LifecycleTransition struct {
 
 // NoncurrentVersionExpiration defines when noncurrent versions expire.
 type NoncurrentVersionExpiration struct {
-	NoncurrentDays          int `xml:"NoncurrentDays,omitempty"`
-	NewerNoncurrentVersions int `xml:"NewerNoncurrentVersions,omitempty"`
+	NewerSet                bool `xml:"-"`
+	NoncurrentDays          int  `xml:"NoncurrentDays,omitempty"`
+	NewerNoncurrentVersions int  `xml:"NewerNoncurrentVersions,omitempty"`
 }
 
 // NoncurrentVersionTransition defines when noncurrent versions transition.
 type NoncurrentVersionTransition struct {
-	NoncurrentDays          int    `xml:"NoncurrentDays,omitempty"`
+	DaysSet, NewerSet       bool   `xml:"-"`
+	NoncurrentDays          int    `xml:"NoncurrentDays"`
 	StorageClass            string `xml:"StorageClass"`
 	NewerNoncurrentVersions int    `xml:"NewerNoncurrentVersions,omitempty"`
 }
@@ -883,6 +892,7 @@ const (
 
 // CORSConfiguration represents bucket CORS settings.
 type CORSConfiguration struct {
+	Unknown   []struct{} `xml:",any"`
 	XMLName   xml.Name   `xml:"CORSConfiguration"`
 	Xmlns     string     `xml:"xmlns,attr,omitempty"`
 	CORSRules []CORSRule `xml:"CORSRule"`
@@ -890,12 +900,13 @@ type CORSConfiguration struct {
 
 // CORSRule represents a single CORS rule.
 type CORSRule struct {
-	ID             string   `xml:"ID,omitempty"`
-	AllowedHeaders []string `xml:"AllowedHeader,omitempty"`
-	AllowedMethods []string `xml:"AllowedMethod"`
-	AllowedOrigins []string `xml:"AllowedOrigin"`
-	ExposeHeaders  []string `xml:"ExposeHeader,omitempty"`
-	MaxAgeSeconds  int      `xml:"MaxAgeSeconds,omitempty"`
+	Unknown        []struct{} `xml:",any"`
+	ID             string     `xml:"ID,omitempty"`
+	AllowedHeaders []string   `xml:"AllowedHeader,omitempty"`
+	AllowedMethods []string   `xml:"AllowedMethod"`
+	AllowedOrigins []string   `xml:"AllowedOrigin"`
+	ExposeHeaders  []string   `xml:"ExposeHeader,omitempty"`
+	MaxAgeSeconds  int        `xml:"MaxAgeSeconds,omitempty"`
 }
 
 // WebsiteConfiguration represents bucket static website hosting settings.
@@ -906,6 +917,26 @@ type WebsiteConfiguration struct {
 	ErrorDocument         *ErrorDocument         `xml:"ErrorDocument,omitempty"`
 	RedirectAllRequestsTo *RedirectAllRequestsTo `xml:"RedirectAllRequestsTo,omitempty"`
 	RoutingRules          []RoutingRule          `xml:"RoutingRules>RoutingRule,omitempty"`
+}
+
+// MarshalXML omits the RoutingRules container when no rules are configured.
+// The encoding/xml nested field tag otherwise emits an empty parent element.
+func (c WebsiteConfiguration) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	type rules struct {
+		Items []RoutingRule `xml:"RoutingRule"`
+	}
+	doc := struct {
+		XMLName               xml.Name               `xml:"WebsiteConfiguration"`
+		Xmlns                 string                 `xml:"xmlns,attr,omitempty"`
+		IndexDocument         *IndexDocument         `xml:",omitempty"`
+		ErrorDocument         *ErrorDocument         `xml:",omitempty"`
+		RedirectAllRequestsTo *RedirectAllRequestsTo `xml:",omitempty"`
+		RoutingRules          *rules                 `xml:",omitempty"`
+	}{Xmlns: c.Xmlns, IndexDocument: c.IndexDocument, ErrorDocument: c.ErrorDocument, RedirectAllRequestsTo: c.RedirectAllRequestsTo}
+	if len(c.RoutingRules) > 0 {
+		doc.RoutingRules = &rules{c.RoutingRules}
+	}
+	return e.Encode(doc)
 }
 
 // IndexDocument specifies the index document for the website.
@@ -932,17 +963,17 @@ type RoutingRule struct {
 
 // RoutingRuleCondition specifies when a routing rule applies.
 type RoutingRuleCondition struct {
-	HttpErrorCodeReturnedEquals string `xml:"HttpErrorCodeReturnedEquals,omitempty"`
+	HttpErrorCodeReturnedEquals *int   `xml:"HttpErrorCodeReturnedEquals,omitempty"`
 	KeyPrefixEquals             string `xml:"KeyPrefixEquals,omitempty"`
 }
 
 // RoutingRuleRedirect specifies where to redirect.
 type RoutingRuleRedirect struct {
-	HostName             string `xml:"HostName,omitempty"`
-	HttpRedirectCode     string `xml:"HttpRedirectCode,omitempty"`
-	Protocol             string `xml:"Protocol,omitempty"`
-	ReplaceKeyPrefixWith string `xml:"ReplaceKeyPrefixWith,omitempty"`
-	ReplaceKeyWith       string `xml:"ReplaceKeyWith,omitempty"`
+	HostName             *string `xml:"HostName,omitempty"`
+	HttpRedirectCode     *int    `xml:"HttpRedirectCode,omitempty"`
+	Protocol             string  `xml:"Protocol,omitempty"`
+	ReplaceKeyPrefixWith string  `xml:"ReplaceKeyPrefixWith,omitempty"`
+	ReplaceKeyWith       string  `xml:"ReplaceKeyWith,omitempty"`
 }
 
 // PublicAccessBlockConfiguration represents bucket public access block settings.

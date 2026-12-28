@@ -155,8 +155,8 @@ func TestValidateLifecycleConfiguration(t *testing.T) {
 			},
 		}
 		code, _, ok := validateLifecycleConfiguration(cfg)
-		if ok || code != "InvalidArgument" {
-			t.Fatalf("expected InvalidArgument, got ok=%v code=%q", ok, code)
+		if ok || code != "MalformedXML" {
+			t.Fatalf("expected MalformedXML, got ok=%v code=%q", ok, code)
 		}
 	})
 
@@ -176,8 +176,8 @@ func TestValidateLifecycleConfiguration(t *testing.T) {
 			},
 		}
 		code, _, ok := validateLifecycleConfiguration(cfg)
-		if ok || code != "InvalidArgument" {
-			t.Fatalf("expected InvalidArgument, got ok=%v code=%q", ok, code)
+		if ok || code != "MalformedXML" {
+			t.Fatalf("expected MalformedXML, got ok=%v code=%q", ok, code)
 		}
 	})
 
@@ -248,6 +248,7 @@ func TestValidateLifecycleConfiguration(t *testing.T) {
 				{
 					ID:     "rule1",
 					Status: backend.LifecycleStatusEnabled,
+					Filter: &backend.LifecycleFilter{},
 					NoncurrentVersionTransition: []backend.NoncurrentVersionTransition{
 						{
 							NoncurrentDays:          1,
@@ -263,4 +264,11 @@ func TestValidateLifecycleConfiguration(t *testing.T) {
 			t.Fatal("expected noncurrent transition configuration to be valid")
 		}
 	})
+}
+
+func validateLifecycleConfiguration(c *backend.LifecycleConfiguration) (string, string, bool) {
+	if err := lifecycleValidationError(c); err != nil {
+		return err.Code, err.Message, false
+	}
+	return "", "", true
 }

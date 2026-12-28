@@ -310,7 +310,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/mp-gap/u?uploadId=fake&partNumber=1",
+				"http://example.test/mp-gap/u?uploadId="+createMultipartUpload(t, h, "mp-gap", "u", map[string]string{"Authorization": authHeader("minis3-access-key")})+"&partNumber=1",
 				"p",
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
@@ -452,7 +452,7 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>`+partETag2+`</ETag><ChecksumSHA256>`+wPart2.Header().Get("x-amz-checksum-sha256")+`</ChecksumSHA256></Part></CompleteMultipartUpload>`,
 				map[string]string{
 					"Authorization":         authHeader("minis3-access-key"),
-					"x-amz-checksum-sha256": "wrong",
+					"x-amz-checksum-sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 				},
 			),
 		)
@@ -520,7 +520,8 @@ func TestCoverageGapMultipartBranches(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wUnknownAlgo, http.StatusOK)
+		requireStatus(t, wUnknownAlgo, http.StatusBadRequest)
+		requireS3ErrorCode(t, wUnknownAlgo, "InvalidRequest")
 
 		origComplete := h.hooks.completeMultipartUpload
 		h.hooks.completeMultipartUpload = func(*Handler, string, string, string, []backend.CompletePart, backend.CompletionCheck) (*backend.Object, error) {
@@ -1403,8 +1404,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wPutLoggingNoKey, http.StatusNotFound)
-		requireS3ErrorCode(t, wPutLoggingNoKey, "NoSuchKey")
+		requireStatus(t, wPutLoggingNoKey, http.StatusBadRequest)
+		requireS3ErrorCode(t, wPutLoggingNoKey, "InvalidTargetBucketForLogging")
 
 		h.hooks.putBucketLogging = func(*Handler, string, *backend.BucketLoggingStatus) error {
 			return errors.New("put logging boom")

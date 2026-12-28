@@ -412,6 +412,7 @@ func (b *Backend) PutObject(
 	applyDefaultRetention(bucket, obj)
 
 	addVersionToObject(bucket, key, obj)
+	b.replicateLocked(bucket, obj)
 
 	return snapshot(obj), nil
 }
@@ -594,7 +595,11 @@ func (b *Backend) DeleteObjectChecked(bucketName, key, versionId string, bypassG
 	}
 
 	// No versionId specified: create delete marker or physically delete
-	return snapshot(createDeleteMarkerUnlocked(bucket, key)), nil
+	result := createDeleteMarkerUnlocked(bucket, key)
+	if result.IsDeleteMarker {
+		b.replicateLocked(bucket, result.DeletedObject)
+	}
+	return snapshot(result), nil
 }
 
 // CopyObjectOptions contains options for CopyObject operation.
@@ -824,6 +829,7 @@ func (b *Backend) CopyObject(
 	applyDefaultRetention(dstBkt, obj)
 
 	addVersionToObject(dstBkt, dstKey, obj)
+	b.replicateLocked(dstBkt, obj)
 
 	return snapshot(obj), actualVersionId, nil
 }
@@ -961,6 +967,9 @@ func (b *Backend) DeleteObjects(
 		} else {
 			// No VersionId specified: create delete marker or physically delete
 			deleteResult := createDeleteMarkerUnlocked(bucket, obj.Key)
+			if deleteResult.IsDeleteMarker {
+				b.replicateLocked(bucket, deleteResult.DeletedObject)
+			}
 			if deleteResult != nil {
 				result.DeleteMarker = deleteResult.IsDeleteMarker
 				if deleteResult.IsDeleteMarker {
@@ -1154,6 +1163,20 @@ func (b *Backend) ListObjectsV2(
 		result.Objects = append(result.Objects, keyToObj[key])
 	}
 
+	// Directory listings also expose prefixes of active uploads, never their keys.
+	if bucket.DirectoryZone != "" && delimiter != "" {
+		for _, u := range b.uploads {
+			if u.Bucket != bucketName || !strings.HasPrefix(u.Key, prefix) {
+				continue
+			}
+			if i := strings.Index(u.Key[len(prefix):], delimiter); i >= 0 {
+				cp := u.Key[:len(prefix)+i+len(delimiter)]
+				if cp > marker {
+					commonPrefixSet[cp] = struct{}{}
+				}
+			}
+		}
+	}
 	commonPrefixes := make([]string, 0, len(commonPrefixSet))
 	for cp := range commonPrefixSet {
 		// Filter out common prefixes that are <= marker (already returned in previous page)
@@ -1365,6 +1388,7 @@ func (b *Backend) PutObjectTagging(
 		return "", err
 	}
 	obj.Tags = snapshot(tags)
+	b.syncReplicaTagsLocked(bucketName, obj)
 	return obj.VersionId, nil
 }
 
@@ -1380,6 +1404,7 @@ func (b *Backend) DeleteObjectTagging(bucketName, key, versionId string) (string
 		return "", err
 	}
 	obj.Tags = nil
+	b.syncReplicaTagsLocked(bucketName, obj)
 	return obj.VersionId, nil
 }
 

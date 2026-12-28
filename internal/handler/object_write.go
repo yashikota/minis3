@@ -152,7 +152,7 @@ func checkCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object,
 		}
 		msg = "The encryption parameters are not applicable to this object."
 	case digest == "":
-		msg = "The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object."
+		msg = missingCustomerKeyMessage
 	case digest != obj.SSECustomerKeyMD5:
 		if !write {
 			backend.WriteError(w, 403, "AccessDenied", "Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key.")
@@ -165,3 +165,5 @@ func checkCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object,
 	backend.WriteError(w, 400, "InvalidRequest", msg)
 	return true
 }
+
+const missingCustomerKeyMessage = "The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object."

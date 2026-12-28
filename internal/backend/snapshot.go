@@ -71,6 +71,7 @@ func cloneObject(o *Object) *Object {
 	c.RestoreExpiryDate = clonePointer(o.RestoreExpiryDate)
 	c.CloudTransitionedAt = clonePointer(o.CloudTransitionedAt)
 	c.Parts = slices.Clone(o.Parts)
+	c.Replicas = slices.Clone(o.Replicas)
 	return &c
 }
 
