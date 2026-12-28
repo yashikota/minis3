@@ -1,0 +1,180 @@
+package handler
+
+import (
+	"encoding/base64"
+	"encoding/xml"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/yashikota/minis3/internal/backend"
+)
+
+// Bucket configurations are replaced in full. The same descriptor drives
+// routing and IAM resolution so that a write never falls through to CreateBucket.
+type configuration struct {
+	query, root string
+	listRoot    string // empty for singletons
+}
+
+func configurationFor(q url.Values) (configuration, bool) {
+	for _, c := range []configuration{
+		{"metrics", "MetricsConfiguration", "ListMetricsConfigurationsResult"},
+		{"inventory", "InventoryConfiguration", "ListInventoryConfigurationsResult"},
+		{"analytics", "AnalyticsConfiguration", "ListBucketAnalyticsConfigurationsResult"},
+		{"intelligent-tiering", "IntelligentTieringConfiguration", "ListIntelligentTieringConfigurationsResult"},
+		{"abac", "AbacStatus", ""},
+		{"default-storage-class", "DefaultStorageClassConfiguration", ""},
+		{"notification", "NotificationConfiguration", ""},
+		{"accelerate", "AccelerateConfiguration", ""},
+	} {
+		if q.Has(c.query) {
+			return c, true
+		}
+	}
+	return configuration{}, false
+}
+
+func (c configuration) operation(method, id string) s3Operation {
+	operation, action := "Bucket"+c.root, c.root
+	switch c.query {
+	case "notification":
+		action = "BucketNotification"
+	case "abac":
+		operation, action = "BucketAbac", "BucketABAC"
+	case "default-storage-class":
+		operation, action = "BucketDefaultStorageClass", "BucketDefaultStorageClass"
+	}
+	switch method {
+	case http.MethodGet:
+		if c.listRoot != "" && id == "" {
+			return routerOp("ListBucket"+c.root+"s", "s3:Get"+c.root)
+		}
+		return routerOp("Get"+operation, "s3:Get"+action)
+	case http.MethodPut:
+		return routerOp("Put"+operation, "s3:Put"+action)
+	case http.MethodDelete:
+		if c.listRoot != "" {
+			return routerOp("DeleteBucket"+c.root, "s3:Put"+c.root)
+		}
+	}
+	return unauthorizedOp
+}
+
+func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, name string, c configuration) {
+	q := r.URL.Query()
+	id := q.Get("id")
+	if c.listRoot == "" {
+		id = ""
+	}
+	if c.operation(r.Method, id).Auth == authNone {
+		writeMethodNotAllowed(w)
+		return
+	}
+	bucket, ok := h.backend.GetBucket(name)
+	if !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	if c.query == "abac" || c.query == "default-storage-class" {
+		h.handleBucketSetting(w, r, bucket, c)
+		return
+	}
+	if r.Method == http.MethodGet {
+		configs := bucket.Configurations[c.query]
+		if c.listRoot != "" && id == "" {
+			c.list(w, configs, q)
+			return
+		}
+		document, ok := configs[id]
+		if !ok {
+			if c.listRoot != "" {
+				writeMissingConfiguration(w)
+				return
+			}
+			document = fmt.Sprintf(`<%s xmlns="%s"/>`, c.root, backend.S3Xmlns)
+		}
+		writeConfiguration(w, document)
+		return
+	}
+	if c.listRoot != "" && id == "" {
+		backend.WriteError(w, 400, "InvalidConfigurationId", "The specified configuration id is invalid.")
+		return
+	}
+	var document string
+	if r.Method == http.MethodPut {
+		if c.query == "accelerate" && strings.Contains(name, ".") {
+			backend.WriteError(w, 400, "InvalidRequest", "S3 Transfer Acceleration is not supported for buckets with periods (.) in their names")
+			return
+		}
+		var err *configurationError
+		document, err = c.parse(r, id)
+		if err != nil {
+			backend.WriteError(w, 400, err.code, err.message)
+			return
+		}
+	}
+	switch h.backend.SetConfiguration(name, c.query, id, document) {
+	case backend.ErrNoSuchConfiguration:
+		writeMissingConfiguration(w)
+	case backend.ErrTooManyConfigurations:
+		backend.WriteError(w, 400, "TooManyConfigurations", "The bucket already contains 1000 configurations.")
+	case backend.ErrBucketNotFound:
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+	case nil:
+		if c.listRoot == "" {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}
+}
+
+func writeMissingConfiguration(w http.ResponseWriter) {
+	backend.WriteError(w, 404, "NoSuchConfiguration", "The specified configuration does not exist.")
+}
+
+func writeConfiguration(w http.ResponseWriter, document string) {
+	w.Header().Set("Content-Type", "application/xml")
+	w.Header().Set("Content-Length", strconv.Itoa(len(xml.Header)+len(document)))
+	_, _ = w.Write([]byte(xml.Header + document))
+}
+
+func (c configuration) list(w http.ResponseWriter, configs map[string]string, q url.Values) {
+	token := q.Get("continuation-token")
+	ids := slices.Sorted(maps.Keys(configs))
+	var body strings.Builder
+	fmt.Fprintf(&body, `<%s xmlns="%s">`, c.listRoot, backend.S3Xmlns)
+	if token != "" {
+		data, err := base64.RawURLEncoding.DecodeString(token)
+		after, ok := strings.CutPrefix(string(data), c.query+":")
+		if err != nil || !ok || !validConfigurationID(after) {
+			backend.WriteError(w, 400, "MalformedContinuationToken", "The continuation-token you provided invalid.")
+			return
+		}
+		start, found := slices.BinarySearch(ids, after)
+		if found {
+			start++
+		}
+		ids = ids[start:]
+	}
+	if q.Has("continuation-token") {
+		fmt.Fprintf(&body, "<ContinuationToken>%s</ContinuationToken>", token)
+	}
+	const pageSize = 100
+	fmt.Fprintf(&body, "<IsTruncated>%t</IsTruncated>", len(ids) > pageSize)
+	if len(ids) > pageSize {
+		ids = ids[:pageSize]
+		next := base64.RawURLEncoding.EncodeToString([]byte(c.query + ":" + ids[pageSize-1]))
+		fmt.Fprintf(&body, "<NextContinuationToken>%s</NextContinuationToken>", next)
+	}
+	for _, id := range ids {
+		body.WriteString(configs[id])
+	}
+	fmt.Fprintf(&body, "</%s>", c.listRoot)
+	writeConfiguration(w, body.String())
+}

@@ -69,7 +69,7 @@ func TestCompleteMultipartUploadCorruptStoredETagIsInvalidPart(t *testing.T) {
 		string,
 		string,
 		string,
-		[]backend.CompletePart,
+		[]backend.CompletePart, backend.CompletionCheck,
 	) (*backend.Object, error) {
 		return nil, backend.ErrInvalidPart
 	}

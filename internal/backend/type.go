@@ -92,6 +92,17 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	TagKey                *string  `xml:"TagKey,omitempty"`
+	TagValue              *string  `xml:"TagValue,omitempty"`
+	Header                string   `xml:"Header,omitempty"`
+	AdditionalMessage     string   `xml:"additionalMessage,omitempty"`
+	ContentMD5            string   `xml:"Content-MD5,omitempty"`
+	ExpectedDigest        string   `xml:"ExpectedDigest,omitempty"`
+	CalculatedDigest      string   `xml:"CalculatedDigest,omitempty"`
+	PartNumber            int      `xml:"PartNumber,omitempty"`
+	ETag                  string   `xml:"ETag,omitempty"`
+	ProposedSize          *int64   `xml:"ProposedSize,omitempty"`
+	MinSizeAllowed        int      `xml:"MinSizeAllowed,omitempty"`
 	RangeRequested        string   `xml:"RangeRequested,omitempty"`
 	ActualObjectSize      *int64   `xml:"ActualObjectSize,omitempty"`
 	PartNumberRequested   int      `xml:"PartNumberRequested,omitempty"`
@@ -550,8 +561,8 @@ type ListMultipartUploadsResult struct {
 	Bucket             string         `xml:"Bucket"`
 	KeyMarker          string         `xml:"KeyMarker"`
 	UploadIdMarker     string         `xml:"UploadIdMarker"`
-	NextKeyMarker      string         `xml:"NextKeyMarker,omitempty"`
-	NextUploadIdMarker string         `xml:"NextUploadIdMarker,omitempty"`
+	NextKeyMarker      string         `xml:"NextKeyMarker"`
+	NextUploadIdMarker string         `xml:"NextUploadIdMarker"`
 	MaxUploads         int            `xml:"MaxUploads"`
 	IsTruncated        bool           `xml:"IsTruncated"`
 	Uploads            []UploadInfo   `xml:"Upload,omitempty"`
@@ -563,16 +574,20 @@ type ListMultipartUploadsResult struct {
 
 // UploadInfo represents an upload in ListMultipartUploads response.
 type UploadInfo struct {
-	Key          string `xml:"Key"`
-	UploadId     string `xml:"UploadId"`
-	Initiator    *Owner `xml:"Initiator"`
-	Owner        *Owner `xml:"Owner"`
-	StorageClass string `xml:"StorageClass"`
-	Initiated    string `xml:"Initiated"`
+	ChecksumAlgorithm string `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType      string `xml:"ChecksumType,omitempty"`
+	Key               string `xml:"Key"`
+	UploadId          string `xml:"UploadId"`
+	Initiator         *Owner `xml:"Initiator"`
+	Owner             *Owner `xml:"Owner"`
+	StorageClass      string `xml:"StorageClass"`
+	Initiated         string `xml:"Initiated"`
 }
 
 // ListPartsResult is the XML response for ListParts.
 type ListPartsResult struct {
+	ChecksumAlgorithm    string     `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType         string     `xml:"ChecksumType,omitempty"`
 	XMLName              xml.Name   `xml:"ListPartsResult"`
 	Xmlns                string     `xml:"xmlns,attr,omitempty"`
 	Bucket               string     `xml:"Bucket"`
@@ -582,7 +597,7 @@ type ListPartsResult struct {
 	Owner                *Owner     `xml:"Owner"`
 	StorageClass         string     `xml:"StorageClass"`
 	PartNumberMarker     int        `xml:"PartNumberMarker"`
-	NextPartNumberMarker int        `xml:"NextPartNumberMarker,omitempty"`
+	NextPartNumberMarker int        `xml:"NextPartNumberMarker"`
 	MaxParts             int        `xml:"MaxParts"`
 	IsTruncated          bool       `xml:"IsTruncated"`
 	Parts                []PartItem `xml:"Part,omitempty"`
@@ -652,6 +667,13 @@ const (
 
 // CopyPartResult is the XML response for UploadPartCopy.
 type CopyPartResult struct {
+	Xmlns             string `xml:"xmlns,attr,omitempty"`
+	ChecksumCRC32     string `xml:"ChecksumCRC32,omitempty"`
+	ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
+	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
+	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+
 	XMLName      xml.Name `xml:"CopyPartResult"`
 	ETag         string   `xml:"ETag"`
 	LastModified string   `xml:"LastModified"`

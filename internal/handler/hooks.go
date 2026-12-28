@@ -68,8 +68,7 @@ type handlerHooks struct {
 	restoreObject                      func(h *Handler, bucketName, key, versionID string, days int) (*backend.RestoreObjectResult, error)
 	createMultipartUpload              func(h *Handler, bucketName, key string, opts backend.CreateMultipartUploadOptions) (*backend.MultipartUpload, error)
 	uploadPart                         func(h *Handler, bucketName, key, uploadID string, partNumber int, data []byte) (*backend.PartInfo, error)
-	completeMultipartUpload            func(h *Handler, bucketName, key, uploadID string, parts []backend.CompletePart) (*backend.Object, error)
-	getObjectForMultipartCompletion    func(h *Handler, bucketName, key string) (*backend.Object, error)
+	completeMultipartUpload            func(h *Handler, bucketName, key, uploadID string, parts []backend.CompletePart, check backend.CompletionCheck) (*backend.Object, error)
 	getCompletedUploadObject           func(h *Handler, bucketName, key, uploadID string) (*backend.Object, bool)
 	abortMultipartUpload               func(h *Handler, bucketName, key, uploadID string) error
 	listMultipartUploads               func(h *Handler, bucketName string, opts backend.ListMultipartUploadsOptions) (*backend.ListMultipartUploadsInternalResult, error)
@@ -367,15 +366,9 @@ func defaultHooks() handlerHooks {
 		completeMultipartUpload: func(
 			h *Handler,
 			bucketName, key, uploadID string,
-			parts []backend.CompletePart,
+			parts []backend.CompletePart, check backend.CompletionCheck,
 		) (*backend.Object, error) {
-			return h.backend.CompleteMultipartUpload(bucketName, key, uploadID, parts)
-		},
-		getObjectForMultipartCompletion: func(
-			h *Handler,
-			bucketName, key string,
-		) (*backend.Object, error) {
-			return h.backend.GetObject(bucketName, key)
+			return h.backend.CompleteMultipartUploadChecked(bucketName, key, uploadID, parts, check)
 		},
 		getCompletedUploadObject: func(
 			h *Handler,

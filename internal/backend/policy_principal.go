@@ -27,9 +27,13 @@ type PolicyPrincipal struct {
 // to (the account of root-access-key).
 const iamAccountID = "123456789012"
 
+// DefaultAccountID is the local account used by the test credentials.
+const DefaultAccountID = "000000000000"
+
 // rootAccountIDs maps the access keys of the static "root" test identities to
 // their 12-digit account IDs. They match what IAM GetUser reports for them.
 var rootAccountIDs = map[string]string{
+	"test":               DefaultAccountID,
 	"root-access-key":    "123456789012",
 	"altroot-access-key": "210987654321",
 }

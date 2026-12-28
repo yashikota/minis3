@@ -53,6 +53,9 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	ABACEnabled             bool
+	DefaultStorageClass     string
+	Configurations          map[string]map[string]string // Validated XML by subresource and configuration ID
 	Name                    string
 	CreationDate            time.Time
 	OwnerAccessKey          string           // Access key of the bucket creator
@@ -559,6 +562,14 @@ func writeErrorResponse(w http.ResponseWriter, code int, resp ErrorResponse, xml
 	resp.RequestID = w.Header().Get("x-amz-request-id")
 	resp.HostId = w.Header().Get("x-amz-id-2")
 	switch resp.Code {
+	case "NoSuchCORSConfiguration":
+		resp.Message = "The CORS configuration does not exist"
+	case "NoSuchWebsiteConfiguration":
+		resp.Message = "The specified bucket does not have a website configuration"
+	case "NoSuchTagSet":
+		resp.Message = "The TagSet does not exist"
+	case "NoSuchPublicAccessBlockConfiguration":
+		resp.Message = "The public access block configuration was not found"
 	case "NoSuchBucket":
 		resp.Message = "The specified bucket does not exist"
 	case "NoSuchKey":

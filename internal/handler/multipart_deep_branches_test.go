@@ -132,7 +132,7 @@ func TestCompleteMultipartUploadAdditionalBranches(t *testing.T) {
 			newRequest(
 				http.MethodPost,
 				fmt.Sprintf("http://example.test/mp-gone/gone?uploadId=%s", uploadID),
-				`<CompleteMultipartUpload></CompleteMultipartUpload>`,
+				`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"x"</ETag></Part></CompleteMultipartUpload>`,
 				nil,
 			),
 		)

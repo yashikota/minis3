@@ -51,7 +51,7 @@ func TestHandleService(t *testing.T) {
 			http.MethodGet,
 			fmt.Sprintf(
 				"http://example.test/?prefix=svc&continuation-token=%s&max-buckets=1",
-				"svc-a",
+				pageToken("", "svc-a"),
 			),
 			"",
 			nil,

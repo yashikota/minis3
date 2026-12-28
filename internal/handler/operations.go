@@ -156,6 +156,9 @@ func resolveS3Operation(r *http.Request, key string) s3Operation {
 }
 
 func resolveBucketOperation(method string, query url.Values) s3Operation {
+	if c, ok := configurationFor(query); ok {
+		return c.operation(method, query.Get("id"))
+	}
 	if query.Has("acl") {
 		switch method {
 		case http.MethodGet:
