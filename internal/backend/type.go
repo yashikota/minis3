@@ -92,6 +92,7 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	QueryParameter             string `xml:"QueryParameter,omitempty"`
 	Region                     string `xml:"Region,omitempty"`
 	SignatureProvided          string `xml:"SignatureProvided,omitempty"`
 	HeadersNotSigned           string `xml:"HeadersNotSigned,omitempty"`
@@ -501,6 +502,7 @@ type MultipartUpload struct {
 	Initiated               string // RFC3339 formatted time
 	Parts                   map[int]*PartInfo
 	WebsiteRedirectLocation string
+	ContentTypeSet          bool
 	ContentType             string
 	Metadata                map[string]string
 	Tags                    map[string]string
