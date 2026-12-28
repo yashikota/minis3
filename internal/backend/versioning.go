@@ -74,6 +74,8 @@ const (
 	MFADeleteDisabled MFADeleteStatus = iota
 	// MFADeleteEnabled indicates MFA Delete is enabled.
 	MFADeleteEnabled
+	// MFADeleteExplicitlyDisabled distinguishes an explicit Disabled element from omission.
+	MFADeleteExplicitlyDisabled
 )
 
 // String returns the AWS API string representation.

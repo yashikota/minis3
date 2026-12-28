@@ -133,7 +133,7 @@ func (b *Backend) CreateGeneralBucket(name string, opts CreateBucketOptions) err
 	}
 	bucket := &Bucket{
 		Name: name, Location: opts.Location, OwnerAccessKey: opts.Owner, ObjectOwnership: opts.Ownership,
-		ACL: snapshot(opts.ACL), Tags: snapshot(opts.Tags), ObjectLockEnabled: opts.ObjectLock,
+		ACL: normalizeACL(opts.ACL), Tags: snapshot(opts.Tags), ObjectLockEnabled: opts.ObjectLock,
 		PublicAccessBlock: &PublicAccessBlockConfiguration{BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true},
 	}
 	if opts.LegacyPublicAccess {
@@ -1437,4 +1437,14 @@ func (b *Backend) DeletePublicAccessBlock(bucketName string) error {
 
 	bucket.PublicAccessBlock = nil
 	return nil
+}
+
+// RecordBucketConfigurationWrite updates the regional ListBuckets date.
+// The global (us-east-1) view always reports the original creation time.
+func (b *Backend) RecordBucketConfigurationWrite(name string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if bucket := b.buckets[name]; bucket != nil && now.After(bucket.CreationDate) && now.After(bucket.ConfigurationModified) {
+		bucket.ConfigurationModified = now
+	}
 }

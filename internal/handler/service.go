@@ -133,10 +133,21 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	endpoint, _ := signingScope(r)
+	includeRegion := query.Has("prefix") || query.Has("bucket-region") || query.Has("max-buckets") || query.Has("continuation-token")
 	for _, view := range views[startIdx:endIdx] {
+		var listedRegion string
+		if includeRegion {
+			listedRegion = bucketRegion(view.bucket.Location)
+		}
+		created := view.bucket.CreationDate
+		if endpoint != "" && endpoint != "us-east-1" && !view.bucket.ConfigurationModified.IsZero() {
+			created = view.bucket.ConfigurationModified
+		}
+
 		resp.Buckets = append(resp.Buckets, backend.BucketInfo{
 			Name:         view.name,
-			CreationDate: view.bucket.CreationDate.UTC().Truncate(time.Second).Format(s3Timestamp), BucketRegion: bucketRegion(view.bucket.Location), BucketArn: bucketARN(view.name),
+			CreationDate: created.UTC().Truncate(time.Second).Format(s3Timestamp), BucketRegion: listedRegion, BucketArn: bucketARN(view.name),
 		})
 	}
 

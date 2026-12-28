@@ -41,7 +41,9 @@ func validateXMLTags(w http.ResponseWriter, entries []bucketTag, creating, objec
 			e.Message = "The TagKey you have provided is invalid"
 		case strings.HasPrefix(strings.ToLower(k), "aws:"):
 			e.Message = "System tags cannot be added/updated by requester"
-			if object {
+			if !object && !creating && !strings.HasPrefix(k, "aws:") {
+				e.Message = `Invalid Tag. Tags cannot start with "aws:"(case insensitive) unless they are System Tags that start with "aws:"(case sensitive)`
+			} else if object {
 				e.Message = "Your TagKey cannot be prefixed with aws:"
 			} else if creating {
 				e.TagKey = nil

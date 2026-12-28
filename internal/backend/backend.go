@@ -57,6 +57,7 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	ConfigurationModified   time.Time // Last bucket-level configuration write, for regional listings.
 	Replication             *ReplicationPlan
 	Metadata                *BucketMetadata
 	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
