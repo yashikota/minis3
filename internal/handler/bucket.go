@@ -1920,16 +1920,7 @@ func (h *Handler) handleGetBucketTagging(
 	resp := backend.Tagging{
 		Xmlns: backend.S3Xmlns,
 	}
-	// Sort keys for deterministic output
-	keys := make([]string, 0, len(tags))
-	for k := range tags {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		resp.TagSet = append(resp.TagSet, backend.Tag{Key: k, Value: tags[k]})
-	}
-
+	resp.TagSet = sortedTags(tags)
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
 	output, err := h.hooks.xmlMarshal(resp)
@@ -3366,4 +3357,19 @@ func listedRestoreStatus(obj *backend.Object, requested bool) *backend.RestoreSt
 	return &backend.RestoreStatus{
 		RestoreExpiryDate: obj.RestoreExpiryDate.UTC().Format(s3Timestamp),
 	}
+}
+
+func sortedTags(tags map[string]string) []backend.Tag {
+	var result []backend.Tag
+	// Sort keys for deterministic output
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		result = append(result, backend.Tag{Key: k, Value: tags[k]})
+	}
+
+	return result
 }
