@@ -83,7 +83,7 @@ func TestPutChecksumVerification(t *testing.T) {
 		}{
 			{"good header", "hello", map[string]string{"x-amz-checksum-crc32": good}, ""},
 			{"bad header", "hello", map[string]string{"x-amz-checksum-crc32": bad}, "BadDigest"},
-			{"malformed", "hello", map[string]string{"x-amz-checksum-sha256": "!"}, "BadDigest"},
+			{"malformed", "hello", map[string]string{"x-amz-checksum-sha256": "!"}, "InvalidRequest"},
 			{"good trailer", chunked(good), map[string]string{"Content-Encoding": "aws-chunked"}, ""},
 			{
 				"bad trailer",

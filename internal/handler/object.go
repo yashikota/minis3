@@ -169,6 +169,10 @@ func setStorageAndEncryptionHeaders(w http.ResponseWriter, obj *backend.Object) 
 	if obj.StorageClass != "" && obj.StorageClass != "STANDARD" {
 		w.Header().Set("x-amz-storage-class", obj.StorageClass)
 	}
+	setEncryptionHeaders(w, obj)
+}
+
+func setEncryptionHeaders(w http.ResponseWriter, obj *backend.Object) {
 	if obj.ServerSideEncryption != "" {
 		w.Header().Set("x-amz-server-side-encryption", obj.ServerSideEncryption)
 	}
@@ -420,9 +424,6 @@ func validateSSECAccess(w http.ResponseWriter, r *http.Request, obj *backend.Obj
 
 // setChecksumResponseHeaders sets checksum-related response headers based on object's checksum data.
 func setChecksumResponseHeaders(w http.ResponseWriter, obj *backend.Object) {
-	if obj.ChecksumAlgorithm != "" {
-		w.Header().Set("x-amz-checksum-algorithm", obj.ChecksumAlgorithm)
-	}
 	if obj.ChecksumType != "" {
 		w.Header().Set("x-amz-checksum-type", obj.ChecksumType)
 	}
@@ -619,7 +620,7 @@ func evaluatePreconditions(
 	}
 
 	if ifNoneMatch != "" {
-		if matchesETag(ifNoneMatch, obj.ETag) {
+		if matchesETag(strings.TrimPrefix(ifNoneMatch, "W/"), obj.ETag) {
 			return true, http.StatusNotModified
 		}
 	} else if ifModifiedSince != "" {
@@ -656,7 +657,7 @@ func evaluateDeletePreconditions(
 		if strings.TrimSpace(ifMatch) != "*" {
 			if obj.IsDeleteMarker || !matchesETag(ifMatch, obj.ETag) {
 				return http.StatusPreconditionFailed, "PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold."
+					"At least one of the pre-conditions you specified did not hold"
 			}
 		}
 	}
@@ -667,7 +668,7 @@ func evaluateDeletePreconditions(
 		}
 		if !obj.LastModified.UTC().Truncate(time.Second).Equal(t.UTC().Truncate(time.Second)) {
 			return http.StatusPreconditionFailed, "PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold."
+				"At least one of the pre-conditions you specified did not hold"
 		}
 	}
 	if v := strings.TrimSpace(r.Header.Get("x-amz-if-match-size")); v != "" {
@@ -677,7 +678,7 @@ func evaluateDeletePreconditions(
 		}
 		if obj.Size != size {
 			return http.StatusPreconditionFailed, "PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold."
+				"At least one of the pre-conditions you specified did not hold"
 		}
 	}
 	return 0, "", ""
@@ -814,8 +815,7 @@ func parseRangeHeader(rangeHeader string, size int64) (int64, int64, error) {
 	return first, min(last, size-1), nil
 }
 
-// parseRangeDigits parses a non-empty run of ASCII digits, saturating at
-// math.MaxInt64 so huge positions still compare as past the end.
+// parseRangeDigits rejects non-decimal and overflowing positions as malformed.
 func parseRangeDigits(s string) (int64, bool) {
 	if s == "" {
 		return 0, false
@@ -827,8 +827,7 @@ func parseRangeDigits(s string) (int64, bool) {
 		}
 		d := int64(c - '0')
 		if n > (math.MaxInt64-d)/10 {
-			n = math.MaxInt64
-			continue
+			return 0, false
 		}
 		n = n*10 + d
 	}
@@ -837,6 +836,14 @@ func parseRangeDigits(s string) (int64, bool) {
 
 // handleObject handles object-level operations.
 func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketName, key string) {
+	query := r.URL.Query()
+	if query.Has("acl") && query.Has("tagging") {
+		backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
+			Code: "InvalidArgument", Message: "Conflicting query string parameters: acl, tagging",
+			ArgumentName: "ResourceType", ArgumentValue: new("acl"),
+		})
+		return
+	}
 	if containsUnreadableURIKeyRune(key) {
 		backend.WriteError(
 			w,
@@ -950,7 +957,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 	}
 
 	// Handle multipart upload operations
-	query := r.URL.Query()
 	if query.Has("uploadId") {
 		uploadId := query.Get("uploadId")
 		switch r.Method {
@@ -1045,6 +1051,11 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 		}
 
+		algorithm, code, msg := objectChecksumAlgorithm(r.Header, trailer)
+		if code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return
+		}
 		if code, msg := verifyChecksums(r.Header, trailer, data); code != "" {
 			backend.WriteError(w, http.StatusBadRequest, code, msg)
 			return
@@ -1074,7 +1085,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 					w,
 					http.StatusPreconditionFailed,
 					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
+					"At least one of the pre-conditions you specified did not hold",
 				)
 				return
 			}
@@ -1085,7 +1096,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 					w,
 					http.StatusPreconditionFailed,
 					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
+					"At least one of the pre-conditions you specified did not hold",
 				)
 				return
 			}
@@ -1168,36 +1179,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			opts.WebsiteRedirectLocation = redirect
 		}
 
-		// Extract Checksum Algorithm and checksum values
-		// AWS SDK v2 sends x-amz-sdk-checksum-algorithm (with "sdk"), S3 API uses x-amz-checksum-algorithm
-		checksumAlgo := r.Header.Get("x-amz-checksum-algorithm")
-		if checksumAlgo == "" {
-			checksumAlgo = r.Header.Get("x-amz-sdk-checksum-algorithm")
-		}
-		// Also infer from x-amz-trailer header (e.g. "x-amz-checksum-crc32c")
-		if checksumAlgo == "" {
-			if trailer := r.Header.Get("x-amz-trailer"); trailer != "" {
-				checksumAlgo = inferChecksumAlgorithmFromTrailer(trailer)
-			}
-		}
-		if checksumAlgo != "" {
-			opts.ChecksumAlgorithm = checksumAlgo
-		}
-		if v := r.Header.Get("x-amz-checksum-crc32"); v != "" {
-			opts.ChecksumCRC32 = v
-		}
-		if v := r.Header.Get("x-amz-checksum-crc32c"); v != "" {
-			opts.ChecksumCRC32C = v
-		}
-		if v := r.Header.Get("x-amz-checksum-crc64nvme"); v != "" {
-			opts.ChecksumCRC64NVME = v
-		}
-		if v := r.Header.Get("x-amz-checksum-sha1"); v != "" {
-			opts.ChecksumSHA1 = v
-		}
-		if v := r.Header.Get("x-amz-checksum-sha256"); v != "" {
-			opts.ChecksumSHA256 = v
-		}
+		opts.ChecksumAlgorithm = algorithm
 
 		requestOwner := h.requesterOwner(r)
 		bucketOwner := h.bucketOwner(bucketName)
@@ -1323,37 +1305,23 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if obj.VersionId != backend.NullVersionId {
 			w.Header().Set("x-amz-version-id", obj.VersionId)
 		}
-		// Return SSE headers
-		if obj.ServerSideEncryption != "" {
-			w.Header().Set("x-amz-server-side-encryption", obj.ServerSideEncryption)
-		}
-		if obj.SSEKMSKeyId != "" {
-			w.Header().Set("x-amz-server-side-encryption-aws-kms-key-id", obj.SSEKMSKeyId)
-		}
+		setEncryptionHeaders(w, obj)
 		h.setLifecycleExpirationHeader(w, bucketName, key, obj)
 		// Return checksum headers for PutObject response
 		setChecksumResponseHeaders(w, obj)
 		w.WriteHeader(http.StatusOK)
 
-	case http.MethodGet:
-		versionId := r.URL.Query().Get("versionId")
+	case http.MethodGet, http.MethodHead:
+		versionId := query.Get("versionId")
 
 		// Reject SSE write-headers on read operations
 		if r.Header.Get("x-amz-server-side-encryption") != "" {
 			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-				"x-amz-server-side-encryption header is not applicable to GET requests.")
+				"x-amz-server-side-encryption header is not supported for this operation.")
 			return
 		}
 
-		var obj *backend.Object
-		var err error
-
-		if versionId != "" {
-			obj, err = h.backend.GetObjectVersion(bucketName, key, versionId)
-		} else {
-			obj, err = h.backend.GetObject(bucketName, key)
-		}
-
+		obj, err := h.backend.GetObjectVersion(bucketName, key, versionId)
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotFound) {
 				backend.WriteError(
@@ -1410,7 +1378,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		// Archived objects require restore before GET.
 		// AWS returns 403 InvalidObjectState for GetObject on archived
 		// objects without a valid restore, regardless of read-through.
-		if isArchivedStorageClass(obj.StorageClass) && !isObjectRestored(obj) {
+		if r.Method == http.MethodGet && isArchivedStorageClass(obj.StorageClass) && !isObjectRestored(obj) {
 			if backend.CloudAllowReadThrough() {
 				restoreDays := backend.CloudReadThroughRestoreDays()
 				if restoreDays < 2 {
@@ -1439,24 +1407,46 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
-		// Check PartNumber validity before SSE-C access (invalid part takes priority)
-		if partNumberStr := r.URL.Query().Get("partNumber"); partNumberStr != "" {
-			if r.Header.Get("Range") != "" {
+		checksumMode := r.Header.Get("x-amz-checksum-mode")
+		if checksumMode != "" && !strings.EqualFold(checksumMode, "ENABLED") {
+			backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Value for x-amz-checksum-mode header is invalid.")
+			return
+		}
+		var part *backend.ObjectPart
+		var start int64
+		size := obj.Size
+		data := obj.Data
+		partial := query.Has("partNumber")
+		rangeHeader := r.Header.Get("Range")
+		if partial {
+			if rangeHeader != "" {
 				backend.WriteError(w, http.StatusBadRequest, "InvalidRequest",
-					"Cannot specify both Range header and partNumber query parameter.")
+					"Cannot specify both Range header and partNumber query parameter")
 				return
 			}
-			partNumber, parseErr := strconv.Atoi(partNumberStr)
-			if parseErr != nil || partNumber < 1 {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-					"Part number must be a positive integer.")
+			value := query.Get("partNumber")
+			partNumber, parseErr := strconv.Atoi(value)
+			if parseErr != nil || partNumber < 1 || partNumber > 10000 {
+				backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{
+					Code: "InvalidArgument", Message: "Part number must be an integer between 1 and 10000, inclusive",
+					ArgumentName: "partNumber", ArgumentValue: &value,
+				})
 				return
 			}
-			_, _, _, found := getPartData(obj, partNumber)
+			var found bool
+			data, size, part, found = getPartData(obj, partNumber)
 			if !found {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidPart",
-					"The requested part number is not valid.")
+				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
+					Code: "InvalidPartNumber", Message: "The requested partnumber is not satisfiable",
+					PartNumberRequested: partNumber, ActualPartCount: max(1, len(obj.Parts)),
+				})
 				return
+			}
+			for _, p := range obj.Parts {
+				if p.PartNumber == partNumber {
+					break
+				}
+				start += p.Size
 			}
 		}
 
@@ -1478,12 +1468,27 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 					w,
 					http.StatusPreconditionFailed,
 					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
+					"At least one of the pre-conditions you specified did not hold",
 				)
 				return
 			}
 			w.WriteHeader(condResult.StatusCode)
 			return
+		}
+
+		if rangeHeader != "" && ifRangeMatches(r, obj) {
+			first, last, rangeErr := parseRangeHeader(rangeHeader, obj.Size)
+			if errors.Is(rangeErr, backend.ErrInvalidRange) {
+				backend.WriteDetailedError(w, http.StatusRequestedRangeNotSatisfiable, backend.ErrorResponse{
+					Code: "InvalidRange", Message: "The requested range is not satisfiable",
+					RangeRequested: rangeHeader, ActualObjectSize: &obj.Size,
+				})
+				return
+			}
+			if rangeErr == nil {
+				start, size, partial = first, last-first+1, true
+				data = obj.Data[first : last+1]
+			}
 		}
 
 		// Set common headers
@@ -1494,11 +1499,13 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if obj.VersionId != backend.NullVersionId {
 			w.Header().Set("x-amz-version-id", obj.VersionId)
 		}
-		// Return checksum headers only when ChecksumMode is ENABLED and not a Range request.
-		// S3 does not return object-level checksums for range (partial) responses.
-		checksumMode := r.Header.Get("x-amz-checksum-mode")
-		if strings.EqualFold(checksumMode, "ENABLED") && r.Header.Get("Range") == "" {
-			setChecksumResponseHeaders(w, obj)
+		if checksumMode != "" {
+			switch {
+			case part != nil && obj.ChecksumType == "COMPOSITE":
+				setPartChecksumResponseHeaders(w, obj.ChecksumType, part)
+			case part == nil && (!partial || query.Has("partNumber")):
+				setChecksumResponseHeaders(w, obj)
+			}
 		}
 		// Set optional headers if present
 		if obj.CacheControl != "" {
@@ -1538,48 +1545,19 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			w.Header().Set("x-amz-tagging-count", fmt.Sprintf("%d", len(obj.Tags)))
 		}
 
-		// Set parts count header for multipart objects
-		if len(obj.Parts) > 0 {
-			w.Header().Set("x-amz-mp-parts-count", fmt.Sprintf("%d", len(obj.Parts)))
+		if len(obj.Parts) > 0 && query.Has("partNumber") {
+			w.Header().Set("x-amz-mp-parts-count", strconv.Itoa(len(obj.Parts)))
 		}
-
-		// Handle PartNumber query parameter
-		if partNumberStr := r.URL.Query().Get("partNumber"); partNumberStr != "" {
-			partNumber, _ := strconv.Atoi(partNumberStr)
-			partData, partSize, partInfo, _ := getPartData(obj, partNumber)
-			setPartChecksumResponseHeaders(w, obj.ChecksumType, partInfo)
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", partSize))
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		if partial {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+size-1, obj.Size))
 			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(partData)
-			return
+		} else {
+			w.WriteHeader(http.StatusOK)
 		}
-
-		// Handle Range request
-		rangeHeader := r.Header.Get("Range")
-		start, end, rangeErr := parseRangeHeader(rangeHeader, obj.Size)
-		if rangeHeader != "" && !errors.Is(rangeErr, errRangeIgnored) && ifRangeMatches(r, obj) {
-			if rangeErr != nil {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", obj.Size))
-				backend.WriteError(
-					w,
-					http.StatusRequestedRangeNotSatisfiable,
-					"InvalidRange",
-					"The requested range is not satisfiable.",
-				)
-				return
-			}
-
-			contentLength := end - start + 1
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, obj.Size))
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", contentLength))
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(obj.Data[start : end+1])
-			return
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
 		}
-
-		// Normal full object response
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
-		_, _ = w.Write(obj.Data)
 
 	case http.MethodDelete:
 		versionId := r.URL.Query().Get("versionId")
@@ -1660,162 +1638,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		w.WriteHeader(http.StatusNoContent)
 
-	case http.MethodHead:
-		versionId := r.URL.Query().Get("versionId")
-
-		// Reject SSE write-headers on read operations
-		if r.Header.Get("x-amz-server-side-encryption") != "" {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-				"x-amz-server-side-encryption header is not applicable to HEAD requests.")
-			return
-		}
-
-		var obj *backend.Object
-		var err error
-
-		if versionId != "" {
-			obj, err = h.backend.GetObjectVersion(bucketName, key, versionId)
-		} else {
-			obj, err = h.backend.GetObject(bucketName, key)
-		}
-
-		if err != nil {
-			if errors.Is(err, backend.ErrObjectNotFound) {
-				w.Header().Set("x-amz-delete-marker", "false")
-			}
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-
-		// Check if this is a DeleteMarker
-		if obj.IsDeleteMarker {
-			w.Header().Set("x-amz-delete-marker", "true")
-			if obj.VersionId != backend.NullVersionId {
-				w.Header().Set("x-amz-version-id", obj.VersionId)
-			}
-			if versionId != "" {
-				// AWS: HEAD on a delete marker version is 405.
-				w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-				w.WriteHeader(http.StatusMethodNotAllowed)
-				return
-			}
-			// Return 404 when latest version is a delete marker
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		// HEAD does not trigger read-through restore; it reflects current archive state.
-
-		// Validate SSE-C access
-		if validateSSECAccess(w, r, obj) {
-			return
-		}
-
-		// Evaluate conditional headers before returning metadata
-		condResult := evaluateConditionalHeaders(r, obj)
-		if condResult.ShouldReturn {
-			w.Header().Set("ETag", obj.ETag)
-			w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-			if obj.VersionId != backend.NullVersionId {
-				w.Header().Set("x-amz-version-id", obj.VersionId)
-			}
-			if condResult.StatusCode == http.StatusPreconditionFailed {
-				backend.WriteError(
-					w,
-					http.StatusPreconditionFailed,
-					"PreconditionFailed",
-					"At least one of the pre-conditions you specified did not hold.",
-				)
-				return
-			}
-			w.WriteHeader(condResult.StatusCode)
-			return
-		}
-
-		w.Header().Set("ETag", obj.ETag)
-		w.Header().Set("Content-Type", obj.ContentType)
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
-		w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
-		w.Header().Set("Accept-Ranges", "bytes")
-		if obj.VersionId != backend.NullVersionId {
-			w.Header().Set("x-amz-version-id", obj.VersionId)
-		}
-		// Return checksum headers only when ChecksumMode is ENABLED
-		checksumMode := r.Header.Get("x-amz-checksum-mode")
-		if strings.EqualFold(checksumMode, "ENABLED") {
-			setChecksumResponseHeaders(w, obj)
-		}
-		// Set optional headers if present
-		if obj.CacheControl != "" {
-			w.Header().Set("Cache-Control", obj.CacheControl)
-		}
-		if obj.Expires != nil {
-			w.Header().Set("Expires", obj.Expires.Format(http.TimeFormat))
-		}
-		if obj.ContentEncoding != "" {
-			w.Header().Set("Content-Encoding", obj.ContentEncoding)
-		}
-		if obj.ContentLanguage != "" {
-			w.Header().Set("Content-Language", obj.ContentLanguage)
-		}
-		if obj.ContentDisposition != "" {
-			w.Header().Set("Content-Disposition", obj.ContentDisposition)
-		}
-		// Set custom metadata headers
-		setMetadataHeaders(w, obj.Metadata)
-		// Set Object Lock headers
-		setObjectLockHeaders(w, obj)
-		// Set StorageClass and SSE headers
-		setStorageAndEncryptionHeaders(w, obj)
-		// Set x-amz-restore header for archived objects
-		setRestoreHeader(w, obj)
-		h.setLifecycleExpirationHeader(w, bucketName, key, obj)
-		// Set Website Redirect Location header
-		if obj.WebsiteRedirectLocation != "" {
-			w.Header().Set("x-amz-website-redirect-location", obj.WebsiteRedirectLocation)
-		}
-
-		// Set tagging count header
-		if len(obj.Tags) > 0 {
-			w.Header().Set("x-amz-tagging-count", fmt.Sprintf("%d", len(obj.Tags)))
-		}
-
-		// Set parts count header for multipart objects
-		if len(obj.Parts) > 0 {
-			w.Header().Set("x-amz-mp-parts-count", fmt.Sprintf("%d", len(obj.Parts)))
-		}
-
-		// Handle PartNumber query parameter
-		if partNumberStr := r.URL.Query().Get("partNumber"); partNumberStr != "" {
-			partNumber, err := strconv.Atoi(partNumberStr)
-			if err != nil || partNumber < 1 {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Part number must be a positive integer.",
-				)
-				return
-			}
-			_, partSize, partInfo, found := getPartData(obj, partNumber)
-			if !found {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidPart",
-					"The requested part number is not valid.",
-				)
-				return
-			}
-			setPartChecksumResponseHeaders(w, obj.ChecksumType, partInfo)
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", partSize))
-			w.WriteHeader(http.StatusPartialContent)
-			return
-		}
-
-		// Apply response header overrides from query parameters
-		applyResponseOverrides(w, r)
-		w.WriteHeader(http.StatusOK)
-
 	default:
 		backend.WriteError(
 			w,
@@ -1881,6 +1703,21 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+
+	if values, present := r.Header["Content-Md5"]; present && len(values) > 0 {
+		if code, msg := validateContentMD5(values[0], body); code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return
+		}
+	}
+	if _, code, msg := objectChecksumAlgorithm(r.Header, nil); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return
+	}
+	if code, msg := verifyChecksums(r.Header, nil, body); code != "" {
+		backend.WriteError(w, http.StatusBadRequest, code, msg)
+		return
+	}
 
 	var deleteReq backend.DeleteRequest
 	if err := xml.Unmarshal(body, &deleteReq); err != nil {
@@ -2009,7 +1846,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 				errMsg = "Access Denied"
 			} else if errors.Is(result.Error, backend.ErrPreconditionFailed) {
 				errCode = "PreconditionFailed"
-				errMsg = "At least one of the pre-conditions you specified did not hold."
+				errMsg = "At least one of the pre-conditions you specified did not hold"
 			}
 			resp.Errors = append(resp.Errors, backend.DeleteError{
 				Key:       result.Key,
@@ -2303,6 +2140,10 @@ func (h *Handler) handleCopyObject(
 
 	// Extract Checksum Algorithm
 	if checksumAlgo := r.Header.Get("x-amz-checksum-algorithm"); checksumAlgo != "" {
+		if !knownChecksum(checksumAlgo) {
+			backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", unsupportedChecksum)
+			return
+		}
 		opts.ChecksumAlgorithm = checksumAlgo
 	}
 
@@ -2446,8 +2287,9 @@ func (h *Handler) handleCopyObject(
 	setStorageAndEncryptionHeaders(w, obj)
 
 	resp := backend.CopyObjectResult{
-		ETag:         obj.ETag,
-		LastModified: obj.LastModified.Format(time.RFC3339),
+		GetObjectAttributesChecksum: objectChecksum(obj),
+		ETag:                        obj.ETag,
+		LastModified:                obj.LastModified.Format(time.RFC3339),
 	}
 
 	w.Header().Set("Content-Type", "application/xml")
@@ -2942,14 +2784,8 @@ func (h *Handler) handleGetObjectAttributes(
 	}
 
 	if requestedAttrs["Checksum"] {
-		resp.Checksum = &backend.GetObjectAttributesChecksum{
-			ChecksumType:      obj.ChecksumType,
-			ChecksumCRC32:     obj.ChecksumCRC32,
-			ChecksumCRC32C:    obj.ChecksumCRC32C,
-			ChecksumCRC64NVME: obj.ChecksumCRC64NVME,
-			ChecksumSHA1:      obj.ChecksumSHA1,
-			ChecksumSHA256:    obj.ChecksumSHA256,
-		}
+		checksum := objectChecksum(obj)
+		resp.Checksum = &checksum
 	}
 
 	if requestedAttrs["ObjectSize"] {
@@ -3094,4 +2930,54 @@ func (h *Handler) handleRestoreObject(
 	}
 
 	w.WriteHeader(result.StatusCode)
+}
+
+func objectChecksum(obj *backend.Object) backend.GetObjectAttributesChecksum {
+	return backend.GetObjectAttributesChecksum{
+		ChecksumType:      obj.ChecksumType,
+		ChecksumCRC32:     obj.ChecksumCRC32,
+		ChecksumCRC32C:    obj.ChecksumCRC32C,
+		ChecksumCRC64NVME: obj.ChecksumCRC64NVME,
+		ChecksumSHA1:      obj.ChecksumSHA1,
+		ChecksumSHA256:    obj.ChecksumSHA256,
+	}
+}
+
+const unsupportedChecksum = "Checksum algorithm provided is unsupported. Please try again with any of the valid types: [CRC32, CRC32C, CRC64NVME, MD5, SHA1, SHA256, SHA512, XXHASH128, XXHASH3, XXHASH64]"
+
+func knownChecksum(algorithm string) bool {
+	for _, check := range checksumHeaders {
+		if check.algorithm == algorithm {
+			return true
+		}
+	}
+	return false
+}
+
+func objectChecksumAlgorithm(header, trailer http.Header) (string, string, string) {
+	algorithm := header.Get("x-amz-sdk-checksum-algorithm")
+	if algorithm == "" {
+		algorithm = header.Get("x-amz-checksum-algorithm")
+	}
+	if algorithm == "" {
+		algorithm = inferChecksumAlgorithmFromTrailer(header.Get("x-amz-trailer"))
+	}
+	if algorithm != "" && !knownChecksum(algorithm) {
+		return "", "InvalidRequest", "Value for x-amz-sdk-checksum-algorithm header is invalid."
+	}
+	found := false
+	for _, check := range checksumHeaders {
+		if header.Get(check.header) == "" && trailer.Get(check.header) == "" {
+			continue
+		}
+		if found {
+			return "", "InvalidRequest", "Expecting a single x-amz-checksum- header. Multiple checksum Types are not allowed."
+		}
+		found = true
+		if algorithm != "" && algorithm != check.algorithm {
+			return "", "InvalidRequest", "Value for x-amz-sdk-checksum-algorithm header is invalid."
+		}
+		algorithm = check.algorithm
+	}
+	return algorithm, "", ""
 }

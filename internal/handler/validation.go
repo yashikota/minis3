@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,8 +35,7 @@ var checksumHeaders = []struct{ header, algorithm string }{
 }
 
 // verifyChecksums checks every x-amz-checksum-* value sent as a request header
-// or aws-chunked trailer against data. It returns BadDigest and a message, also
-// for a malformed value, or empty strings when all values match.
+// or aws-chunked trailer against data. Malformed digests are invalid requests.
 func verifyChecksums(header, trailer http.Header, data []byte) (string, string) {
 	for _, c := range checksumHeaders {
 		for _, h := range []http.Header{header, trailer} {
@@ -45,6 +45,11 @@ func verifyChecksums(header, trailer http.Header, data []byte) (string, string) 
 			}
 			computed, _ := backend.ComputeChecksumBase64(c.algorithm, data)
 			if computed != value {
+				decoded, err := base64.StdEncoding.DecodeString(value)
+				expected, _ := base64.StdEncoding.DecodeString(computed)
+				if err != nil || len(decoded) != len(expected) {
+					return "InvalidRequest", "Value for " + c.header + " header is invalid."
+				}
 				return "BadDigest", "The " + c.algorithm +
 					" you specified did not match the calculated checksum."
 			}
