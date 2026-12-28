@@ -89,6 +89,7 @@ type ObjectVersions struct {
 
 // Object represents an S3 object with its metadata and content
 type Object struct {
+	Annotations       map[string]Annotation
 	Key               string
 	VersionId         string // "null" for unversioned, generated ID for versioned
 	IsLatest          bool

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"hash/crc64"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -550,6 +551,7 @@ func (b *Backend) DeleteObjectVersion(
 
 // CopyObjectOptions contains options for CopyObject operation.
 type CopyObjectOptions struct {
+	ExcludeAnnotations bool
 	MetadataDirective  string            // "COPY" (default) or "REPLACE"
 	Metadata           map[string]string // Used when MetadataDirective is "REPLACE"
 	ContentType        string            // Used when MetadataDirective is "REPLACE"
@@ -748,6 +750,9 @@ func (b *Backend) CopyObject(
 		obj.WebsiteRedirectLocation = srcObj.WebsiteRedirectLocation
 	}
 
+	if !opts.ExcludeAnnotations {
+		obj.Annotations = maps.Clone(srcObj.Annotations)
+	}
 	obj.StorageClass = dstBkt.storageClass(opts.StorageClass)
 
 	// Encryption is a property of the destination, never inherited from the source.

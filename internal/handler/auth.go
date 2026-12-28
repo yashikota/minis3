@@ -145,16 +145,7 @@ func verifyAuthorizationHeaderV4(r *http.Request, auth, secretKey string) error 
 		canonicalURI = "/"
 	}
 
-	params := make([]string, 0)
-	query := r.URL.Query()
-	for key := range query {
-		values := query[key]
-		for _, value := range values {
-			params = append(params, awsQueryEscape(key)+"="+awsQueryEscape(value))
-		}
-	}
-	sort.Strings(params)
-	canonicalQueryString := strings.Join(params, "&")
+	canonicalQueryString := canonicalQuery(r.URL.Query())
 
 	// Build canonical headers (header names are case-insensitive per AWS spec).
 	// Normalize SignedHeaders to lowercase so mixed-case values like
@@ -454,17 +445,8 @@ func calculatePresignedSignatureV4(
 
 	// Build canonical query string (excluding X-Amz-Signature)
 	query := r.URL.Query()
-	params := make([]string, 0, len(query))
-	for key := range query {
-		if key != "X-Amz-Signature" {
-			values := query[key]
-			for _, value := range values {
-				params = append(params, awsQueryEscape(key)+"="+awsQueryEscape(value))
-			}
-		}
-	}
-	sort.Strings(params)
-	canonicalQueryString := strings.Join(params, "&")
+	query.Del("X-Amz-Signature")
+	canonicalQueryString := canonicalQuery(query)
 
 	// Build canonical headers (header names are case-insensitive per AWS spec).
 	// Normalize SignedHeaders to lowercase so mixed-case values like
@@ -600,6 +582,34 @@ func sha256Hash(data string) string {
 	h := sha256.New()
 	h.Write([]byte(data))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SigV4 sorts encoded names before values. Sorting joined pairs would put
+// "annotation-prefix=" ahead of "annotation=" because '-' precedes '='.
+func canonicalQuery(query url.Values) string {
+	type pair struct{ name, value string }
+	params := make([]pair, 0, len(query))
+	for key, values := range query {
+		for _, value := range values {
+			params = append(params, pair{awsQueryEscape(key), awsQueryEscape(value)})
+		}
+	}
+	sort.Slice(params, func(i, j int) bool {
+		if params[i].name != params[j].name {
+			return params[i].name < params[j].name
+		}
+		return params[i].value < params[j].value
+	})
+	var out strings.Builder
+	for i, p := range params {
+		if i > 0 {
+			out.WriteByte('&')
+		}
+		out.WriteString(p.name)
+		out.WriteByte('=')
+		out.WriteString(p.value)
+	}
+	return out.String()
 }
 
 func awsQueryEscape(s string) string {
