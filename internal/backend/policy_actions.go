@@ -176,6 +176,7 @@ var s3PolicyActions = func() map[string]struct{} {
 		"UpdateBucketMetadataAnnotationTableConfiguration",
 		"UpdateJobPriority",
 		"UpdateJobStatus",
+		"UpdateObjectEncryption",
 		"UpdateStorageLensGroup",
 	}
 	set := make(map[string]struct{}, len(names))

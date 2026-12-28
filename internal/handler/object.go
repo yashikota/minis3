@@ -879,6 +879,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		h.getUploadPart(w, r, bucketName, key)
 		return
 	}
+	if query.Has("encryption") && r.Method == http.MethodPut {
+		h.updateObjectEncryption(w, r, bucketName, key)
+		return
+	}
 	if isUnsupportedObjectSubresource(r.URL.Query()) {
 		writeNotImplemented(w)
 		return

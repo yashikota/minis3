@@ -302,6 +302,10 @@ func (h *Handler) handleDirectoryRequest(w http.ResponseWriter, r *http.Request,
 		}
 		return false
 	}
+	if q.Has("encryption") && r.Method == http.MethodPut {
+		backend.WriteError(w, 501, "NotImplemented", "This Put Encryption operation is not supported for S3 directory buckets.")
+		return true
+	}
 	if v := q.Get("versionId"); v != "" && v != "null" {
 		backend.WriteError(w, 400, "InvalidArgument", "Invalid version id specified")
 		return true

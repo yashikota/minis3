@@ -1394,3 +1394,6 @@ func initialObjectACL(owner *Owner, acl *AccessControlPolicy) *AccessControlPoli
 	}
 	return NewDefaultACLForOwner(owner)
 }
+
+// IsLocked reports whether retention or a legal hold prohibits changes without bypass.
+func (obj *Object) IsLocked() bool { return isObjectLocked(obj, false) }

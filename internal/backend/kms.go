@@ -15,6 +15,7 @@ type KMSRegistry struct {
 }
 
 type KMSKey struct {
+	Policy                                                                                 string `json:"-"`
 	AWSAccountId, KeyId, Arn, Description, KeyUsage, KeyState, KeySpec, KeyManager, Origin string
 	Enabled                                                                                bool
 	CreationDate                                                                           int64
@@ -47,9 +48,35 @@ func (k *KMSRegistry) create(scope, description, spec, usage, manager string) KM
 }
 
 func (k *KMSRegistry) Create(scope, description, spec, usage string) KMSKey {
+	return k.CreateWithPolicy(scope, description, spec, usage, "")
+}
+
+func (k *KMSRegistry) CreateWithPolicy(scope, description, spec, usage, policy string) KMSKey {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.create(scope, description, spec, usage, "CUSTOMER")
+	key := k.create(scope, description, spec, usage, "CUSTOMER")
+	key.Policy = policy
+	k.keys[key.Arn] = key
+	return key
+}
+
+func (k *KMSRegistry) SetPolicy(scope, id, policy string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	key, ok := k.lookup(scope, id)
+	if !ok {
+		return false
+	}
+	key.Policy = policy
+	k.keys[key.Arn] = key
+	return true
+}
+
+func (key KMSKey) ExplicitDeny(principal *PolicyPrincipal, action string) string {
+	if EvaluateBucketPolicy(key.Policy, PolicyEvalContext{Principal: principal, Action: action, Resource: key.Arn}) {
+		return fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %s with an explicit deny in a resource-based policy", principal.ARN, action, key.Arn)
+	}
+	return ""
 }
 
 func kmsARN(scope, id string) string {

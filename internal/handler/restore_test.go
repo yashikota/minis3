@@ -102,7 +102,7 @@ func TestHandleRestoreObject(t *testing.T) {
 }
 
 func TestGetObjectGlacierAutoRestore(t *testing.T) {
-	t.Parallel()
+	t.Setenv("MINIS3_CLOUD_ALLOW_READ_THROUGH", "true")
 	h, b := newTestHandler(t)
 	mustCreateBucket(t, b, "bucket")
 
