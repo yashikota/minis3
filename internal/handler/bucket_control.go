@@ -158,16 +158,25 @@ func decodePublicAccessBlock(body []byte) (backend.PublicAccessBlockConfiguratio
 		BlockPublicAcls, IgnorePublicAcls, BlockPublicPolicy, RestrictPublicBuckets []string
 		Unknown                                                                     []struct{} `xml:",any"`
 	}
-	if xml.Unmarshal(body, &doc) != nil || len(doc.Unknown) > 0 || len(doc.BlockPublicAcls) > 1 || len(doc.IgnorePublicAcls) > 1 || len(doc.BlockPublicPolicy) > 1 || len(doc.RestrictPublicBuckets) > 1 {
+	if xml.Unmarshal(body, &doc) != nil || len(doc.Unknown) > 0 || len(doc.BlockPublicAcls) > 1 ||
+		len(doc.IgnorePublicAcls) > 1 ||
+		len(doc.BlockPublicPolicy) > 1 ||
+		len(doc.RestrictPublicBuckets) > 1 {
 		return backend.PublicAccessBlockConfiguration{}, false
 	}
 	enabled := func(v []string) bool { return len(v) == 1 && strings.EqualFold(v[0], "true") }
-	return backend.PublicAccessBlockConfiguration{BlockPublicAcls: enabled(doc.BlockPublicAcls), IgnorePublicAcls: enabled(doc.IgnorePublicAcls), BlockPublicPolicy: enabled(doc.BlockPublicPolicy), RestrictPublicBuckets: enabled(doc.RestrictPublicBuckets)}, true
+	return backend.PublicAccessBlockConfiguration{
+		BlockPublicAcls:       enabled(doc.BlockPublicAcls),
+		IgnorePublicAcls:      enabled(doc.IgnorePublicAcls),
+		BlockPublicPolicy:     enabled(doc.BlockPublicPolicy),
+		RestrictPublicBuckets: enabled(doc.RestrictPublicBuckets),
+	}, true
 }
 
 func (h *Handler) validBucketScope(w http.ResponseWriter, r *http.Request, name string) bool {
 	region, service := signingScope(r)
-	if region == "" || service != "s3" || h.options.Ceph || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	if region == "" || service != "s3" || h.options.Ceph ||
+		(r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return true
 	}
 	bucket, ok := h.backend.GetBucket(name)
@@ -179,7 +188,19 @@ func (h *Handler) validBucketScope(w http.ResponseWriter, r *http.Request, name 
 	if r.Method == http.MethodHead {
 		w.WriteHeader(400)
 	} else {
-		backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: "AuthorizationHeaderMalformed", Region: want, Message: fmt.Sprintf("The authorization header is malformed; the region '%s' is wrong; expecting '%s'", region, want)})
+		backend.WriteDetailedError(
+			w,
+			400,
+			backend.ErrorResponse{
+				Code:   "AuthorizationHeaderMalformed",
+				Region: want,
+				Message: fmt.Sprintf(
+					"The authorization header is malformed; the region '%s' is wrong; expecting '%s'",
+					region,
+					want,
+				),
+			},
+		)
 	}
 	return false
 }

@@ -168,14 +168,17 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	endpoint, _ := signingScope(r)
-	includeRegion := query.Has("prefix") || query.Has("bucket-region") || query.Has("max-buckets") || query.Has("continuation-token")
+	includeRegion := query.Has("prefix") || query.Has("bucket-region") ||
+		query.Has("max-buckets") ||
+		query.Has("continuation-token")
 	for _, view := range views[startIdx:endIdx] {
 		var listedRegion string
 		if includeRegion {
 			listedRegion = bucketRegion(view.bucket.Location)
 		}
 		created := view.bucket.CreationDate
-		if endpoint != "" && endpoint != "us-east-1" && !view.bucket.ConfigurationModified.IsZero() {
+		if endpoint != "" && endpoint != "us-east-1" &&
+			!view.bucket.ConfigurationModified.IsZero() {
 			created = view.bucket.ConfigurationModified
 		}
 

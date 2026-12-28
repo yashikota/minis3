@@ -73,7 +73,7 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 		)
 		return
 	}
-	if validateSSECAccess(w, r, obj) {
+	if h.validateSSECAccess(w, r, obj) {
 		return
 	}
 	if part == nil {

@@ -23,3 +23,36 @@ func TestBucketDefaultsAreScopedToServer(t *testing.T) {
 		}
 	}
 }
+
+func TestListEncodingConventions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ceph bool
+		want string
+	}{{true, "a%20b%2B/"}, {false, "a+b%2B/"}} {
+		h := NewWithOptions(backend.New(), Options{Ceph: tc.ceph})
+		if got := h.listEncode("a b+/"); got != tc.want {
+			t.Errorf("Ceph=%t got %q, expected %q", tc.ceph, got, tc.want)
+		}
+	}
+}
+
+func TestHeadMissingObjectMarkerHeader(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ceph bool
+		want string
+	}{{false, ""}, {true, "false"}} {
+		b := backend.New()
+		h := NewWithOptions(b, Options{Ceph: tc.ceph})
+		mustCreateBucket(t, b, "missing-key")
+		w := doRequest(
+			h,
+			newRequest("HEAD", "http://localhost/missing-key/no-such-object", "", nil),
+		)
+		requireStatus(t, w, 404)
+		if got := w.Header().Get("x-amz-delete-marker"); got != tc.want {
+			t.Fatalf("Ceph=%t header=%q want %q", tc.ceph, got, tc.want)
+		}
+	}
+}

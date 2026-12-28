@@ -303,7 +303,7 @@ func TestObjectErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodPut,
-				"http://example.test/obj/k?tagging&versionId=missing",
+				"http://example.test/obj/k?tagging&versionId="+backend.GenerateVersionId(),
 				payload,
 				nil,
 			),
@@ -314,7 +314,7 @@ func TestObjectErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/obj/k?tagging&versionId=missing",
+				"http://example.test/obj/k?tagging&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
@@ -325,7 +325,7 @@ func TestObjectErrorBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodDelete,
-				"http://example.test/obj/k?tagging&versionId=missing",
+				"http://example.test/obj/k?tagging&versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),

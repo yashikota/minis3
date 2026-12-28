@@ -19,7 +19,9 @@ from pathlib import Path
 # Tests whose ID holds one of these move gigabytes through an in-memory server.
 SKIPPED_IDS = ("5-gib",)
 SERVER_MEMORY_BYTES = 4 << 30
-TEST_TIMEOUT_SECONDS = 180
+# Negative-delivery checks can include several consecutive 60s waits.
+BEHAVIORAL_BUDGET_SECONDS = 240
+TEST_TIMEOUT_SECONDS = 300
 # Exit codes of `fidelity-tests-runner run`.
 VERDICTS = {0: "passed", 11: "failed", 12: "error"}
 
@@ -38,10 +40,34 @@ def wait_for(port):
     raise RuntimeError(f"minis3 did not listen on port {port}")
 
 
+def behavioral_args(row):
+    if row["kind"] != "behavioral":
+        return []
+    args = ["--s3-website-url", "https://{host}:{port}/.website/{bucket}"]
+    if "timing:real-time" not in row["labels"]:
+        args.extend(["--timeout", str(BEHAVIORAL_BUDGET_SECONDS)])
+    return args
+
+
+def local_certificate(directory):
+    """Trust only this run's loopback certificate. Never publish its private key."""
+    cert, key = Path(directory) / "cert.pem", Path(directory) / "key.pem"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-sha256", "-days", "2", "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign",
+        "-keyout", str(key), "-out", str(cert),
+    ], check=True, stderr=subprocess.PIPE)
+    return cert, key
+
+
 def run_test(args, row, ports):
     port = ports.get()
     server = subprocess.Popen(
-        [args.minis3, "-port", str(port)],
+        [args.minis3, "-port", str(port), "-tls-allow-http",
+         "-tls-cert", str(args.cert), "-tls-key", str(args.key)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         preexec_fn=limit_memory,
@@ -54,9 +80,10 @@ def run_test(args, row, ports):
                 code = subprocess.run(
                     [
                         args.runner, "run", row["path"],
-                        "--endpoint", f"http://127.0.0.1:{port}",
+                        "--endpoint", f"https://127.0.0.1:{port}",
+                        "--ca-bundle", str(args.cert),
+                        *behavioral_args(row),
                         "--auth", "off",
-                        "--s3-website-url", "http://{host}:{port}/.website/{bucket}",
                         "--emulator-home", home,
                         "--report", str(report),
                     ],
@@ -103,8 +130,10 @@ def main():
     ports = queue.Queue()
     for i in range(args.workers):
         ports.put(19100 + i)
-    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-        results = list(pool.map(lambda row: run_test(args, row, ports), rows))
+    with tempfile.TemporaryDirectory() as directory:
+        args.cert, args.key = local_certificate(directory)
+        with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+            results = list(pool.map(lambda row: run_test(args, row, ports), rows))
 
     verdicts = {row["id"]: verdict for row, (verdict, _) in zip(rows, results)}
     counts = {name: 0 for name in (*VERDICTS.values(), "timeout", "not_scored")}
