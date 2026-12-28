@@ -2,6 +2,7 @@ package backend
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -944,19 +945,6 @@ func (b *Backend) GetBucketLogging(bucketName string) (*BucketLoggingStatus, err
 		return &BucketLoggingStatus{Xmlns: S3Xmlns}, nil
 	}
 	resp := *snapshot(bucket.LoggingConfiguration)
-	if resp.LoggingEnabled != nil {
-		if resp.LoggingEnabled.TargetObjectKeyFormat == nil {
-			resp.LoggingEnabled.TargetObjectKeyFormat = &TargetObjectKeyFormat{
-				SimplePrefix: &SimplePrefix{},
-			}
-		}
-		if resp.LoggingEnabled.LoggingType == "" {
-			resp.LoggingEnabled.LoggingType = BucketLoggingTypeStandard
-		}
-		if resp.LoggingEnabled.ObjectRollTime <= 0 {
-			resp.LoggingEnabled.ObjectRollTime = DefaultObjectRollTime
-		}
-	}
 	resp.Xmlns = S3Xmlns
 	return &resp, nil
 }
@@ -976,45 +964,11 @@ func (b *Backend) PutBucketLogging(bucketName string, status *BucketLoggingStatu
 		bucket.LoggingObjectKey = ""
 		return nil
 	}
-	target, ok := b.buckets[status.LoggingEnabled.TargetBucket]
-	if !ok {
+	if _, ok := b.buckets[status.LoggingEnabled.TargetBucket]; !ok {
 		return ErrObjectNotFound
 	}
-	if target.Name == bucket.Name {
-		return ErrInvalidRequest
-	}
-	if target.LoggingConfiguration != nil {
-		return ErrInvalidRequest
-	}
-	if target.EncryptionConfiguration != nil {
-		return ErrInvalidRequest
-	}
-	if target.RequestPaymentPayer == RequestPayerRequester {
-		return ErrInvalidRequest
-	}
-	next := &BucketLoggingStatus{
-		LoggingEnabled: &LoggingEnabled{
-			TargetBucket:     status.LoggingEnabled.TargetBucket,
-			TargetPrefix:     status.LoggingEnabled.TargetPrefix,
-			LoggingType:      status.LoggingEnabled.LoggingType,
-			ObjectRollTime:   status.LoggingEnabled.ObjectRollTime,
-			RecordsBatchSize: status.LoggingEnabled.RecordsBatchSize,
-			Filter:           snapshot(status.LoggingEnabled.Filter),
-			// TargetGrants are accepted in requests but not persisted.
-			TargetObjectKeyFormat: snapshot(status.LoggingEnabled.TargetObjectKeyFormat),
-		},
-	}
-	if next.LoggingEnabled.TargetObjectKeyFormat == nil {
-		next.LoggingEnabled.TargetObjectKeyFormat = &TargetObjectKeyFormat{
-			SimplePrefix: &SimplePrefix{},
-		}
-	}
-	if next.LoggingEnabled.LoggingType == "" {
-		next.LoggingEnabled.LoggingType = BucketLoggingTypeStandard
-	}
-	if next.LoggingEnabled.ObjectRollTime <= 0 {
-		next.LoggingEnabled.ObjectRollTime = DefaultObjectRollTime
-	}
+	// Keep the submitted configuration. Defaults are applied at delivery only.
+	next := snapshot(status)
 	changed := !bucketLoggingConfigEqual(bucket.LoggingConfiguration, next)
 	bucket.LoggingConfiguration = next
 	if changed || bucket.LoggingConfigModifiedAt.IsZero() {
@@ -1073,7 +1027,7 @@ func bucketLoggingConfigEqual(a, b *BucketLoggingStatus) bool {
 	if aRoll != bRoll || ae.RecordsBatchSize != be.RecordsBatchSize {
 		return false
 	}
-	if !bucketLoggingFilterEqual(ae.Filter, be.Filter) {
+	if !reflect.DeepEqual(ae.TargetGrants, be.TargetGrants) || !bucketLoggingFilterEqual(ae.Filter, be.Filter) {
 		return false
 	}
 	return bucketLogKeyFormatEqual(ae.TargetObjectKeyFormat, be.TargetObjectKeyFormat)

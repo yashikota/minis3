@@ -2342,65 +2342,15 @@ func (h *Handler) handlePutBucketLogging(
 		return
 	}
 	var status backend.BucketLoggingStatus
-	if len(body) > 0 {
-		if err := xml.Unmarshal(body, &status); err != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"MalformedXML",
-				"The XML you provided was not well-formed or did not validate against our published schema.",
-			)
-			return
-		}
+	if !checkContentMD5(w, r, body) {
+		return
 	}
-	if status.LoggingEnabled != nil {
-		resolvedTargetBucket := h.resolveLoggingTargetBucketName(
-			extractAccessKey(r),
-			status.LoggingEnabled.TargetBucket,
-		)
-		if resolvedTargetBucket == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid bucket logging configuration.",
-			)
-			return
-		}
-		status.LoggingEnabled.TargetBucket = resolvedTargetBucket
-
-		if format := status.LoggingEnabled.TargetObjectKeyFormat; format != nil &&
-			format.PartitionedPrefix != nil {
-			src := format.PartitionedPrefix.PartitionDateSource
-			if src != "" && src != "DeliveryTime" && src != "EventTime" {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"MalformedXML",
-					"The XML you provided was not well-formed or did not validate against our published schema.",
-				)
-				return
-			}
-		}
-
-		allowed, errCode := h.bucketLoggingTargetAllowed(
-			bucketName,
-			resolvedTargetBucket,
-			status.LoggingEnabled.TargetPrefix,
-		)
-		if !allowed {
-			if errCode == "NoSuchKey" {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
-			} else {
-				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			}
-			return
-		}
+	if xml.Unmarshal(body, &status) != nil {
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
+		return
+	}
+	if status.LoggingEnabled != nil && !h.validateLoggingDestination(w, sourceBucket, status.LoggingEnabled) {
+		return
 	}
 	if err := h.hooks.putBucketLogging(h, bucketName, &status); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -2411,12 +2361,11 @@ func (h *Handler) handlePutBucketLogging(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrObjectNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
+			var target string
+			if status.LoggingEnabled != nil {
+				target = status.LoggingEnabled.TargetBucket
+			}
+			missingLoggingTarget(w, target)
 		} else if errors.Is(err, backend.ErrInvalidRequest) {
 			backend.WriteError(
 				w,
@@ -2571,7 +2520,7 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 		return false, "NoSuchKey"
 	}
 
-	if strings.TrimSpace(targetBucket.Policy) == "" {
+	if targetBucket.RequestPaymentPayer == backend.RequestPayerRequester {
 		return false, "AccessDenied"
 	}
 
@@ -2586,7 +2535,8 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 			"aws:sourceaccount": {sourceAccount},
 		},
 	}
-	if backend.EvaluateBucketPolicyAccess(targetBucket.Policy, ctx) != backend.PolicyEffectAllow {
+	effect := backend.EvaluateBucketPolicyAccess(targetBucket.Policy, ctx)
+	if effect == backend.PolicyEffectDeny || effect != backend.PolicyEffectAllow && !permitsLogDelivery(targetBucket) {
 		return false, "AccessDenied"
 	}
 	return true, ""

@@ -56,6 +56,7 @@ type serverAccessLogBatch struct {
 	RecordsBatchSize int
 	Filter           *backend.LoggingFilter
 	ObjectKeyFormat  *backend.TargetObjectKeyFormat
+	TargetGrants     *backend.TargetGrants
 	FirstEventAt     time.Time
 	Entries          []serverAccessLogEntry
 }
@@ -679,11 +680,17 @@ func (h *Handler) emitServerAccessLog(
 	if objectKeyFormat.PartitionedPrefix != nil {
 		formatKey = "partitioned:" + objectKeyFormat.PartitionedPrefix.PartitionDateSource
 	}
+	// Keep grants isolated per source and configuration revision.
+	grantsKey := ""
+	if logging.LoggingEnabled.TargetGrants != nil {
+		grantsKey = bucketName + ":" + sourceBucket.LoggingConfigModifiedAt.Format(time.RFC3339Nano)
+	}
 	batchKey := strings.Join(
 		[]string{
 			targetBucket,
 			prefix,
 			formatKey,
+			grantsKey,
 			loggingType,
 			strconv.Itoa(int(loggingRollInterval(logging.LoggingEnabled) / time.Second)),
 			strconv.Itoa(logging.LoggingEnabled.RecordsBatchSize),
@@ -704,6 +711,7 @@ func (h *Handler) emitServerAccessLog(
 			RecordsBatchSize: logging.LoggingEnabled.RecordsBatchSize,
 			Filter:           logging.LoggingEnabled.Filter,
 			ObjectKeyFormat:  objectKeyFormat,
+			TargetGrants:     logging.LoggingEnabled.TargetGrants,
 			FirstEventAt:     now,
 		}
 		h.pendingLogBatches[batchKey] = batch
@@ -868,6 +876,19 @@ func (h *Handler) flushServerAccessLogBatch(
 		body.WriteString(entry.Line)
 		body.WriteByte('\n')
 	}
+	owner := h.bucketOwner(batch.TargetBucket)
+	var acl *backend.AccessControlPolicy
+	if batch.TargetGrants != nil {
+		target, ok := h.backend.GetBucket(batch.TargetBucket)
+		if !ok || target.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
+			return "", errLogFlushAccessDenied
+		}
+		acl = backend.NewDefaultACLForOwner(owner)
+		acl.AccessControlList.Grants = append(acl.AccessControlList.Grants, batch.TargetGrants.Grants...)
+		if target.PublicAccessBlock != nil && target.PublicAccessBlock.BlockPublicAcls && isPublicACL(acl) {
+			return "", errLogFlushAccessDenied
+		}
+	}
 	_, err := h.hooks.putObjectForLogging(
 		h,
 		batch.TargetBucket,
@@ -875,7 +896,7 @@ func (h *Handler) flushServerAccessLogBatch(
 		[]byte(body.String()),
 		backend.PutObjectOptions{
 			ContentType: "text/plain",
-			Owner:       h.bucketOwner(batch.TargetBucket),
+			Owner:       owner, ACL: acl,
 		},
 	)
 	if err != nil {
