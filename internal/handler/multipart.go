@@ -330,6 +330,7 @@ func (h *Handler) handleCreateMultipartUpload(
 		return
 	}
 
+	h.setUploadAbortHeaders(w, bucketName, upload)
 	resp := backend.InitiateMultipartUploadResult{
 		Xmlns:             backend.S3Xmlns,
 		Bucket:            bucketName,
@@ -340,7 +341,6 @@ func (h *Handler) handleCreateMultipartUpload(
 	}
 
 	setUploadEncryptionHeaders(w, upload)
-	h.setUploadAbortHeaders(w, upload)
 	if upload.ChecksumAlgorithm != "" {
 		w.Header().Set("x-amz-checksum-algorithm", upload.ChecksumAlgorithm)
 	}
@@ -587,6 +587,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 	}
 	location := scheme + "://" + r.Host + "/" + bucketName + "/" + url.QueryEscape(key)
 
+	h.setLifecycleExpirationHeader(w, bucketName, key, obj)
 	resp := backend.CompleteMultipartUploadResult{
 		Xmlns:             backend.S3Xmlns,
 		Location:          location,
@@ -819,7 +820,7 @@ func (h *Handler) handleListParts(
 	if maxParts == 0 {
 		result = &backend.ListPartsInternalResult{}
 	}
-	h.setUploadAbortHeaders(w, upload)
+	h.setUploadAbortHeaders(w, bucketName, upload)
 	encoding := ""
 	if strings.EqualFold(query.Get("encoding-type"), "url") {
 		encoding = "url"
@@ -1256,6 +1257,16 @@ func applyCompleteChecksums(
 	return nil
 }
 
+func (h *Handler) setUploadAbortHeaders(w http.ResponseWriter, bucketName string, upload *backend.MultipartUpload) {
+	cfg, err := h.backend.GetBucketLifecycleConfiguration(bucketName)
+	if err != nil {
+		return
+	}
+	if id, deadline := cfg.UploadAbort(upload, 24*time.Hour); id != "" {
+		w.Header().Set("x-amz-abort-date", deadline.Format(http.TimeFormat))
+		w.Header().Set("x-amz-abort-rule-id", id)
+	}
+}
 func setUploadEncryptionHeaders(w http.ResponseWriter, upload *backend.MultipartUpload) {
 	if upload == nil {
 		return
@@ -1276,30 +1287,6 @@ func setUploadEncryptionHeaders(w http.ResponseWriter, upload *backend.Multipart
 	}
 	if upload.SSECustomerKeyMD5 != "" {
 		w.Header().Set("x-amz-server-side-encryption-customer-key-md5", upload.SSECustomerKeyMD5)
-	}
-}
-
-func (h *Handler) setUploadAbortHeaders(w http.ResponseWriter, upload *backend.MultipartUpload) {
-	cfg, err := h.backend.GetBucketLifecycleConfiguration(upload.Bucket)
-	if err != nil || cfg == nil {
-		return
-	}
-	initiated, err := time.Parse(time.RFC3339, upload.Initiated)
-	if err != nil {
-		return
-	}
-	var earliest time.Time
-	for _, rule := range cfg.Rules {
-		abort := rule.AbortIncompleteMultipartUpload
-		if rule.Status != "Enabled" || abort == nil || abort.DaysAfterInitiation <= 0 || !lifecycleRuleMatchesObjectForHeader(rule, upload.Key, &backend.Object{Tags: upload.Tags}) {
-			continue
-		}
-		deadline := initiated.UTC().Truncate(24*time.Hour).AddDate(0, 0, abort.DaysAfterInitiation+1)
-		if earliest.IsZero() || deadline.Before(earliest) {
-			earliest = deadline
-			w.Header().Set("x-amz-abort-rule-id", rule.ID)
-			w.Header().Set("x-amz-abort-date", deadline.Format(http.TimeFormat))
-		}
 	}
 }
 

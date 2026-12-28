@@ -1644,6 +1644,10 @@ func (h *Handler) handlePutBucketVersioning(
 	}
 
 	err = h.hooks.setBucketVersioning(h, bucketName, status, mfaDelete)
+	if errors.Is(err, backend.ErrReplicationConfigured) {
+		backend.WriteError(w, http.StatusConflict, "InvalidBucketState", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -2342,65 +2346,15 @@ func (h *Handler) handlePutBucketLogging(
 		return
 	}
 	var status backend.BucketLoggingStatus
-	if len(body) > 0 {
-		if err := xml.Unmarshal(body, &status); err != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"MalformedXML",
-				"The XML you provided was not well-formed or did not validate against our published schema.",
-			)
-			return
-		}
+	if !checkContentMD5(w, r, body) {
+		return
 	}
-	if status.LoggingEnabled != nil {
-		resolvedTargetBucket := h.resolveLoggingTargetBucketName(
-			extractAccessKey(r),
-			status.LoggingEnabled.TargetBucket,
-		)
-		if resolvedTargetBucket == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid bucket logging configuration.",
-			)
-			return
-		}
-		status.LoggingEnabled.TargetBucket = resolvedTargetBucket
-
-		if format := status.LoggingEnabled.TargetObjectKeyFormat; format != nil &&
-			format.PartitionedPrefix != nil {
-			src := format.PartitionedPrefix.PartitionDateSource
-			if src != "" && src != "DeliveryTime" && src != "EventTime" {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"MalformedXML",
-					"The XML you provided was not well-formed or did not validate against our published schema.",
-				)
-				return
-			}
-		}
-
-		allowed, errCode := h.bucketLoggingTargetAllowed(
-			bucketName,
-			resolvedTargetBucket,
-			status.LoggingEnabled.TargetPrefix,
-		)
-		if !allowed {
-			if errCode == "NoSuchKey" {
-				backend.WriteError(
-					w,
-					http.StatusNotFound,
-					"NoSuchKey",
-					"The specified key does not exist.",
-				)
-			} else {
-				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
-			}
-			return
-		}
+	if xml.Unmarshal(body, &status) != nil {
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
+		return
+	}
+	if status.LoggingEnabled != nil && !h.validateLoggingDestination(w, sourceBucket, status.LoggingEnabled) {
+		return
 	}
 	if err := h.hooks.putBucketLogging(h, bucketName, &status); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
@@ -2411,12 +2365,11 @@ func (h *Handler) handlePutBucketLogging(
 				"The specified bucket does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrObjectNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
+			var target string
+			if status.LoggingEnabled != nil {
+				target = status.LoggingEnabled.TargetBucket
+			}
+			missingLoggingTarget(w, target)
 		} else if errors.Is(err, backend.ErrInvalidRequest) {
 			backend.WriteError(
 				w,
@@ -2571,7 +2524,7 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 		return false, "NoSuchKey"
 	}
 
-	if strings.TrimSpace(targetBucket.Policy) == "" {
+	if targetBucket.RequestPaymentPayer == backend.RequestPayerRequester {
 		return false, "AccessDenied"
 	}
 
@@ -2586,7 +2539,8 @@ func (h *Handler) bucketLoggingTargetPolicyAllowed(
 			"aws:sourceaccount": {sourceAccount},
 		},
 	}
-	if backend.EvaluateBucketPolicyAccess(targetBucket.Policy, ctx) != backend.PolicyEffectAllow {
+	effect := backend.EvaluateBucketPolicyAccess(targetBucket.Policy, ctx)
+	if effect == backend.PolicyEffectDeny || effect != backend.PolicyEffectAllow && !permitsLogDelivery(targetBucket) {
 		return false, "AccessDenied"
 	}
 	return true, ""
@@ -2667,13 +2621,8 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		return
 	}
 	var config backend.LifecycleConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed or did not validate against our published schema.",
-		)
+	if xml.Unmarshal(body, &config) != nil {
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
 		return
 	}
 	if strings.HasSuffix(bucketName, "--x-s3") {
@@ -2682,14 +2631,13 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 			return
 		}
 	}
+	if err := validateLifecycleXML(body, &config); err != nil {
+		backend.WriteDetailedError(w, 400, *err)
+		return
+	}
 	if !validateLifecycleRequest(w, r, &config) {
 		return
 	}
-	if code, message, ok := validateLifecycleConfiguration(&config); !ok {
-		backend.WriteError(w, http.StatusBadRequest, code, message)
-		return
-	}
-
 	if err := h.hooks.putBucketLifecycleConfiguration(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -2708,99 +2656,6 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		w.Header().Set(transitionSizeHeader, config.TransitionDefaultMinimumObjectSize)
 	}
 	w.WriteHeader(http.StatusOK)
-}
-
-func validateLifecycleConfiguration(config *backend.LifecycleConfiguration) (string, string, bool) {
-	if config == nil {
-		return "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", false
-	}
-
-	seenIDs := make(map[string]struct{}, len(config.Rules))
-	for _, rule := range config.Rules {
-		if rule.Status != backend.LifecycleStatusEnabled &&
-			rule.Status != backend.LifecycleStatusDisabled {
-			return "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", false
-		}
-
-		if rule.ID != "" {
-			if len(rule.ID) > 255 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if _, exists := seenIDs[rule.ID]; exists {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			seenIDs[rule.ID] = struct{}{}
-		}
-
-		if rule.Expiration != nil {
-			if rule.Expiration.Days < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-
-			hasDate := strings.TrimSpace(rule.Expiration.Date) != ""
-			hasDays := rule.Expiration.Days > 0
-			hasDeleteMarkerOnly := rule.Expiration.ExpiredObjectDeleteMarker
-
-			if hasDeleteMarkerOnly {
-				if hasDays || hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-			} else {
-				if !hasDays && !hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-				if hasDays && hasDate {
-					return "InvalidArgument", "Invalid argument", false
-				}
-				if hasDate {
-					if _, err := parseLifecycleExpirationDate(rule.Expiration.Date); err != nil {
-						return "InvalidArgument", "Invalid argument", false
-					}
-				}
-			}
-		}
-
-		for _, transition := range rule.Transition {
-			hasDate := strings.TrimSpace(transition.Date) != ""
-			hasDays := transition.Days > 0
-			if transition.Days < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if !hasDate && !hasDays {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if hasDate && hasDays {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if strings.TrimSpace(transition.StorageClass) == "" {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if hasDate {
-				if _, err := parseLifecycleExpirationDate(transition.Date); err != nil {
-					return "InvalidArgument", "Invalid argument", false
-				}
-			}
-		}
-
-		for _, transition := range rule.NoncurrentVersionTransition {
-			if transition.NoncurrentDays <= 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if strings.TrimSpace(transition.StorageClass) == "" {
-				return "InvalidArgument", "Invalid argument", false
-			}
-			if transition.NewerNoncurrentVersions < 0 {
-				return "InvalidArgument", "Invalid argument", false
-			}
-		}
-
-		if rule.NoncurrentVersionExpiration != nil &&
-			rule.NoncurrentVersionExpiration.NoncurrentDays <= 0 {
-			return "InvalidArgument", "Invalid argument", false
-		}
-	}
-
-	return "", "", true
 }
 
 func parseLifecycleExpirationDate(value string) (time.Time, error) {
@@ -3008,11 +2863,11 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 
-	if !checkContentMD5(w, r, body) {
+	if !validateObjectPayload(w, r, body) {
 		return
 	}
 	var config backend.CORSConfiguration
-	if err := xml.Unmarshal(body, &config); err != nil {
+	if err := xml.Unmarshal(body, &config); err != nil || len(config.Unknown) != 0 {
 		backend.WriteError(
 			w,
 			http.StatusBadRequest,

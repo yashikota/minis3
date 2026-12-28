@@ -53,15 +53,15 @@ func TestBucketConfigurationValidation(t *testing.T) {
 	for _, tc := range []struct{ sub, body, code string }{
 		{"cors", "<CORSConfiguration/>", "MalformedXML"},
 		{"cors", "<CORSConfiguration><CORSRule><AllowedMethod>PATCH</AllowedMethod><AllowedOrigin>*</AllowedOrigin></CORSRule></CORSConfiguration>", "InvalidRequest"},
-		{"lifecycle", "<LifecycleConfiguration><Rule><Status>Enabled</Status></Rule></LifecycleConfiguration>", "InvalidRequest"},
-		{"lifecycle", "<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>0</Days></Expiration></Rule></LifecycleConfiguration>", "InvalidArgument"},
+		{"lifecycle", "<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status></Rule></LifecycleConfiguration>", "InvalidRequest"},
+		{"lifecycle", "<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status><Expiration><Days>0</Days></Expiration></Rule></LifecycleConfiguration>", "InvalidArgument"},
 	} {
 		w := doRequest(h, newRequest("PUT", "http://example.test/settings?"+tc.sub, tc.body, nil))
 		requireStatus(t, w, 400)
 		requireS3ErrorCode(t, w, tc.code)
 	}
 	const path = "http://example.test/settings?lifecycle"
-	const body = "<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
+	const body = "<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
 	for _, mode := range []string{"all_storage_classes_128K", "varies_by_storage_class"} {
 		w := doRequest(h, newRequest("PUT", path, body, map[string]string{transitionSizeHeader: mode}))
 		requireStatus(t, w, 200)
@@ -131,6 +131,11 @@ func TestWebsiteRulesAndObjectTags(t *testing.T) {
 	} {
 		w := doRequest(h, newRequest("PUT", "http://example.test/"+tc.path, tc.body, nil))
 		requireStatus(t, w, tc.status)
+	}
+	response := doRequest(h, newRequest("GET", "http://example.test/site?website", "", nil))
+	requireStatus(t, response, 200)
+	if strings.Contains(response.Body.String(), "RoutingRules") {
+		t.Fatalf("empty list emitted: %s", response.Body.String())
 	}
 	saved, err := b.GetBucketWebsite("site")
 	if err != nil || saved.IndexDocument.Suffix != "index.html" {

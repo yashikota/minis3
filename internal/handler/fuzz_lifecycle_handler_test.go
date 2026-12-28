@@ -55,7 +55,7 @@ func FuzzLifecycleRuleMatchesObjectForHeader(f *testing.F) {
 		if tagKey != "" {
 			obj.Tags[tagKey] = tagValue
 		}
-		_ = lifecycleRuleMatchesObjectForHeader(rule, key, obj)
+		_ = backend.LifecycleRuleMatchesObject(rule, key, obj)
 	})
 }
 

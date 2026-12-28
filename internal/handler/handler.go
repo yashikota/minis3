@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +55,7 @@ type serverAccessLogBatch struct {
 	RecordsBatchSize int
 	Filter           *backend.LoggingFilter
 	ObjectKeyFormat  *backend.TargetObjectKeyFormat
+	TargetGrants     *backend.TargetGrants
 	FirstEventAt     time.Time
 	Entries          []serverAccessLogEntry
 }
@@ -86,6 +86,7 @@ func (rw *recordingResponseWriter) Write(b []byte) (int, error) {
 var (
 	lifecycleIntervalOnce  sync.Once
 	lifecycleIntervalValue time.Duration
+	lifecycleDayDuration   time.Duration
 )
 
 // New creates a new Handler with the given backend.
@@ -148,6 +149,10 @@ func (h *Handler) addCredential(accessKey, secretKey string) {
 // handleRequest is the main dispatch point.
 func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	h.applyLifecycleIfDue(time.Now().UTC())
+	if path, ok := strings.CutPrefix(r.URL.Path, websiteRoot); ok {
+		h.serveWebsite(w, r, path)
+		return
+	}
 	r = r.WithContext(context.WithValue(
 		r.Context(),
 		credentialLookupContextKey{},
@@ -158,7 +163,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		requestMethod := r.Header.Get("Access-Control-Request-Method")
 		requestHeaders := r.Header.Get("Access-Control-Request-Headers")
-		if origin == "" || requestMethod == "" {
+		if origin == "" {
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
@@ -172,19 +177,21 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		bucketName, _ := extractBucketAndKey(pathValue)
-		accessKey := extractAccessKey(r)
-		bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
-		if h.setCORSHeadersForRequest(
-			w,
-			bucketName,
-			origin,
-			requestMethod,
-			requestHeaders,
-		) {
+		bucketName, key := extractBucketAndKey(pathValue)
+		bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, extractAccessKey(r))
+		config, _ := h.backend.GetBucketCORS(bucketName)
+		if applyCORSRule(w.Header(), config, origin, requestMethod, requestHeaders) {
 			w.WriteHeader(http.StatusOK)
 		} else {
-			w.WriteHeader(http.StatusForbidden)
+			resource := "OBJECT"
+			if config == nil || key == "" {
+				resource = "BUCKET"
+			}
+			message := "CORSResponse: This CORS request is not allowed. This is usually because the evalution of Origin, request method / Access-Control-Request-Method or Access-Control-Request-Headers are not whitelisted by the resource's CORS spec."
+			if config == nil {
+				message = "CORSResponse: CORS is not enabled for this bucket."
+			}
+			backend.WriteDetailedError(w, 403, backend.ErrorResponse{Code: "AccessForbidden", Message: message, ResourceType: resource, Method: requestMethod})
 		}
 		return
 	}
@@ -235,6 +242,19 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		lookup := func(key string) (string, bool) { return role.SecretAccessKey, key == role.AccessKeyId }
 		r = r.WithContext(context.WithValue(r.Context(), credentialLookupContextKey{}, lookup))
 	}
+	// The browser also needs the matching grant to read a signature error.
+	if origin := r.Header.Get("Origin"); origin != "" && r.URL.Path != "/" {
+		bucket, _ := extractBucketAndKey(r.URL.Path)
+		caller := extractAccessKey(r)
+		if session != nil {
+			caller = session.caller
+		}
+		method := r.Header.Get("Access-Control-Request-Method")
+		if method == "" {
+			method = r.Method
+		}
+		h.setCORSHeadersForRequest(w, h.normalizeBucketNameForRequestAccessKey(bucket, caller), origin, method, r.Header.Get("Access-Control-Request-Headers"))
+	}
 	// Verify presigned URL if applicable
 	if isPresignedURL(r) {
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
@@ -271,13 +291,6 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	accessKey := extractAccessKey(r)
 	bucketName, key := extractBucketAndKey(path)
 	bucketName = h.normalizeBucketNameForRequestAccessKey(bucketName, accessKey)
-	if origin := r.Header.Get("Origin"); origin != "" {
-		corsMethod := r.Header.Get("Access-Control-Request-Method")
-		if corsMethod == "" {
-			corsMethod = r.Method
-		}
-		h.setCORSHeadersForRequest(w, bucketName, origin, corsMethod, "")
-	}
 	if !h.ownerMatches(bucketName, r.Header.Get("x-amz-expected-bucket-owner")) {
 		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 		return
@@ -319,16 +332,18 @@ func (h *Handler) applyLifecycleIfDue(now time.Time) {
 	h.lastLifecycleApply = now
 	h.lifecycleMu.Unlock()
 
-	h.backend.ApplyLifecycle(now, interval)
+	h.backend.ApplyLifecycle(now, lifecycleDayDuration)
 }
 
 func lifecycleDebugInterval() time.Duration {
 	lifecycleIntervalOnce.Do(func() {
 		const defaultSeconds = 10
 		seconds := defaultSeconds
+		lifecycleDayDuration = 24 * time.Hour
 		if raw := strings.TrimSpace(os.Getenv("MINIS3_LC_DEBUG_INTERVAL_SECONDS")); raw != "" {
 			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
 				seconds = parsed
+				lifecycleDayDuration = time.Duration(seconds) * time.Second
 			}
 		}
 		lifecycleIntervalValue = time.Duration(seconds) * time.Second
@@ -676,11 +691,17 @@ func (h *Handler) emitServerAccessLog(
 	if objectKeyFormat.PartitionedPrefix != nil {
 		formatKey = "partitioned:" + objectKeyFormat.PartitionedPrefix.PartitionDateSource
 	}
+	// Keep grants isolated per source and configuration revision.
+	grantsKey := ""
+	if logging.LoggingEnabled.TargetGrants != nil {
+		grantsKey = bucketName + ":" + sourceBucket.LoggingConfigModifiedAt.Format(time.RFC3339Nano)
+	}
 	batchKey := strings.Join(
 		[]string{
 			targetBucket,
 			prefix,
 			formatKey,
+			grantsKey,
 			loggingType,
 			strconv.Itoa(int(loggingRollInterval(logging.LoggingEnabled) / time.Second)),
 			strconv.Itoa(logging.LoggingEnabled.RecordsBatchSize),
@@ -701,6 +722,7 @@ func (h *Handler) emitServerAccessLog(
 			RecordsBatchSize: logging.LoggingEnabled.RecordsBatchSize,
 			Filter:           logging.LoggingEnabled.Filter,
 			ObjectKeyFormat:  objectKeyFormat,
+			TargetGrants:     logging.LoggingEnabled.TargetGrants,
 			FirstEventAt:     now,
 		}
 		h.pendingLogBatches[batchKey] = batch
@@ -865,6 +887,19 @@ func (h *Handler) flushServerAccessLogBatch(
 		body.WriteString(entry.Line)
 		body.WriteByte('\n')
 	}
+	owner := h.bucketOwner(batch.TargetBucket)
+	var acl *backend.AccessControlPolicy
+	if batch.TargetGrants != nil {
+		target, ok := h.backend.GetBucket(batch.TargetBucket)
+		if !ok || target.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
+			return "", errLogFlushAccessDenied
+		}
+		acl = backend.NewDefaultACLForOwner(owner)
+		acl.AccessControlList.Grants = append(acl.AccessControlList.Grants, batch.TargetGrants.Grants...)
+		if target.PublicAccessBlock != nil && target.PublicAccessBlock.BlockPublicAcls && isPublicACL(acl) {
+			return "", errLogFlushAccessDenied
+		}
+	}
 	_, err := h.hooks.putObjectForLogging(
 		h,
 		batch.TargetBucket,
@@ -872,7 +907,7 @@ func (h *Handler) flushServerAccessLogBatch(
 		[]byte(body.String()),
 		backend.PutObjectOptions{
 			ContentType: "text/plain",
-			Owner:       h.bucketOwner(batch.TargetBucket),
+			Owner:       owner, ACL: acl,
 		},
 	)
 	if err != nil {
@@ -1697,111 +1732,6 @@ func extractBucketAndKey(path string) (string, string) {
 		}
 	}
 	return path, ""
-}
-
-func (h *Handler) setCORSHeadersForRequest(
-	w http.ResponseWriter,
-	bucketName, origin, method, requestHeaders string,
-) bool {
-	if bucketName == "" || origin == "" || method == "" {
-		return false
-	}
-	config, err := h.backend.GetBucketCORS(bucketName)
-	if err != nil || config == nil {
-		return false
-	}
-
-	requestMethod := strings.ToUpper(strings.TrimSpace(method))
-	for _, rule := range config.CORSRules {
-		methodMatch := false
-		for _, allowedMethod := range rule.AllowedMethods {
-			if strings.EqualFold(allowedMethod, requestMethod) {
-				methodMatch = true
-				break
-			}
-		}
-		if !methodMatch {
-			continue
-		}
-		originMatch := false
-		matchedOrigin := ""
-		for _, allowedOrigin := range rule.AllowedOrigins {
-			if corsOriginMatch(allowedOrigin, origin) {
-				originMatch = true
-				matchedOrigin = allowedOrigin
-				break
-			}
-		}
-		if !originMatch {
-			continue
-		}
-		if !corsRequestHeadersAllowed(requestHeaders, rule.AllowedHeaders) {
-			continue
-		}
-		allowOrigin := origin
-		if matchedOrigin == "*" {
-			allowOrigin = "*"
-		}
-		w.Header().Set("access-control-allow-origin", allowOrigin)
-		w.Header().Set("access-control-allow-methods", requestMethod)
-		return true
-	}
-	return false
-}
-
-func corsOriginMatch(pattern, origin string) bool {
-	if pattern == "*" {
-		return true
-	}
-	matched, err := path.Match(pattern, origin)
-	return err == nil && matched
-}
-
-func corsRequestHeadersAllowed(requestHeaders string, allowedHeaders []string) bool {
-	requested := parseCORSRequestHeaders(requestHeaders)
-	if len(requested) == 0 {
-		return true
-	}
-	if len(allowedHeaders) == 0 {
-		return false
-	}
-	for _, header := range requested {
-		allowed := false
-		for _, pattern := range allowedHeaders {
-			if corsHeaderMatch(pattern, header) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false
-		}
-	}
-	return true
-}
-
-func parseCORSRequestHeaders(value string) []string {
-	var headers []string
-	for _, part := range strings.Split(value, ",") {
-		header := strings.ToLower(strings.TrimSpace(part))
-		if header != "" {
-			headers = append(headers, header)
-		}
-	}
-	return headers
-}
-
-func corsHeaderMatch(pattern, header string) bool {
-	pattern = strings.ToLower(strings.TrimSpace(pattern))
-	header = strings.ToLower(strings.TrimSpace(header))
-	if pattern == "" || header == "" {
-		return false
-	}
-	if pattern == "*" {
-		return true
-	}
-	matched, err := path.Match(pattern, header)
-	return err == nil && matched
 }
 
 // Expected-owner headers carry an AWS account number. Local credentials also

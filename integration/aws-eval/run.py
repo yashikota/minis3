@@ -56,6 +56,7 @@ def run_test(args, row, ports):
                         args.runner, "run", row["path"],
                         "--endpoint", f"http://127.0.0.1:{port}",
                         "--auth", "off",
+                        "--s3-website-url", "http://{host}:{port}/.website/{bucket}",
                         "--emulator-home", home,
                         "--report", str(report),
                     ],
