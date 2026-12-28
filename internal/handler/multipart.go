@@ -2,13 +2,12 @@ package handler
 
 import (
 	"bytes"
-	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
-	"hash/crc32"
-	"hash/crc64"
+	"fmt"
+	"slices"
+
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,7 +24,7 @@ func normalizeChecksumType(algorithm, checksumType string) string {
 		return checksumType
 	}
 	switch algorithm {
-	case "SHA1", "SHA256":
+	case "CRC32", "CRC32C", "SHA1", "SHA256", "SHA512", "MD5", "XXHASH3", "XXHASH64", "XXHASH128":
 		return "COMPOSITE"
 	default:
 		return "FULL_OBJECT"
@@ -150,7 +149,7 @@ func computeCompositeChecksum(algorithm string, partChecksums []string) (string,
 	if len(partChecksums) == 0 {
 		return "", false
 	}
-	if algorithm != "SHA1" && algorithm != "SHA256" {
+	if normalizeChecksumType(algorithm, "") != "COMPOSITE" {
 		return "", false
 	}
 	decoded := make([]byte, 0, len(partChecksums)*32)
@@ -161,40 +160,15 @@ func computeCompositeChecksum(algorithm string, partChecksums []string) (string,
 		}
 		decoded = append(decoded, b...)
 	}
-	var sum string
-	switch algorithm {
-	case "SHA1":
-		h := sha1.Sum(decoded)
-		sum = base64.StdEncoding.EncodeToString(h[:])
-	case "SHA256":
-		h := sha256.Sum256(decoded)
-		sum = base64.StdEncoding.EncodeToString(h[:])
+	sum, ok := backend.ComputeChecksumBase64(algorithm, decoded)
+	if !ok {
+		return "", false
 	}
 	return sum + "-" + strconv.Itoa(len(partChecksums)), true
 }
 
 func computeFullObjectChecksum(algorithm string, data []byte) (string, bool) {
-	switch strings.ToUpper(algorithm) {
-	case "CRC32":
-		h := crc32.NewIEEE()
-		_, _ = h.Write(data)
-		return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
-	case "CRC32C":
-		h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-		_, _ = h.Write(data)
-		return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
-	case "CRC64NVME":
-		sum := crc64.Checksum(data, crc64.MakeTable(crc64NVME))
-		buf := []byte{
-			byte(sum >> 56), byte(sum >> 48), byte(sum >> 40), byte(sum >> 32),
-			byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-		}
-		return base64.StdEncoding.EncodeToString(buf), true
-	case "SHA1", "SHA256":
-		return backend.ComputeChecksumBase64(algorithm, data)
-	default:
-		return "", false
-	}
+	return backend.ComputeChecksumBase64(algorithm, data)
 }
 
 // handleCreateMultipartUpload handles CreateMultipartUpload requests.
@@ -250,10 +224,18 @@ func (h *Handler) handleCreateMultipartUpload(
 		checksumAlgo = r.Header.Get("x-amz-sdk-checksum-algorithm")
 	}
 	if checksumAlgo != "" {
+		checksumAlgo = strings.ToUpper(checksumAlgo)
 		opts.ChecksumAlgorithm = checksumAlgo
 	}
 	if checksumType := r.Header.Get("x-amz-checksum-type"); checksumType != "" {
-		opts.ChecksumType = checksumType
+		opts.ChecksumType = strings.ToUpper(checksumType)
+	}
+	if msg := validateMultipartChecksumMode(checksumAlgo, opts.ChecksumType); msg != "" {
+		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", msg)
+		return
+	}
+	if checksumAlgo != "" {
+		opts.ChecksumType = normalizeChecksumType(checksumAlgo, opts.ChecksumType)
 	}
 	if v := r.Header.Get("x-amz-checksum-crc32"); v != "" {
 		opts.ChecksumCRC32 = v
@@ -339,7 +321,7 @@ func (h *Handler) handleCreateMultipartUpload(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration",
+				"Bucket is missing ObjectLockConfiguration",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -403,7 +385,7 @@ func (h *Handler) handleUploadPart(
 			w,
 			http.StatusBadRequest,
 			"InvalidArgument",
-			"Part number must be an integer between 1 and 10000.",
+			"Part number must be an integer between 1 and 10000, inclusive",
 		)
 		return
 	}
@@ -433,6 +415,17 @@ func (h *Handler) handleUploadPart(
 	}
 	defer func() { _ = r.Body.Close() }()
 
+	if _, present := r.Header["Content-Md5"]; present {
+		if code, msg := validateContentMD5(r.Header.Get("Content-MD5"), data); code != "" {
+			backend.WriteError(w, http.StatusBadRequest, code, msg)
+			return
+		}
+	}
+	upload, _ := h.backend.GetUpload(uploadId)
+	if msg := validatePartChecksumHeaders(upload, r.Header, trailer); msg != "" {
+		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", msg)
+		return
+	}
 	if code, msg := verifyChecksums(r.Header, trailer, data); code != "" {
 		backend.WriteError(w, http.StatusBadRequest, code, msg)
 		return
@@ -445,7 +438,7 @@ func (h *Handler) handleUploadPart(
 				w,
 				http.StatusNotFound,
 				"NoSuchUpload",
-				"The specified upload does not exist.",
+				noSuchUploadMessage,
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -454,6 +447,15 @@ func (h *Handler) handleUploadPart(
 	}
 
 	w.Header().Set("ETag", part.ETag)
+	if upload != nil && upload.ChecksumAlgorithm == "" {
+		for _, c := range checksumHeaders {
+			if value := r.Header.Get(c.header); value != "" {
+				w.Header().Set(c.header, value)
+			} else if value := trailer.Get(c.header); value != "" {
+				w.Header().Set(c.header, value)
+			}
+		}
+	}
 	if part.ChecksumCRC32 != "" {
 		w.Header().Set("x-amz-checksum-crc32", part.ChecksumCRC32)
 	}
@@ -471,7 +473,7 @@ func (h *Handler) handleUploadPart(
 	}
 
 	// Return SSE headers from the multipart upload
-	if upload, ok := h.backend.GetUpload(uploadId); ok {
+	if upload != nil {
 		if upload.ServerSideEncryption != "" {
 			w.Header().Set("x-amz-server-side-encryption", upload.ServerSideEncryption)
 		}
@@ -498,13 +500,6 @@ func (h *Handler) handleCompleteMultipartUpload(
 	bucketName, key string,
 ) {
 	uploadId := r.URL.Query().Get("uploadId")
-	if upload, ok := h.backend.GetUpload(uploadId); ok && upload.SSECustomerAlgorithm != "" {
-		if errCode, errMsg := validateMultipartSSECustomerHeaders(upload, r); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
-	}
-
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
 		backend.WriteError(
@@ -517,71 +512,29 @@ func (h *Handler) handleCompleteMultipartUpload(
 	}
 	defer func() { _ = r.Body.Close() }()
 
+	if len(body) == 0 {
+		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", "You must specify at least one part")
+		return
+	}
 	var completeReq backend.CompleteMultipartUploadRequest
-	if err := xml.Unmarshal(body, &completeReq); err != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"MalformedXML",
-			"The XML you provided was not well-formed.",
-		)
+	if err := xml.Unmarshal(body, &completeReq); err != nil || len(completeReq.Parts) == 0 || slices.ContainsFunc(completeReq.Parts, func(p backend.CompletePart) bool { return p.PartNumber == 0 || p.ETag == "" }) {
+		backend.WriteError(w, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
 		return
 	}
-
-	existingObj, getObjErr := h.hooks.getObjectForMultipartCompletion(h, bucketName, key)
-	bucketExists := !errors.Is(getObjErr, backend.ErrBucketNotFound)
-	objectExists := getObjErr == nil && existingObj != nil && !existingObj.IsDeleteMarker
-	if ifMatch := r.Header.Get("If-Match"); ifMatch != "" && bucketExists {
-		if !objectExists {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchKey",
-				"The specified key does not exist.",
-			)
-			return
-		}
-		if !matchesETag(ifMatch, existingObj.ETag) {
-			backend.WriteError(
-				w,
-				http.StatusPreconditionFailed,
-				"PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold.",
-			)
-			return
-		}
-	}
-	if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" && bucketExists {
-		if objectExists && matchesETag(ifNoneMatch, existingObj.ETag) {
-			backend.WriteError(
-				w,
-				http.StatusPreconditionFailed,
-				"PreconditionFailed",
-				"At least one of the pre-conditions you specified did not hold.",
-			)
-			return
-		}
-	}
-
-	// Validate and record checksums while holding the backend lock: the
-	// upload's part map is shared with concurrent UploadPart calls.
-	var checksumErr error
-	_ = h.backend.UpdateUpload(uploadId, func(upload *backend.MultipartUpload) error {
-		checksumErr = applyCompleteChecksums(r, upload, completeReq.Parts)
-		return nil
-	})
-	if checksumErr != nil {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"BadDigest",
-			"The Content-MD5 you specified did not match what we received.",
-		)
+	if v := r.Header.Get("If-None-Match"); v != "" && v != "*" {
+		backend.WriteError(w, http.StatusNotImplemented, "NotImplemented", "A header you provided implies functionality that is not implemented")
 		return
 	}
-
-	obj, err := h.hooks.completeMultipartUpload(h, bucketName, key, uploadId, completeReq.Parts)
+	check := func(etag string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
+		return validateCompletion(r, etag, u, parts)
+	}
+	obj, err := h.hooks.completeMultipartUpload(h, bucketName, key, uploadId, completeReq.Parts, check)
 	if err != nil {
+		var failure *completionError
+		if errors.As(err, &failure) {
+			backend.WriteError(w, failure.status, failure.code, failure.message)
+			return
+		}
 		if errors.Is(err, backend.ErrNoSuchUpload) {
 			// S3 treats repeated completion of the same upload as idempotent
 			// success while the object it produced still exists. Unknown
@@ -593,7 +546,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 					w,
 					http.StatusNotFound,
 					"NoSuchUpload",
-					"The specified upload does not exist.",
+					noSuchUploadMessage,
 				)
 				return
 			}
@@ -602,7 +555,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 				w,
 				http.StatusBadRequest,
 				"InvalidPart",
-				"One or more of the specified parts could not be found.",
+				"One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.",
 			)
 			return
 		} else if errors.Is(err, backend.ErrInvalidPartOrder) {
@@ -610,7 +563,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 				w,
 				http.StatusBadRequest,
 				"InvalidPartOrder",
-				"The list of parts was not in ascending order.",
+				"The list of parts was not in ascending order. Parts must be ordered by part number.",
 			)
 			return
 		} else if errors.Is(err, backend.ErrEntityTooSmall) {
@@ -618,7 +571,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 				w,
 				http.StatusBadRequest,
 				"EntityTooSmall",
-				"Your proposed upload is smaller than the minimum allowed size.",
+				"Your proposed upload is smaller than the minimum allowed size",
 			)
 			return
 		} else if errors.Is(err, backend.ErrBucketNotFound) {
@@ -634,7 +587,7 @@ func (h *Handler) handleCompleteMultipartUpload(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration",
+				"Bucket is missing ObjectLockConfiguration",
 			)
 			return
 		} else if errors.Is(err, backend.ErrBadDigest) {
@@ -652,7 +605,11 @@ func (h *Handler) handleCompleteMultipartUpload(
 	}
 
 	// Build location URL
-	location := "http://" + r.Host + "/" + bucketName + "/" + key
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	location := scheme + "://" + r.Host + "/" + bucketName + "/" + url.QueryEscape(key)
 
 	resp := backend.CompleteMultipartUploadResult{
 		Xmlns:             backend.S3Xmlns,
@@ -702,7 +659,7 @@ func (h *Handler) handleAbortMultipartUpload(
 				w,
 				http.StatusNotFound,
 				"NoSuchUpload",
-				"The specified upload does not exist.",
+				noSuchUploadMessage,
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -721,21 +678,29 @@ func (h *Handler) handleListMultipartUploads(
 ) {
 	query := r.URL.Query()
 
-	maxUploads := 1000
-	if maxUploadsStr := query.Get("max-uploads"); maxUploadsStr != "" {
-		parsed, err := strconv.Atoi(maxUploadsStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-uploads must be a non-negative integer.",
-			)
+	maxUploads, msg := multipartListInt(query, "max-uploads", 1000)
+	if msg != "" {
+		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", msg)
+		return
+	}
+	maxUploads = min(maxUploads, 1000)
+	encoding := query.Get("encoding-type")
+	if encoding != "" && encoding != "url" {
+		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid Encoding Method specified in Request")
+		return
+	}
+	if marker := query.Get("upload-id-marker"); marker != "" && query.Get("key-marker") != "" {
+		if u, ok := h.backend.GetUpload(marker); !ok || u.Bucket != bucketName {
+			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", "Invalid uploadId marker")
 			return
 		}
-		maxUploads = parsed
 	}
-
+	encode := func(v string) string {
+		if encoding == "url" {
+			return s3URLEncode(v)
+		}
+		return v
+	}
 	opts := backend.ListMultipartUploadsOptions{
 		Prefix:         query.Get("prefix"),
 		Delimiter:      query.Get("delimiter"),
@@ -759,17 +724,21 @@ func (h *Handler) handleListMultipartUploads(
 		return
 	}
 
+	if maxUploads == 0 {
+		result = &backend.ListMultipartUploadsInternalResult{}
+	}
 	resp := backend.ListMultipartUploadsResult{
 		Xmlns:              backend.S3Xmlns,
 		Bucket:             bucketName,
-		KeyMarker:          opts.KeyMarker,
+		KeyMarker:          encode(opts.KeyMarker),
 		UploadIdMarker:     opts.UploadIdMarker,
-		NextKeyMarker:      result.NextKeyMarker,
+		NextKeyMarker:      encode(result.NextKeyMarker),
 		NextUploadIdMarker: result.NextUploadIdMarker,
 		MaxUploads:         maxUploads,
+		EncodingType:       encoding,
 		IsTruncated:        result.IsTruncated,
-		Prefix:             opts.Prefix,
-		Delimiter:          opts.Delimiter,
+		Prefix:             encode(opts.Prefix),
+		Delimiter:          encode(opts.Delimiter),
 	}
 
 	for _, upload := range result.Uploads {
@@ -786,18 +755,20 @@ func (h *Handler) handleListMultipartUploads(
 			storageClass = "STANDARD"
 		}
 		resp.Uploads = append(resp.Uploads, backend.UploadInfo{
-			Key:          upload.Key,
-			UploadId:     upload.UploadId,
-			Initiator:    initiator,
-			Owner:        owner,
-			StorageClass: storageClass,
-			Initiated:    upload.Initiated,
+			Key:               encode(upload.Key),
+			UploadId:          upload.UploadId,
+			Initiator:         initiator,
+			Owner:             owner,
+			StorageClass:      storageClass,
+			Initiated:         upload.Initiated,
+			ChecksumAlgorithm: upload.ChecksumAlgorithm,
+			ChecksumType:      upload.ChecksumType,
 		})
 	}
 
 	for _, cp := range result.CommonPrefixes {
 		resp.CommonPrefixes = append(resp.CommonPrefixes, backend.CommonPrefix{
-			Prefix: cp,
+			Prefix: encode(cp),
 		})
 	}
 
@@ -820,36 +791,17 @@ func (h *Handler) handleListParts(
 	query := r.URL.Query()
 	uploadId := query.Get("uploadId")
 
-	partNumberMarker := 0
-	if markerStr := query.Get("part-number-marker"); markerStr != "" {
-		parsed, err := strconv.Atoi(markerStr)
-		if err != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"part-number-marker must be an integer.",
-			)
-			return
-		}
-		partNumberMarker = parsed
+	partNumberMarker, msg := multipartListInt(query, "part-number-marker", 0)
+	if msg != "" {
+		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", msg)
+		return
 	}
-
-	maxParts := 1000
-	if maxPartsStr := query.Get("max-parts"); maxPartsStr != "" {
-		parsed, err := strconv.Atoi(maxPartsStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-parts must be a non-negative integer.",
-			)
-			return
-		}
-		maxParts = parsed
+	maxParts, msg := multipartListInt(query, "max-parts", 1000)
+	if msg != "" {
+		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument", msg)
+		return
 	}
-
+	maxParts = min(maxParts, 1000)
 	opts := backend.ListPartsOptions{
 		PartNumberMarker: partNumberMarker,
 		MaxParts:         maxParts,
@@ -862,7 +814,7 @@ func (h *Handler) handleListParts(
 				w,
 				http.StatusNotFound,
 				"NoSuchUpload",
-				"The specified upload does not exist.",
+				noSuchUploadMessage,
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -882,6 +834,9 @@ func (h *Handler) handleListParts(
 	if storageClass == "" {
 		storageClass = "STANDARD"
 	}
+	if maxParts == 0 {
+		result = &backend.ListPartsInternalResult{}
+	}
 	resp := backend.ListPartsResult{
 		Xmlns:                backend.S3Xmlns,
 		Bucket:               bucketName,
@@ -893,6 +848,8 @@ func (h *Handler) handleListParts(
 		PartNumberMarker:     partNumberMarker,
 		NextPartNumberMarker: result.NextPartNumberMarker,
 		MaxParts:             maxParts,
+		ChecksumAlgorithm:    upload.ChecksumAlgorithm,
+		ChecksumType:         upload.ChecksumType,
 		IsTruncated:          result.IsTruncated,
 	}
 
@@ -936,7 +893,7 @@ func (h *Handler) handleUploadPartCopy(
 			w,
 			http.StatusBadRequest,
 			"InvalidArgument",
-			"Part number must be an integer between 1 and 10000.",
+			"Part number must be an integer between 1 and 10000, inclusive",
 		)
 		return
 	}
@@ -984,6 +941,15 @@ func (h *Handler) handleUploadPartCopy(
 		return
 	}
 
+	if isArchivedStorageClass(srcObj.StorageClass) && !isObjectRestored(srcObj) {
+		backend.WriteError(w, http.StatusForbidden, "InvalidObjectState", "Operation is not valid for the source object's storage class")
+		return
+	}
+	if cond := evaluateCopySourceConditionals(r, srcObj); cond.ShouldReturn {
+		backend.WriteError(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+		return
+	}
+
 	// Parse byte range header
 	rangeStart, rangeEnd := int64(-1), int64(-1)
 	if rangeHeader := r.Header.Get("x-amz-copy-source-range"); rangeHeader != "" {
@@ -1018,21 +984,21 @@ func (h *Handler) handleUploadPartCopy(
 				w,
 				http.StatusNotFound,
 				"NoSuchUpload",
-				"The specified upload does not exist.",
+				noSuchUploadMessage,
 			)
 		} else if errors.Is(err, backend.ErrSourceBucketNotFound) {
 			backend.WriteError(
 				w,
 				http.StatusNotFound,
 				"NoSuchBucket",
-				"The specified source bucket does not exist.",
+				"The specified bucket does not exist",
 			)
 		} else if errors.Is(err, backend.ErrSourceObjectNotFound) {
 			backend.WriteError(
 				w,
 				http.StatusNotFound,
 				"NoSuchKey",
-				"The specified source key does not exist.",
+				"The specified key does not exist.",
 			)
 		} else if errors.Is(err, backend.ErrVersionNotFound) {
 			backend.WriteError(
@@ -1051,16 +1017,16 @@ func (h *Handler) handleUploadPartCopy(
 		} else if errors.Is(err, backend.ErrInvalidRange) {
 			backend.WriteError(
 				w,
-				http.StatusRequestedRangeNotSatisfiable,
-				"InvalidRange",
-				"The requested range is not satisfiable.",
+				http.StatusBadRequest,
+				"InvalidArgument",
+				fmt.Sprintf("Range specified is not valid for source object of size: %d", srcObj.Size),
 			)
 		} else if errors.Is(err, backend.ErrInvalidRequest) {
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Part number must be an integer between 1 and 10000.",
+				"Part number must be an integer between 1 and 10000, inclusive",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -1068,9 +1034,18 @@ func (h *Handler) handleUploadPartCopy(
 		return
 	}
 
+	if srcObj.VersionId != "" && srcObj.VersionId != backend.NullVersionId {
+		w.Header().Set("x-amz-copy-source-version-id", srcObj.VersionId)
+	}
 	copyPartResp := backend.CopyPartResult{
-		ETag:         part.ETag,
-		LastModified: part.LastModified,
+		Xmlns:             backend.S3Xmlns,
+		ChecksumCRC32:     part.ChecksumCRC32,
+		ChecksumCRC32C:    part.ChecksumCRC32C,
+		ChecksumCRC64NVME: part.ChecksumCRC64NVME,
+		ChecksumSHA1:      part.ChecksumSHA1,
+		ChecksumSHA256:    part.ChecksumSHA256,
+		ETag:              part.ETag,
+		LastModified:      part.LastModified,
 	}
 
 	// Return SSE headers from the multipart upload
@@ -1112,10 +1087,10 @@ func (h *Handler) loadCopySourceObjectForUploadPart(
 	source *copySourceInfo,
 ) (*backend.Object, string, string, int) {
 	if source == nil {
-		return nil, "NoSuchKey", "The specified source key does not exist.", http.StatusNotFound
+		return nil, "NoSuchKey", "The specified key does not exist.", http.StatusNotFound
 	}
 	if _, ok := h.backend.GetBucket(source.bucket); !ok {
-		return nil, "NoSuchBucket", "The specified source bucket does not exist.", http.StatusNotFound
+		return nil, "NoSuchBucket", "The specified bucket does not exist", http.StatusNotFound
 	}
 	if source.versionId != "" {
 		obj, err := h.backend.GetObjectVersion(source.bucket, source.key, source.versionId)
@@ -1123,13 +1098,13 @@ func (h *Handler) loadCopySourceObjectForUploadPart(
 			if errors.Is(err, backend.ErrVersionNotFound) {
 				return nil, "NoSuchVersion", "The specified version does not exist.", http.StatusNotFound
 			}
-			return nil, "NoSuchKey", "The specified source key does not exist.", http.StatusNotFound
+			return nil, "NoSuchKey", "The specified key does not exist.", http.StatusNotFound
 		}
 		return obj, "", "", 0
 	}
 	obj, err := h.backend.GetObject(source.bucket, source.key)
 	if err != nil {
-		return nil, "NoSuchKey", "The specified source key does not exist.", http.StatusNotFound
+		return nil, "NoSuchKey", "The specified key does not exist.", http.StatusNotFound
 	}
 	return obj, "", "", 0
 }
@@ -1254,10 +1229,7 @@ func parseByteRange(rangeHeader string) (int64, int64, error) {
 	return start, end, nil
 }
 
-// applyCompleteChecksums validates the part and final checksums sent with
-// CompleteMultipartUpload against the uploaded parts and records the final
-// checksum on the upload. It returns backend.ErrBadDigest on a mismatch.
-// The caller must hold exclusive access to upload (backend.UpdateUpload).
+// applyCompleteChecksums records the digest only on the candidate upload.
 func applyCompleteChecksums(
 	r *http.Request,
 	upload *backend.MultipartUpload,
@@ -1285,27 +1257,30 @@ func applyCompleteChecksums(
 			break
 		}
 		provided := checksumFromCompletePart(algorithm, p)
+		if provided == "" && checksumType == "COMPOSITE" {
+			return invalidCompletion(fmt.Sprintf("The upload was created using a %s checksum. The complete request must include the checksum for each part. It was missing for part %d in the request.", strings.ToLower(algorithm), p.PartNumber))
+		}
 		if provided != "" && provided != expected {
-			return backend.ErrBadDigest
+			return backend.ErrInvalidPart
 		}
 		partChecksums = append(partChecksums, expected)
 		partsData = append(partsData, part.Data)
 	}
 
 	if canValidate {
-		combinedData := bytes.Join(partsData, nil)
+
 		finalChecksum := ""
 		computed := false
 		if checksumType == "COMPOSITE" {
 			finalChecksum, computed = computeCompositeChecksum(algorithm, partChecksums)
 		}
 		if !computed {
-			finalChecksum, computed = computeFullObjectChecksum(algorithm, combinedData)
+			finalChecksum, computed = computeFullObjectChecksum(algorithm, bytes.Join(partsData, nil))
 		}
 		if computed {
 			if provided := checksumFromCompleteHeaders(algorithm, r); provided != "" &&
 				provided != finalChecksum {
-				return backend.ErrBadDigest
+				return &completionError{400, "BadDigest", "The " + strings.ToLower(algorithm) + " you specified did not match the calculated checksum."}
 			}
 			setUploadFinalChecksum(upload, algorithm, finalChecksum)
 		}

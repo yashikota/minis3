@@ -75,7 +75,8 @@ func TestPutChecksumVerification(t *testing.T) {
 		return "5\r\nhello\r\n0\r\nx-amz-checksum-crc32:" + sum + "\r\n\r\n"
 	}
 	const good, bad = "NhCmhg==", "AAAAAA=="
-	for _, target := range targets {
+	for i, target := range targets {
+		malformed := []string{"BadDigest", "InvalidRequest"}[i]
 		for _, c := range []struct {
 			name, body string
 			headers    map[string]string
@@ -83,7 +84,7 @@ func TestPutChecksumVerification(t *testing.T) {
 		}{
 			{"good header", "hello", map[string]string{"x-amz-checksum-crc32": good}, ""},
 			{"bad header", "hello", map[string]string{"x-amz-checksum-crc32": bad}, "BadDigest"},
-			{"malformed", "hello", map[string]string{"x-amz-checksum-sha256": "!"}, "BadDigest"},
+			{"malformed", "hello", map[string]string{"x-amz-checksum-sha256": "!"}, malformed},
 			{"good trailer", chunked(good), map[string]string{"Content-Encoding": "aws-chunked"}, ""},
 			{
 				"bad trailer",

@@ -38,11 +38,11 @@ func TestMultipartUploadLifecycleHelpers(t *testing.T) {
 	if _, ok := b.GetUpload(upload.UploadId); ok {
 		t.Fatal("upload should not exist after abort")
 	}
-	if err := b.AbortMultipartUpload("multipart-bucket", "path/key", upload.UploadId); !errors.Is(
-		err,
-		ErrNoSuchUpload,
-	) {
-		t.Fatalf("expected ErrNoSuchUpload after abort, got %v", err)
+	if err := b.AbortMultipartUpload("multipart-bucket", "path/key", upload.UploadId); err != nil {
+		t.Fatalf("repeated abort: %v", err)
+	}
+	if err := b.AbortMultipartUpload("multipart-bucket", "other", upload.UploadId); !errors.Is(err, ErrNoSuchUpload) {
+		t.Fatalf("wrong key: %v", err)
 	}
 }
 
