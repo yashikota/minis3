@@ -178,7 +178,7 @@ func validatePolicyStatement(stmt map[string]any, bucketName, directoryARN strin
 	}
 	for _, action := range actions {
 		if directoryARN != "" {
-			if !strings.EqualFold(action, "s3express:CreateSession") {
+			if actionKey != "Action" || !strings.EqualFold(action, "s3express:CreateSession") {
 				return policyError("Policy has invalid action")
 			}
 			continue
