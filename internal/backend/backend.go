@@ -155,6 +155,7 @@ type Object struct {
 	WebsiteRedirectLocation string // x-amz-website-redirect-location
 	// Restore (GLACIER) fields
 	RestoreReadyAt      time.Time
+	RestoreDays         int
 	RestoreTier         string
 	RestoreOngoing      bool       // true while restore is in progress
 	RestoreExpiryDate   *time.Time // when the restored copy expires

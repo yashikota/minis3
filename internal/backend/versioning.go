@@ -11,8 +11,13 @@ import (
 // NullVersionId is the version ID used for objects in unversioned or suspended buckets.
 const NullVersionId = "null"
 
+// S3 version identifiers use dots and underscores in place of + and /.
+var versionIDEncoding = base64.NewEncoding(
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._",
+).WithPadding(base64.NoPadding)
+
 // GenerateVersionId generates a unique version ID in AWS S3 format.
-// Format: Base64URL encoded string of timestamp (8 bytes), randomness (12 bytes) and a CRC (4 bytes).
+// Format: custom base64 encoded string of timestamp (8 bytes), randomness (12 bytes) and a CRC (4 bytes).
 func GenerateVersionId() string {
 	buf := make([]byte, 24)
 
@@ -23,7 +28,7 @@ func GenerateVersionId() string {
 	_, _ = rand.Read(buf[8:20])
 	binary.BigEndian.PutUint32(buf[20:], crc32.ChecksumIEEE(buf[:20]))
 
-	return base64.RawURLEncoding.EncodeToString(buf)
+	return versionIDEncoding.EncodeToString(buf)
 }
 
 // ValidVersionID distinguishes malformed IDs from deleted versions without
@@ -35,7 +40,7 @@ func ValidVersionID(id string) bool {
 	if len(id) != 32 {
 		return false
 	}
-	data, err := base64.RawURLEncoding.DecodeString(id)
+	data, err := versionIDEncoding.DecodeString(id)
 	return err == nil && len(data) == 24 &&
 		binary.BigEndian.Uint32(data[20:]) == crc32.ChecksumIEEE(data[:20])
 }

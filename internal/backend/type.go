@@ -132,6 +132,7 @@ type ErrorResponse struct {
 	MaxSizeAllowed        int      `xml:"MaxSizeAllowed,omitempty"`
 	Size                  int      `xml:"Size,omitempty"`
 	Condition             string   `xml:"Condition,omitempty"`
+	StorageClass          string   `xml:"StorageClass,omitempty"`
 	StorageClassRequested string   `xml:"StorageClassRequested,omitempty"`
 	ArgumentValue         *string  `xml:"ArgumentValue,omitempty"`
 	ArgumentName          string   `xml:"ArgumentName,omitempty"`
@@ -204,7 +205,7 @@ type RestoreRequest struct {
 	Unknown              []struct{}            `xml:",any"`
 	Description          string                `xml:"Description,omitempty"`
 	XMLName              xml.Name              `xml:"RestoreRequest"`
-	Days                 int                   `xml:"Days,omitempty"`
+	Days                 *int                  `xml:"Days,omitempty"`
 	GlacierJobParameters *GlacierJobParameters `xml:"GlacierJobParameters,omitempty"`
 }
 
@@ -335,16 +336,17 @@ type ListVersionsResult struct {
 
 // VersionInfo represents a single version in ListObjectVersions.
 type VersionInfo struct {
-	ChecksumAlgorithm string `xml:"ChecksumAlgorithm,omitempty"`
-	ChecksumType      string `xml:"ChecksumType,omitempty"`
-	Key               string `xml:"Key"`
-	VersionId         string `xml:"VersionId"`
-	IsLatest          bool   `xml:"IsLatest"`
-	LastModified      string `xml:"LastModified"`
-	ETag              string `xml:"ETag"`
-	Size              int64  `xml:"Size"`
-	StorageClass      string `xml:"StorageClass"`
-	Owner             *Owner `xml:"Owner,omitempty"`
+	RestoreStatus     *RestoreStatus `xml:"RestoreStatus,omitempty"`
+	ChecksumAlgorithm string         `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType      string         `xml:"ChecksumType,omitempty"`
+	Key               string         `xml:"Key"`
+	VersionId         string         `xml:"VersionId"`
+	IsLatest          bool           `xml:"IsLatest"`
+	LastModified      string         `xml:"LastModified"`
+	ETag              string         `xml:"ETag"`
+	Size              int64          `xml:"Size"`
+	StorageClass      string         `xml:"StorageClass"`
+	Owner             *Owner         `xml:"Owner,omitempty"`
 }
 
 // DeleteMarker represents a delete marker in ListObjectVersions.
