@@ -101,6 +101,7 @@ type ObjectVersions struct {
 
 // Object represents an S3 object with its metadata and content
 type Object struct {
+	AppendParts       int
 	ReplicationStatus string
 	Replicas          []string
 	KMSSettings
@@ -181,6 +182,7 @@ type ObjectPart struct {
 
 // PutObjectOptions contains options for PutObject operation.
 type PutObjectOptions struct {
+	WriteOffset          *int64
 	IfMatch, IfNoneMatch string
 	ACL                  *AccessControlPolicy
 	KMSSettings
@@ -286,6 +288,9 @@ var (
 		"bucket acl is incompatible with object ownership",
 	)
 	ErrPreconditionFailed = errors.New("precondition failed")
+	ErrInvalidWriteOffset = errors.New("invalid write offset")
+	ErrEncryptionMismatch = errors.New("encryption type mismatch")
+	ErrTooManyParts       = errors.New("too many parts")
 	ErrBadDigest          = errors.New(
 		"the content-md5 you specified did not match what we received",
 	)
