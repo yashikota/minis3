@@ -16,8 +16,6 @@ import tempfile
 import time
 from pathlib import Path
 
-# Tests whose ID holds one of these move gigabytes through an in-memory server.
-SKIPPED_IDS = ("5-gib",)
 SERVER_MEMORY_BYTES = 4 << 30
 # Negative-delivery checks can include several consecutive 60s waits.
 BEHAVIORAL_BUDGET_SECONDS = 240
@@ -140,8 +138,6 @@ def main():
     manifest = (args.suite / "manifest.jsonl").read_text().splitlines()
     rows = [json.loads(line) for line in manifest]
     rows = [r for r in rows if r["service"] == "s3" and r["kind"] == args.kind]
-    skipped = [r["id"] for r in rows if any(s in r["id"] for s in SKIPPED_IDS)]
-    rows = [r for r in rows if r["id"] not in set(skipped)]
 
     (args.out / "reports").mkdir(parents=True, exist_ok=True)
     ports = queue.Queue()
@@ -156,7 +152,7 @@ def main():
     counts = {name: 0 for name in (*VERDICTS.values(), "timeout", "not_scored")}
     for verdict in verdicts.values():
         counts[verdict] += 1
-    summary = {"kind": args.kind, "total": len(rows), "skipped": len(skipped), **counts}
+    summary = {"kind": args.kind, "total": len(rows), "skipped": 0, **counts}
     if args.kind == "wire":
         steps = [wire_steps(report) for _, report in results]
         summary["steps_passed"] = sum(passed for passed, _ in steps)
