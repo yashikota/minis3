@@ -329,6 +329,13 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 		r = withCallerAccessKey(r, session.caller)
 	}
 	path := r.URL.Path
+	if _, service := signingScope(
+		r,
+	); service == "lambda" && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") &&
+		(path == lambdaRoot || strings.HasPrefix(path, lambdaRoot+"/")) {
+		h.handleFunction(w, r)
+		return
+	}
 	if path == "/" {
 		if op, ok := strings.CutPrefix(
 			r.Header.Get("X-Amz-Target"),
