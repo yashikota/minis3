@@ -88,3 +88,38 @@ func TestQuietConditionalDeleteReportsOnlyFailedKeys(t *testing.T) {
 		t.Fatal("matching object was not removed")
 	}
 }
+
+func TestDeleteCopiedNullVersion(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const bucket = "suspended-copies"
+	mustCreateBucket(t, b, bucket)
+	mustPutObject(t, b, bucket, "source", "content")
+	if err := b.SetBucketVersioning(
+		bucket,
+		backend.VersioningSuspended,
+		backend.MFADeleteDisabled,
+	); err != nil {
+		t.Fatal(err)
+	}
+	const target = "http://example.test/" + bucket + "/copy"
+	w := doRequest(
+		h,
+		newRequest(
+			http.MethodPut,
+			target,
+			"",
+			map[string]string{"x-amz-copy-source": "/" + bucket + "/source"},
+		),
+	)
+	requireStatus(t, w, 200)
+	id := w.Header().Get("x-amz-version-id")
+	if id != "null" {
+		t.Fatalf("expected copied null version, got %q", id)
+	}
+	w = doRequest(h, newRequest(http.MethodDelete, target+"?versionId="+id, "", nil))
+	requireStatus(t, w, 204)
+	if w.Header().Get("x-amz-version-id") != id || w.Header().Get("x-amz-delete-marker") != "" {
+		t.Fatalf("expected deletion of the copied version, got %+v", w.Header())
+	}
+}

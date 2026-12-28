@@ -1390,11 +1390,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 		}
-		exposeVersion := obj.VersionId != backend.NullVersionId
-		if !exposeVersion {
-			status, _, _ := h.backend.GetBucketVersioning(bucketName)
-			exposeVersion = status != backend.VersioningUnset
-		}
+		exposeVersion := h.exposeObjectVersion(bucketName, obj.VersionId)
 
 		// Evaluate conditional headers before returning content
 		condResult := evaluateConditionalHeaders(r, obj)
@@ -1894,6 +1890,16 @@ func (h *Handler) isNoncurrentVersion(bucketName, key, versionId string) bool {
 	return current.VersionId != versionId
 }
 
+// GET and COPY expose the literal null version on suspended buckets so it
+// can be explicitly addressed, including by a subsequent DeleteObject.
+func (h *Handler) exposeObjectVersion(bucket, id string) bool {
+	if id != backend.NullVersionId {
+		return true
+	}
+	status, _, _ := h.backend.GetBucketVersioning(bucket)
+	return status != backend.VersioningUnset
+}
+
 // handleCopyObject handles copy object operations.
 func (h *Handler) handleCopyObject(
 	w http.ResponseWriter,
@@ -2294,8 +2300,7 @@ func (h *Handler) handleCopyObject(
 		w.Header().Set("x-amz-copy-source-version-id", srcVersionIdUsed)
 	}
 
-	// Add destination version ID header if versioning is enabled
-	if obj.VersionId != backend.NullVersionId {
+	if h.exposeObjectVersion(dstBucket, obj.VersionId) {
 		w.Header().Set("x-amz-version-id", obj.VersionId)
 	}
 	// Return SSE headers
