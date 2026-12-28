@@ -16,6 +16,17 @@ const (
 	holdFloorMessage = "The retain until date must be equal to or later than the current time plus the event hold duration."
 )
 
+func eventHoldDurationMessage(err error) string {
+	switch {
+	case errors.Is(err, backend.ErrEventHoldDays):
+		return "Event hold duration must be at most 36500 days."
+	case errors.Is(err, backend.ErrEventHoldYears):
+		return "Event hold duration must be at most 100 years."
+	default:
+		return "Event hold duration must be a positive integer value."
+	}
+}
+
 func validateEventHoldDuration(w http.ResponseWriter, d *backend.EventHoldDuration) bool {
 	if d == nil {
 		return true
@@ -24,7 +35,7 @@ func validateEventHoldDuration(w http.ResponseWriter, d *backend.EventHoldDurati
 		if errors.Is(err, backend.ErrInvalidObjectLockConfig) {
 			backend.WriteDetailedError(w, 400, *malformedConfig)
 		} else {
-			backend.WriteError(w, 400, "InvalidArgument", err.Error())
+			backend.WriteError(w, 400, "InvalidArgument", eventHoldDurationMessage(err))
 		}
 		return false
 	}
@@ -123,7 +134,7 @@ func parseEventHoldHeaders(
 	}
 	*unit = n
 	if err := duration.Validate(); err != nil {
-		invalidObjectArgument(w, name, err.Error(), &value)
+		invalidObjectArgument(w, name, eventHoldDurationMessage(err), &value)
 		return false
 	}
 	if until := opts.RetainUntilDate; until != nil && until.Before(duration.Until(time.Now())) {

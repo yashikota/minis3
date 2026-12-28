@@ -18,16 +18,21 @@ type EventHoldDuration struct {
 	Years int `xml:"Years,omitempty"`
 }
 
+var (
+	ErrEventHoldDays  = errors.New("event hold exceeds maximum days")
+	ErrEventHoldYears = errors.New("event hold exceeds maximum years")
+)
+
 func (d EventHoldDuration) Validate() error {
 	switch {
 	case (d.Days == 0) == (d.Years == 0):
 		return ErrInvalidObjectLockConfig
 	case d.Days < 0 || d.Years < 0:
-		return errors.New("Event hold duration must be a positive integer value.")
+		return ErrInvalidRetentionPeriod
 	case d.Days > 36500:
-		return errors.New("Event hold duration must be at most 36500 days.")
+		return ErrEventHoldDays
 	case d.Years > 100:
-		return errors.New("Event hold duration must be at most 100 years.")
+		return ErrEventHoldYears
 	}
 	return nil
 }
