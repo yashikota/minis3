@@ -47,7 +47,7 @@ func run(args []string) error {
 	}
 
 	b := backend.New()
-	h := handler.New(b)
+	h := handler.NewWithOptions(b, handler.Options{LegacyBucketDefaults: true, Ceph: true})
 
 	listener, err := listenFn("tcp", *addr)
 	if err != nil {

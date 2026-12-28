@@ -18,6 +18,7 @@ import (
 
 // Handler handles HTTP requests for S3 operations.
 type Handler struct {
+	options Options
 	backend *backend.Backend
 
 	lifecycleMu        sync.Mutex
@@ -90,8 +91,18 @@ var (
 )
 
 // New creates a new Handler with the given backend.
-func New(b *backend.Backend) *Handler {
-	return &Handler{
+func New(b *backend.Backend) *Handler { return NewWithOptions(b, Options{}) }
+
+// Options selects compatibility settings for non-AWS deployments.
+type Options struct {
+	// LegacyBucketDefaults enables ACLs without public access blocks and permits SSE-C by default.
+	LegacyBucketDefaults bool
+	// Ceph selects RGW protocol conventions where they differ from Amazon S3.
+	Ceph bool
+}
+
+func NewWithOptions(b *backend.Backend, options Options) *Handler {
+	return &Handler{options: options,
 		backend:           b,
 		hooks:             defaultHooks(),
 		pendingLogBatches: make(map[string]*serverAccessLogBatch),
