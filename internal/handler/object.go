@@ -2,8 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -350,72 +348,30 @@ func validateSSEHeaders(r *http.Request) (string, string) {
 	sse := r.Header.Get("x-amz-server-side-encryption")
 	sseKmsKeyId := r.Header.Get("x-amz-server-side-encryption-aws-kms-key-id")
 	sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm")
-	sseCKey := r.Header.Get("x-amz-server-side-encryption-customer-key")
-	sseCKeyMD5 := r.Header.Get("x-amz-server-side-encryption-customer-key-md5")
-
 	// Validate SSE algorithm value
 	if sse != "" && sse != "AES256" && sse != "aws:kms" && sse != "aws:kms:dsse" {
-		return "InvalidArgument", "Invalid x-amz-server-side-encryption header value."
+		return "InvalidArgument", "The encryption method specified is not supported"
 	}
 
 	// SSE-C and SSE-S3/SSE-KMS are mutually exclusive
 	if sseCA != "" && sse != "" {
-		return "InvalidArgument", "Server Side Encryption with Customer provided key and target encryption are mutually exclusive."
+		return "InvalidArgument", "Server Side Encryption with Customer provided key is incompatible with the encryption method specified"
 	}
 
 	// KMS key ID without aws:kms declaration
 	if sseKmsKeyId != "" && sse != "aws:kms" && sse != "aws:kms:dsse" {
-		return "InvalidArgument", "SSE-KMS key ID is not applicable without aws:kms encryption."
+		return "InvalidArgument", "Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"
 	}
 	// AWS allows omitting the KMS key ID when aws:kms/aws:kms:dsse is specified
 	// (the default KMS key is used), so an empty key ID is valid here.
 
-	// SSE-C header completeness: all or none
-	hasAlgo := sseCA != ""
-	hasKey := sseCKey != ""
-	hasMD5 := sseCKeyMD5 != ""
-	if hasAlgo || hasKey || hasMD5 {
-		if !hasAlgo || !hasKey || !hasMD5 {
-			return "InvalidArgument", "All SSE-C headers must be provided together."
-		}
-
-		// Validate SSE-C key MD5
-		keyBytes, err := base64.StdEncoding.DecodeString(sseCKey)
-		if err != nil {
-			return "InvalidArgument", "The SSE-C key is not valid base64."
-		}
-		computedMD5 := md5.Sum(keyBytes)
-		expectedMD5 := base64.StdEncoding.EncodeToString(computedMD5[:])
-		if expectedMD5 != sseCKeyMD5 {
-			return "InvalidArgument", "The calculated MD5 hash of the key did not match the hash that was provided."
-		}
-	}
-
-	return "", ""
+	return validateCustomerKey(r.Header, encryptionHeader+"-customer")
 }
 
 // validateSSECAccess checks if the request provides correct SSE-C headers to access an SSE-C encrypted object.
 // Returns true if access should be denied (caller should return 400).
 func validateSSECAccess(w http.ResponseWriter, r *http.Request, obj *backend.Object) bool {
-	if obj.SSECustomerAlgorithm == "" {
-		return false // not SSE-C encrypted
-	}
-	// Object was encrypted with SSE-C - require SSE-C headers on access
-	reqAlgo := r.Header.Get("x-amz-server-side-encryption-customer-algorithm")
-	reqKeyMD5 := r.Header.Get("x-amz-server-side-encryption-customer-key-md5")
-	if reqAlgo == "" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest",
-			"The object was stored using a form of Server Side Encryption. "+
-				"The correct parameters must be provided to retrieve the object.")
-		return true
-	}
-	// Verify key MD5 matches
-	if reqKeyMD5 != obj.SSECustomerKeyMD5 {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidRequest",
-			"The provided encryption parameters did not match the ones used originally.")
-		return true
-	}
-	return false
+	return denyCustomerKey(w, r.Header, obj, encryptionHeader+"-customer")
 }
 
 // setChecksumResponseHeaders sets checksum-related response headers based on object's checksum data.
@@ -1037,6 +993,21 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			return
 		}
 
+		if !validateRedirect(w, r.Header) {
+			return
+		}
+		opts, valid := parseObjectWriteHeaders(w, r)
+		if !valid {
+			return
+		}
+		if code, msg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); code != "" {
+			if code == "InvalidArgument" {
+				invalidObjectArgument(w, "x-amz-tagging", msg, new(r.Header.Get("x-amz-tagging")))
+			} else {
+				backend.WriteError(w, http.StatusBadRequest, code, msg)
+			}
+			return
+		}
 		var data []byte
 		var err error
 
@@ -1120,83 +1091,14 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 		}
 
-		if errCode, errMsg := validateTaggingHeader(r.Header.Get("x-amz-tagging")); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
-
-		opts := backend.PutObjectOptions{
-			ContentType:        r.Header.Get("Content-Type"),
-			Metadata:           extractMetadata(r),
-			CacheControl:       r.Header.Get("Cache-Control"),
-			Expires:            parseExpires(r.Header.Get("Expires")),
-			ContentEncoding:    storedContentEncoding,
-			ContentLanguage:    r.Header.Get("Content-Language"),
-			ContentDisposition: r.Header.Get("Content-Disposition"),
-			Tags:               inlineTags,
-		}
-
-		// Extract Object Lock headers
-		if lockMode := r.Header.Get("x-amz-object-lock-mode"); lockMode != "" {
-			opts.RetentionMode = lockMode
-		}
-		if retainUntil := r.Header.Get("x-amz-object-lock-retain-until-date"); retainUntil != "" {
-			t, err := backend.ParseRetainUntilDate(retainUntil)
-			if err != nil {
-				backend.WriteError(
-					w,
-					http.StatusBadRequest,
-					"InvalidArgument",
-					"Invalid x-amz-object-lock-retain-until-date header. Expected RFC3339 format.",
-				)
-				return
-			}
-			t = t.UTC().Truncate(time.Second)
-			opts.RetainUntilDate = &t
-		}
-		if legalHold := r.Header.Get("x-amz-object-lock-legal-hold"); legalHold != "" {
-			opts.LegalHoldStatus = legalHold
-		}
-
-		// Extract Storage Class header
-		if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
-			if code, msg := validateStorageClass(storageClass); code != "" {
-				backend.WriteError(w, http.StatusBadRequest, code, msg)
-				return
-			}
-			opts.StorageClass = storageClass
-		}
-
-		// Validate Server-Side Encryption headers
-		if errCode, errMsg := validateSSEHeaders(r); errCode != "" {
-			backend.WriteError(w, http.StatusBadRequest, errCode, errMsg)
-			return
-		}
-
-		// Extract Server-Side Encryption headers
-		if sse := r.Header.Get("x-amz-server-side-encryption"); sse != "" {
-			opts.ServerSideEncryption = sse
-		}
-		if sseKmsKeyId := r.Header.Get(
-			"x-amz-server-side-encryption-aws-kms-key-id",
-		); sseKmsKeyId != "" {
-			opts.SSEKMSKeyId = sseKmsKeyId
-		}
-		// SSE-C headers
-		if sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm"); sseCA != "" {
-			opts.SSECustomerAlgorithm = sseCA
-		}
-		if sseCKMD5 := r.Header.Get(
-			"x-amz-server-side-encryption-customer-key-md5",
-		); sseCKMD5 != "" {
-			opts.SSECustomerKeyMD5 = sseCKMD5
-		}
-
-		// Extract Website Redirect Location header
-		if redirect := r.Header.Get("x-amz-website-redirect-location"); redirect != "" {
-			opts.WebsiteRedirectLocation = redirect
-		}
-
+		opts.ContentType = r.Header.Get("Content-Type")
+		opts.Metadata = extractMetadata(r)
+		opts.CacheControl = r.Header.Get("Cache-Control")
+		opts.Expires = parseExpires(r.Header.Get("Expires"))
+		opts.ContentEncoding = storedContentEncoding
+		opts.ContentLanguage = r.Header.Get("Content-Language")
+		opts.ContentDisposition = r.Header.Get("Content-Disposition")
+		opts.Tags = inlineTags
 		opts.ChecksumAlgorithm = algorithm
 
 		requestOwner := h.requesterOwner(r)
@@ -1271,7 +1173,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 					w,
 					http.StatusBadRequest,
 					"InvalidRequest",
-					"Bucket is missing Object Lock Configuration",
+					"Bucket is missing ObjectLockConfiguration",
 				)
 				return
 			}
@@ -1334,8 +1236,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		// Reject SSE write-headers on read operations
 		if r.Header.Get("x-amz-server-side-encryption") != "" {
-			backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-				"x-amz-server-side-encryption header is not supported for this operation.")
+			invalidObjectArgument(w, encryptionHeader, "x-amz-server-side-encryption header is not supported for this operation.", new(r.Header.Get(encryptionHeader)))
 			return
 		}
 
@@ -1427,6 +1328,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 		checksumMode := r.Header.Get("x-amz-checksum-mode")
 		if checksumMode != "" && !strings.EqualFold(checksumMode, "ENABLED") {
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Value for x-amz-checksum-mode header is invalid.")
 			return
 		}
@@ -1956,29 +1861,60 @@ func (h *Handler) handleCopyObject(
 		return
 	}
 
+	if !validateRedirect(w, r.Header) {
+		return
+	}
 	// Get metadata directive
 	metadataDirective := r.Header.Get("x-amz-metadata-directive")
 	if metadataDirective == "" {
 		metadataDirective = "COPY"
 	}
 	if metadataDirective != "COPY" && metadataDirective != "REPLACE" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-			"Unknown metadata directive.")
+		invalidObjectArgument(w, "x-amz-metadata-directive", "Unknown metadata directive.", &metadataDirective)
 		return
 	}
 
-	// Evaluate copy source conditional headers if any are present
-	if r.Header.Get("x-amz-copy-source-if-match") != "" ||
-		r.Header.Get("x-amz-copy-source-if-none-match") != "" ||
-		r.Header.Get("x-amz-copy-source-if-modified-since") != "" ||
-		r.Header.Get("x-amz-copy-source-if-unmodified-since") != "" {
-		var srcObj *backend.Object
-		var err error
-		if srcVersionId != "" {
-			srcObj, err = h.backend.GetObjectVersion(srcBucket, srcKey, srcVersionId)
-		} else {
-			srcObj, err = h.backend.GetObject(srcBucket, srcKey)
-		}
+	// Extract Website Redirect Location header for copy
+	websiteRedirect := r.Header.Get("x-amz-website-redirect-location")
+
+	// Check for self-copy without REPLACE. Copying an older version onto
+	// its own key is AWS's documented way to restore a previous version,
+	// so a copy source that names a non-current version is allowed.
+	if srcBucket == dstBucket && srcKey == dstKey && metadataDirective != "REPLACE" &&
+		!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
+		websiteRedirect == "" &&
+		r.Header.Get("x-amz-storage-class") == "" &&
+		r.Header.Get("x-amz-server-side-encryption") == "" {
+		backend.WriteError(
+			w,
+			http.StatusBadRequest,
+			"InvalidRequest",
+			"This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.",
+		)
+		return
+	}
+
+	// Get tagging directive
+	taggingDirective := r.Header.Get("x-amz-tagging-directive")
+	if taggingDirective == "" {
+		taggingDirective = "COPY"
+	}
+	if taggingDirective != "COPY" && taggingDirective != "REPLACE" {
+		invalidObjectArgument(w, "x-amz-tagging-directive", "Unknown tagging directive.", &taggingDirective)
+		return
+	}
+
+	if value := r.Header.Get("x-amz-object-annotation-directive"); value != "" && value != "COPY" && value != "EXCLUDE" {
+		invalidObjectArgument(w, "x-amz-object-annotation-directive", "The annotation directive is not valid. Valid values are COPY and EXCLUDE.", &value)
+		return
+	}
+	common, valid := parseObjectWriteHeaders(w, r)
+	if !valid {
+		return
+	}
+	// Validate source encryption before copying data to a new destination.
+	{
+		srcObj, err := h.backend.GetObjectVersion(srcBucket, srcKey, srcVersionId)
 		if err != nil {
 			if errors.Is(err, backend.ErrBucketNotFound) {
 				backend.WriteError(
@@ -2023,6 +1959,9 @@ func (h *Handler) handleCopyObject(
 			return
 		}
 
+		if denyCustomerKey(w, r.Header, srcObj, "x-amz-copy-source-server-side-encryption-customer") {
+			return
+		}
 		condResult := evaluateCopySourceConditionals(r, srcObj)
 		if condResult.ShouldReturn {
 			backend.WriteError(
@@ -2033,37 +1972,6 @@ func (h *Handler) handleCopyObject(
 			)
 			return
 		}
-	}
-
-	// Extract Website Redirect Location header for copy
-	websiteRedirect := r.Header.Get("x-amz-website-redirect-location")
-
-	// Check for self-copy without REPLACE. Copying an older version onto
-	// its own key is AWS's documented way to restore a previous version,
-	// so a copy source that names a non-current version is allowed.
-	if srcBucket == dstBucket && srcKey == dstKey && metadataDirective != "REPLACE" &&
-		!h.isNoncurrentVersion(srcBucket, srcKey, srcVersionId) &&
-		websiteRedirect == "" &&
-		r.Header.Get("x-amz-storage-class") == "" &&
-		r.Header.Get("x-amz-server-side-encryption") == "" {
-		backend.WriteError(
-			w,
-			http.StatusBadRequest,
-			"InvalidRequest",
-			"This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.",
-		)
-		return
-	}
-
-	// Get tagging directive
-	taggingDirective := r.Header.Get("x-amz-tagging-directive")
-	if taggingDirective == "" {
-		taggingDirective = "COPY"
-	}
-	if taggingDirective != "COPY" && taggingDirective != "REPLACE" {
-		backend.WriteError(w, http.StatusBadRequest, "InvalidArgument",
-			"Unknown tagging directive.")
-		return
 	}
 
 	// Build copy options
@@ -2092,58 +2000,15 @@ func (h *Handler) handleCopyObject(
 		}
 	}
 
-	// Extract Object Lock headers
-	if lockMode := r.Header.Get("x-amz-object-lock-mode"); lockMode != "" {
-		opts.RetentionMode = lockMode
-	}
-	if retainUntil := r.Header.Get("x-amz-object-lock-retain-until-date"); retainUntil != "" {
-		t, err := backend.ParseRetainUntilDate(retainUntil)
-		if err != nil {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"Invalid x-amz-object-lock-retain-until-date header. Expected RFC3339 format.",
-			)
-			return
-		}
-		t = t.UTC().Truncate(time.Second)
-		opts.RetainUntilDate = &t
-	}
-	if legalHold := r.Header.Get("x-amz-object-lock-legal-hold"); legalHold != "" {
-		opts.LegalHoldStatus = legalHold
-	}
-
-	// Extract Server-Side Encryption headers
-	if sse := r.Header.Get("x-amz-server-side-encryption"); sse != "" {
-		opts.ServerSideEncryption = sse
-	}
-	if sseKmsKeyId := r.Header.Get(
-		"x-amz-server-side-encryption-aws-kms-key-id",
-	); sseKmsKeyId != "" {
-		opts.SSEKMSKeyId = sseKmsKeyId
-	}
-	// SSE-C headers
-	if sseCA := r.Header.Get("x-amz-server-side-encryption-customer-algorithm"); sseCA != "" {
-		opts.SSECustomerAlgorithm = sseCA
-	}
-	if sseCKMD5 := r.Header.Get("x-amz-server-side-encryption-customer-key-md5"); sseCKMD5 != "" {
-		opts.SSECustomerKeyMD5 = sseCKMD5
-	}
-
-	// Extract Storage Class header
-	if storageClass := r.Header.Get("x-amz-storage-class"); storageClass != "" {
-		if code, msg := validateStorageClass(storageClass); code != "" {
-			backend.WriteError(w, http.StatusBadRequest, code, msg)
-			return
-		}
-		opts.StorageClass = storageClass
-	}
-
-	// Set Website Redirect Location
-	if websiteRedirect != "" {
-		opts.WebsiteRedirectLocation = websiteRedirect
-	}
+	opts.RetentionMode = common.RetentionMode
+	opts.RetainUntilDate = common.RetainUntilDate
+	opts.LegalHoldStatus = common.LegalHoldStatus
+	opts.ServerSideEncryption = common.ServerSideEncryption
+	opts.SSEKMSKeyId = common.SSEKMSKeyId
+	opts.SSECustomerAlgorithm = common.SSECustomerAlgorithm
+	opts.SSECustomerKeyMD5 = common.SSECustomerKeyMD5
+	opts.StorageClass = common.StorageClass
+	opts.WebsiteRedirectLocation = common.WebsiteRedirectLocation
 
 	// Extract Checksum Algorithm
 	if checksumAlgo := r.Header.Get("x-amz-checksum-algorithm"); checksumAlgo != "" {
@@ -2252,7 +2117,7 @@ func (h *Handler) handleCopyObject(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration",
+				"Bucket is missing ObjectLockConfiguration",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())

@@ -51,8 +51,8 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 		headers := map[string]string{
 			"Authorization": authHeader("minis3-access-key"),
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
-			"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-			"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+			"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+			"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 		}
 		uploadID := createMultipartUpload(t, h, "mp-sse", "ssec", headers)
 		w := doRequest(
@@ -70,7 +70,7 @@ func TestUploadPartSSEResponseHeaderBranches(t *testing.T) {
 			t.Fatalf("unexpected sse-c algorithm header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-customer-key-md5"); got != "Xr4ilOzQ4PCOq3aQ0qbuaQ==" {
+			Get("x-amz-server-side-encryption-customer-key-md5"); got != "hRasmdxgYDKV3nvbahU1MA==" {
 			t.Fatalf("unexpected sse-c md5 header: %q", got)
 		}
 	})
@@ -271,8 +271,8 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 					"Authorization":     authHeader("dst-owner"),
 					"x-amz-copy-source": "/src-copy-branch/src",
 					"x-amz-server-side-encryption-customer-algorithm": "AES256",
-					"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-					"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+					"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+					"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 				},
 			),
 		)
@@ -348,8 +348,8 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 					"Authorization":     authHeader("dst-owner"),
 					"x-amz-copy-source": "/src-copy-branch/src",
 					"x-amz-server-side-encryption-customer-algorithm": "AES256",
-					"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-					"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+					"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+					"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 				},
 			),
 		)
@@ -380,12 +380,12 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			map[string]string{
 				"Authorization": authHeader("dst-owner"),
 				"x-amz-server-side-encryption-customer-algorithm": "AES256",
-				"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-				"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+				"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+				"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 			},
 		)
 		if upload, ok := b.GetUpload(uploadID); !ok ||
-			upload.SSECustomerKeyMD5 != "Xr4ilOzQ4PCOq3aQ0qbuaQ==" {
+			upload.SSECustomerKeyMD5 != "hRasmdxgYDKV3nvbahU1MA==" {
 			t.Fatalf(
 				"unexpected upload sse-c state: ok=%v algo=%q md5=%q",
 				ok,
@@ -406,8 +406,8 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 					"Authorization":     authHeader("dst-owner"),
 					"x-amz-copy-source": "/src-copy-branch/src",
 					"x-amz-server-side-encryption-customer-algorithm": "AES256",
-					"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-					"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+					"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+					"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 				},
 			),
 		)
@@ -417,7 +417,7 @@ func TestUploadPartCopyAdditionalBranches(t *testing.T) {
 			t.Fatalf("unexpected sse-c algorithm header: %q", got)
 		}
 		if got := w.Header().
-			Get("x-amz-server-side-encryption-customer-key-md5"); got != "Xr4ilOzQ4PCOq3aQ0qbuaQ==" {
+			Get("x-amz-server-side-encryption-customer-key-md5"); got != "hRasmdxgYDKV3nvbahU1MA==" {
 			t.Fatalf("unexpected sse-c md5 header: %q", got)
 		}
 	})

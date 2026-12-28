@@ -267,7 +267,7 @@ func TestValidateSSEHeaders(t *testing.T) {
 
 	t.Run("valid sse-c", func(t *testing.T) {
 		r := req()
-		key := []byte("secret")
+		key := []byte("0123456789abcdef0123456789abcdef")
 		keyB64 := base64.StdEncoding.EncodeToString(key)
 		sum := md5.Sum(key)
 		md5B64 := base64.StdEncoding.EncodeToString(sum[:])
@@ -370,7 +370,9 @@ func TestValidateSSEHeaders_SSEKMSKeyIdOptional(t *testing.T) {
 
 func TestValidateSSECAccess(t *testing.T) {
 	t.Parallel()
-	obj := &backend.Object{SSECustomerAlgorithm: "AES256", SSECustomerKeyMD5: "expected-md5"}
+	key := []byte("0123456789abcdef0123456789abcdef")
+	sum := md5.Sum(key)
+	obj := &backend.Object{SSECustomerAlgorithm: "AES256", SSECustomerKeyMD5: base64.StdEncoding.EncodeToString(sum[:])}
 
 	t.Run("not sse-c object", func(t *testing.T) {
 		w := httptest.NewRecorder()
@@ -408,7 +410,8 @@ func TestValidateSSECAccess(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
 		r.Header.Set("x-amz-server-side-encryption-customer-algorithm", "AES256")
-		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", "expected-md5")
+		r.Header.Set("x-amz-server-side-encryption-customer-key-md5", obj.SSECustomerKeyMD5)
+		r.Header.Set("x-amz-server-side-encryption-customer-key", base64.StdEncoding.EncodeToString(key))
 		if denied := validateSSECAccess(w, r, obj); denied {
 			t.Fatal("did not expect access denial")
 		}

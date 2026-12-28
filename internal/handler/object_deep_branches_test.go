@@ -224,12 +224,14 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 
 	ssecReqHeaders := map[string]string{
 		"x-amz-server-side-encryption-customer-algorithm": "AES256",
+		"x-amz-server-side-encryption-customer-key":       keyB64,
 		"x-amz-server-side-encryption-customer-key-md5":   md5B64,
 	}
 
 	t.Run("get wrong sse-c md5", func(t *testing.T) {
 		headers := map[string]string{
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
+			"x-amz-server-side-encryption-customer-key":       keyB64,
 			"x-amz-server-side-encryption-customer-key-md5":   "wrong",
 		}
 		w := doRequest(
@@ -237,12 +239,13 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 			newRequest(http.MethodGet, "http://example.test/obj-ssec/key", "", headers),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidRequest")
+		requireS3ErrorCode(t, w, "InvalidArgument")
 	})
 
 	t.Run("get conditional precondition failed", func(t *testing.T) {
 		headers := map[string]string{
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
+			"x-amz-server-side-encryption-customer-key":       keyB64,
 			"x-amz-server-side-encryption-customer-key-md5":   md5B64,
 			"If-Match": "\"other\"",
 		}
@@ -298,6 +301,7 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 				"",
 				map[string]string{
 					"x-amz-server-side-encryption-customer-algorithm": "AES256",
+					"x-amz-server-side-encryption-customer-key":       keyB64,
 					"x-amz-server-side-encryption-customer-key-md5":   md5B64,
 					"If-Match": "\"other\"",
 				},
