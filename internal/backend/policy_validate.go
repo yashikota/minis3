@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -48,18 +49,20 @@ var (
 // silently: unknown elements, unknown condition operators, malformed values,
 // unknown s3 actions, and statements missing a required element.
 func ValidateBucketPolicy(policy, bucketName string) error {
-	if len(policy) > MaxBucketPolicySize {
-		return policyError("Policies must be less than %d bytes", MaxBucketPolicySize)
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(policy)); err != nil {
+		return policyError("This policy contains invalid Json")
 	}
-	decoder := json.NewDecoder(strings.NewReader(policy))
+	if compact.Len() > MaxBucketPolicySize {
+		return policyError("Normalized policy document exceeds the maximum allowed size of %d bytes", MaxBucketPolicySize)
+	}
+	decoder := json.NewDecoder(&compact)
 	decoder.UseNumber()
 	var doc any
 	if err := decoder.Decode(&doc); err != nil {
 		return policyError("This policy contains invalid Json")
 	}
-	if decoder.More() {
-		return policyError("This policy contains invalid Json")
-	}
+
 	top, ok := doc.(map[string]any)
 	if !ok {
 		return policyError("This policy contains invalid Json")
@@ -189,7 +192,7 @@ func exactlyOne(stmt map[string]any, element, notElement string) (string, error)
 	_, hasNot := stmt[notElement]
 	switch {
 	case has && hasNot:
-		return "", policyError("Statement cannot contain both %s and %s", element, notElement)
+		return "", policyError("Statement/policy already has instance of %s", element)
 	case has:
 		return element, nil
 	case hasNot:

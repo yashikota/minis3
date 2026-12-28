@@ -989,7 +989,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		if !h.checkAccessWithContext(r, bucketName, "s3:PutObject", key, backend.PolicyEvalContext{
 			RequestObjectTags: inlineTags,
 		}) {
-			backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+			h.writeDeniedOperation(w, r, bucketName, "s3:PutObject", key)
 			return
 		}
 

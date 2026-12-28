@@ -260,7 +260,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	if op := resolveS3Operation(r, key); op.Auth == authRouter &&
 		!h.authorizeOperation(r, bucketName, key, op) {
-		backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+		h.writeDeniedOperation(w, r, bucketName, op.action(r.URL.Query()), key)
 		return
 	}
 
@@ -1009,6 +1009,15 @@ func (h *Handler) loggingACLRequired(r *http.Request, bucketName, key string) st
 // checkAccess evaluates bucket policy for the current request.
 // Returns true if access is allowed, false if denied.
 func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) bool {
+	return h.checkAccessWithContext(r, bucketName, action, key, backend.PolicyEvalContext{})
+}
+
+// checkAccessWithContext evaluates bucket policy with additional context (tags, etc.).
+func (h *Handler) checkAccessWithContext(
+	r *http.Request,
+	bucketName, action, key string,
+	ctx backend.PolicyEvalContext,
+) bool {
 	bucket, ok := h.backend.GetBucket(bucketName)
 	if !ok {
 		return true // bucket doesn't exist yet, allow
@@ -1023,7 +1032,7 @@ func (h *Handler) checkAccess(r *http.Request, bucketName, action, key string) b
 		requesterCanonicalID = backend.OwnerForAccessKey(accessKey).ID
 	}
 
-	ctx := h.fillPolicyContext(r, bucketName, action, key, backend.PolicyEvalContext{})
+	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
 
 	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
 
@@ -1266,54 +1275,6 @@ func isBucketPolicyAction(action string) bool {
 	default:
 		return false
 	}
-}
-
-// checkAccessWithContext evaluates bucket policy with additional context (tags, etc.).
-func (h *Handler) checkAccessWithContext(
-	r *http.Request,
-	bucketName, action, key string,
-	ctx backend.PolicyEvalContext,
-) bool {
-	bucket, ok := h.backend.GetBucket(bucketName)
-	if !ok {
-		return true
-	}
-
-	accessKey := extractAccessKey(r)
-	isOwner := accessKey == bucket.OwnerAccessKey
-	ownerImplicit := bucket.OwnerAccessKey == "" && isAnonymousRequest(r)
-
-	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
-
-	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
-
-	if effect == backend.PolicyEffectDeny {
-		if isOwner && !bucket.PolicyDenySelfAccess && isBucketPolicyAction(action) {
-			// Owner exempt from deny for bucket policy management
-		} else {
-			return false
-		}
-	}
-
-	publicBlock := h.getBucketPublicAccessBlock(bucketName)
-	restrictPublicBuckets := publicBlock != nil && publicBlock.RestrictPublicBuckets
-	hasPublicPolicy := backend.IsPolicyPublic(bucket.Policy)
-	if restrictPublicBuckets && hasPublicPolicy && !isOwner && !ownerImplicit {
-		return false
-	}
-
-	if effect == backend.PolicyEffectAllow {
-		return true
-	}
-	// Bucket owner access is preserved unless explicitly denied.
-	if isOwner && (key == "" || ownerImplicit || ownerBypassesObjectACL(action)) {
-		return true
-	}
-	if backend.HasAllowStatementForRequest(bucket.Policy, ctx) {
-		return false
-	}
-
-	return h.checkAccess(r, bucketName, action, key)
 }
 
 func (h *Handler) getBucketPublicAccessBlock(
@@ -1845,4 +1806,25 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 			}
 		}
 	}
+}
+
+func (h *Handler) denyAccess(w http.ResponseWriter, r *http.Request, action, bucket, key, reason string) {
+	arn := h.backend.PrincipalForAccessKey(extractAccessKey(r)).ARN
+	message := "Access Denied"
+	if arn != "" && reason != "" {
+		message = fmt.Sprintf("User: %s is not authorized to perform: %s on resource: %q %s", arn, action, policyResourceARN(bucket, key), reason)
+	}
+	backend.WriteError(w, http.StatusForbidden, "AccessDenied", message)
+}
+
+// Enhanced S3 denial messages are limited to requests from the owning account.
+func (h *Handler) writeDeniedOperation(w http.ResponseWriter, r *http.Request, bucket, action, key string) {
+	reason := ""
+	if b, ok := h.backend.GetBucket(bucket); ok && b.OwnerAccessKey == extractAccessKey(r) && b.Policy != "" {
+		ctx := h.fillPolicyContext(r, bucket, action, key, backend.PolicyEvalContext{})
+		if backend.EvaluateBucketPolicyAccess(b.Policy, ctx) == backend.PolicyEffectDeny {
+			reason = "with an explicit deny in a resource-based policy"
+		}
+	}
+	h.denyAccess(w, r, action, bucket, key, reason)
 }
