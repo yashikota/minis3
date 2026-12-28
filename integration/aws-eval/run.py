@@ -124,6 +124,20 @@ def wire_steps(report):
         return 0, 0
 
 
+def write_badge(summary, path):
+    # Count whole cases, including timeouts and errors in the denominator.
+    passed, total = summary["passed"], summary["total"]
+    if not 0 <= passed <= total or total == 0:
+        raise ValueError("invalid AWS evaluation counts")
+    badge = {
+        "schemaVersion": 1,
+        "label": "AWS " + summary["kind"].capitalize(),
+        "message": f"{passed / total:.2%} ({passed}/{total})",
+        "color": "brightgreen" if passed == total else "yellow" if passed else "red",
+    }
+    path.write_text(json.dumps(badge, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("wire", "behavioral"))
@@ -163,6 +177,7 @@ def main():
         "".join(f"{i}\n" for i, v in sorted(verdicts.items()) if v == "passed")
     )
     (args.out / "verdicts.json").write_text(json.dumps(verdicts, indent=1, sort_keys=True))
+    write_badge(summary, args.out / "badge.json")
     print(json.dumps(summary))
     if counts["passed"] == 0:
         raise SystemExit("no test passed: the harness is broken")

@@ -14,10 +14,64 @@ tasks:
 
   test:
     desc: "All Tests"
+    preconditions: &aws-cli
+      - sh: command -v aws >/dev/null
+        msg: "Install AWS CLI v2 and put aws on PATH for the Behavioral checks. AWS credentials are not required."
     cmds:
       - task: unit-test
       - task: sdk-test
       - task: s3-test
+      - task: aws-eval
+
+  aws-eval:
+    desc: "Run both AWS S3 evaluations"
+    preconditions: *aws-cli
+    cmds:
+      - task: aws-eval-wire
+      - task: aws-eval-behavioral
+
+  aws-eval-wire:
+    desc: "Replay AWS S3 wire fixtures"
+    cmds:
+      - task: aws-eval-run
+        vars: {KIND: wire}
+
+  aws-eval-behavioral:
+    desc: "Run AWS S3 behavioral checks"
+    preconditions: *aws-cli
+    cmds:
+      - task: aws-eval-run
+        vars: {KIND: behavioral}
+
+  aws-eval-setup:
+    internal: true
+    run: once
+    vars:
+      # aws/aws-emulator-evaluation-suite v1.0.4
+      REV: f50b34c641b6bf6672ece25e44e6ac269475d276
+    cmds:
+      - |
+        set -e
+        suite=.aws-eval/suite
+        if [ ! -d "$suite/.git" ]; then
+          git clone --filter=blob:none --no-checkout https://github.com/aws/aws-emulator-evaluation-suite.git "$suite"
+          git -C "$suite" sparse-checkout set src behavioral/s3 wire/s3
+        fi
+        if ! git -C "$suite" cat-file -e "{{.REV}}^{commit}" 2>/dev/null; then
+          git -C "$suite" fetch origin {{.REV}}
+        fi
+        git -C "$suite" checkout --detach {{.REV}}
+      - uv sync --locked --extra checks --project .aws-eval/suite
+      - go build -o .aws-eval/minis3 ./cmd/minis3
+
+  aws-eval-run:
+    internal: true
+    cmds:
+      - task: aws-eval-setup
+      - >-
+        python3 integration/aws-eval/run.py {{.KIND}}
+        --suite .aws-eval/suite --minis3 .aws-eval/minis3
+        --out .aws-eval/results/{{.KIND}}
 
   unit-test:
     desc: "Unit test"
@@ -113,7 +167,9 @@ tasks:
     dir: integration/s3-test
     cmds:
       - task: s3-test-setup
-      - docker compose up --build --abort-on-container-exit 2>&1 | tee s3-test.log
+      - |
+        set -o pipefail
+        docker compose up --build --exit-code-from s3tests 2>&1 | tee s3-test.log
 
   s3-test-setup:
     desc: "Fetch s3-tests submodule (required for s3-test)"
