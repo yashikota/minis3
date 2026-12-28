@@ -33,7 +33,7 @@ func (h *Handler) handleBucketSetting(w http.ResponseWriter, r *http.Request, bu
 		writeConfiguration(w, string(data))
 		return
 	}
-	malformed := func() { backend.WriteConfigurationError(w, *malformedConfig) }
+	malformed := func() { backend.WriteDetailedError(w, 400, *malformedConfig) }
 	if xml.NewDecoder(r.Body).Decode(&doc) != nil || doc.XMLName.Local != c.root || len(doc.Unknown) != 0 {
 		malformed()
 		return

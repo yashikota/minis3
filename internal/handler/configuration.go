@@ -31,6 +31,11 @@ func configurationFor(q url.Values) (configuration, bool) {
 		{"default-storage-class", "DefaultStorageClassConfiguration", ""},
 		{"replication", "ReplicationConfiguration", ""},
 		{"notification", "NotificationConfiguration", ""},
+		{"metadataTable", "MetadataTableConfiguration", ""},
+		{"metadataConfiguration", "MetadataConfiguration", ""},
+		{"metadataInventoryTable", "InventoryTableConfiguration", ""},
+		{"metadataJournalTable", "JournalTableConfiguration", ""},
+		{"metadataAnnotationTable", "AnnotationTableConfiguration", ""},
 		{"accelerate", "AccelerateConfiguration", ""},
 	} {
 		if q.Has(c.query) {
@@ -43,6 +48,18 @@ func configurationFor(q url.Values) (configuration, bool) {
 func (c configuration) operation(method, id string) s3Operation {
 	operation, action := "Bucket"+c.root, c.root
 	switch c.query {
+	case "metadataConfiguration", "metadataTable":
+		verb := map[string]string{"GET": "Get", "POST": "Create", "DELETE": "Delete"}[method]
+		if verb == "" {
+			return unauthorizedOp
+		}
+		return routerOp(verb+operation, "s3:"+verb+"BucketMetadataTableConfiguration")
+	case "metadataAnnotationTable", "metadataInventoryTable", "metadataJournalTable":
+		if method != http.MethodPut {
+			return unauthorizedOp
+		}
+		name := "UpdateBucketMetadata" + c.root
+		return routerOp(name, "s3:"+name)
 	case "replication":
 		operation = "BucketReplication"
 	case "notification":
@@ -81,6 +98,10 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 	bucket, ok := h.backend.GetBucket(name)
 	if !ok {
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	if strings.HasPrefix(c.query, "metadata") {
+		h.handleMetadata(w, r, bucket, c)
 		return
 	}
 	if c.query == "abac" || c.query == "default-storage-class" {
@@ -125,7 +146,7 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 			document, err = c.parse(r, id)
 		}
 		if err != nil {
-			backend.WriteConfigurationError(w, *err)
+			backend.WriteDetailedError(w, 400, *err)
 			return
 		}
 	}
