@@ -63,6 +63,7 @@ func TestValidateMultipartSSECustomerHeaders(t *testing.T) {
 }
 
 func TestPartEncryption(t *testing.T) {
+	h := &Handler{}
 	t.Parallel()
 	keyAndDigest := func(b string) (string, string) {
 		raw := []byte(strings.Repeat(b, 32))
@@ -83,7 +84,7 @@ func TestPartEncryption(t *testing.T) {
 		r.Header.Set(encryptionHeader+"-customer-key", tc.key)
 		r.Header.Set(encryptionHeader+"-customer-key-md5", tc.digest)
 		w := httptest.NewRecorder()
-		if validatePartEncryption(w, r, u) != (tc.code == "") {
+		if h.validatePartEncryption(w, r, u) != (tc.code == "") {
 			t.Fatalf("unexpected encryption result: %v", w.Body)
 		}
 		if tc.code != "" {
@@ -251,4 +252,19 @@ func TestHeadCustomerEncryptedPart(t *testing.T) {
 	headers[encryptionHeader+"-customer-key"] = base64.StdEncoding.EncodeToString(key)
 	headers[encryptionHeader+"-customer-algorithm"] = "AES256"
 	requireStatus(t, doRequest(h, newRequest("HEAD", target+"?partNumber=1", "", headers)), 206)
+}
+
+func TestPartEncryptionUsesInitiatedKey(t *testing.T) {
+	t.Parallel()
+	r := httptest.NewRequest("PUT", "/", nil)
+	r.Header.Set(encryptionHeader, "aws:kms")
+	r.Header.Set(encryptionHeader+"-aws-kms-key-id", "other")
+	u := &backend.MultipartUpload{ServerSideEncryption: "aws:kms", SSEKMSKeyId: "original"}
+	for _, ceph := range []bool{false, true} {
+		h := &Handler{options: Options{Ceph: ceph}}
+		w := httptest.NewRecorder()
+		if h.validatePartEncryption(w, r, u) != ceph || u.SSEKMSKeyId != "original" {
+			t.Fatalf("Ceph=%t: %s", ceph, w.Body)
+		}
+	}
 }

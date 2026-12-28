@@ -29,6 +29,9 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	}
 	if action != "" {
 		switch action {
+		case "DescribeRegions":
+			describeRegions(w)
+			return
 		case "CreateTopic", "SetTopicAttributes", "DeleteTopic":
 			h.handleTopic(w, r, action)
 			return

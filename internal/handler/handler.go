@@ -292,9 +292,24 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	// Verify presigned URL if applicable
 	if isPresignedURL(r) {
+		// Keep literal dot segments, but reject paths that would escape the URL root.
+		depth := 0
+		for part := range strings.SplitSeq(r.URL.Path, "/") {
+			switch part {
+			case "", ".":
+			case "..":
+				depth--
+				if depth < 0 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			default:
+				depth++
+			}
+		}
 		if err := h.hooks.verifyPresignedURL(r); err != nil {
 			if pe, ok := err.(*presignedError); ok {
-				backend.WriteError(w, http.StatusForbidden, pe.code, pe.message)
+				pe.write(w)
 			} else {
 				backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 			}
@@ -303,7 +318,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.hooks.verifyAuthorizationHeader(r); err != nil {
 		if pe, ok := err.(*presignedError); ok {
-			backend.WriteError(w, http.StatusForbidden, pe.code, pe.message)
+			pe.write(w)
 		} else {
 			backend.WriteError(w, http.StatusForbidden, "AccessDenied", err.Error())
 		}
@@ -1857,6 +1872,10 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 	r := rw.request
 	if r == nil {
 		return
+	}
+	if e.Code == "MethodNotAllowed" && rw.Header().Get("x-amz-delete-marker") == "true" {
+		e.Method = r.Method
+		e.ResourceType = "DeleteMarker"
 	}
 	bucket, key := extractBucketAndKey(r.URL.Path)
 	if strings.HasSuffix(bucket, "--x-s3") {

@@ -916,3 +916,22 @@ func TestVerifyPostFormV4(t *testing.T) {
 		t.Fatalf("missing date: %+v", e)
 	}
 }
+
+func TestPostFormCustomerKey(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustPublicWriteBucket(t, b, "post-upload", "minis3-access-key")
+	allowSSECForTest(t, b, "post-upload")
+	fields := map[string]string{
+		"key": "doc", encryptionHeader + "-customer-algorithm": "AES256",
+		encryptionHeader + "-customer-key":     "pO3upElrwuEXSoFwCfnZPdSsmt/xWeFa0N9KgDijwVs=",
+		encryptionHeader + "-customer-key-md5": "DWygnHRtgiJ77HCm+1rvHw==",
+	}
+	w := postMultipartForm(t, h, "https://example.test/post-upload", fields, "doc", "data")
+	requireStatus(t, w, 204)
+	obj, err := b.GetObject("post-upload", "doc")
+	if err != nil || obj.SSECustomerAlgorithm != "AES256" ||
+		obj.SSECustomerKeyMD5 != fields[encryptionHeader+"-customer-key-md5"] {
+		t.Fatalf("missing SSE-C settings: %v", err)
+	}
+}

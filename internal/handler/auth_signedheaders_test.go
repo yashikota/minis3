@@ -219,7 +219,7 @@ func signV4HeaderRequest(
 
 func TestVerifyAuthorizationHeaderV4DateHeaderFallback(t *testing.T) {
 	t.Parallel()
-	when := time.Date(2026, time.October, 3, 17, 56, 2, 0, time.UTC)
+	when := time.Now().UTC().Truncate(time.Second)
 
 	t.Run("date only verifies", func(t *testing.T) {
 		req := signV4HeaderRequest(t, "minis3-access-key", when, map[string]string{

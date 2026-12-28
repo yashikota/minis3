@@ -126,7 +126,7 @@ func (h *Handler) validateCompletion(
 		}
 	}
 	if u.SSECustomerAlgorithm != "" &&
-		(u.ChecksumAlgorithm != "" || hasCustomerKeyHeaders(r.Header)) {
+		(h.options.Ceph || u.ChecksumAlgorithm != "" || hasCustomerKeyHeaders(r.Header)) {
 		code, _ := validateMultipartSSECustomerHeaders(u, r)
 		keyCode, _ := validateCustomerKey(r.Header, encryptionHeader+"-customer")
 		if code != "" || keyCode != "" {

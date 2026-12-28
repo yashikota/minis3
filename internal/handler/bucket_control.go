@@ -175,8 +175,14 @@ func decodePublicAccessBlock(body []byte) (backend.PublicAccessBlockConfiguratio
 
 func (h *Handler) validBucketScope(w http.ResponseWriter, r *http.Request, name string) bool {
 	region, service := signingScope(r)
-	if region == "" || service != "s3" || h.options.Ceph ||
-		(r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	if region == "" || service != "s3" || h.options.Ceph {
+		return true
+	}
+	// Bucket creation can specify a location different from the global endpoint.
+	if _, key := extractBucketAndKey(
+		r.URL.Path,
+	); key == "" && r.Method != http.MethodGet &&
+		r.Method != http.MethodHead {
 		return true
 	}
 	bucket, ok := h.backend.GetBucket(name)
