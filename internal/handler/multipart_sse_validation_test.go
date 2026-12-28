@@ -208,10 +208,10 @@ func TestHandleCompleteMultipartUploadRejectsMissingSSECHeaders(t *testing.T) {
 		"complete-ssec",
 		"obj",
 		map[string]string{
-			"Authorization": authHeader("minis3-access-key"),
+			"x-amz-checksum-algorithm": "CRC32", "Authorization": authHeader("minis3-access-key"),
 			"x-amz-server-side-encryption-customer-algorithm": "AES256",
-			"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-			"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+			"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+			"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 		},
 	)
 
@@ -220,10 +220,10 @@ func TestHandleCompleteMultipartUploadRejectsMissingSSECHeaders(t *testing.T) {
 		newRequest(
 			http.MethodPost,
 			"http://example.test/complete-ssec/obj?uploadId="+uploadID,
-			`<CompleteMultipartUpload></CompleteMultipartUpload>`,
+			`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"x"</ETag></Part></CompleteMultipartUpload>`,
 			map[string]string{"Authorization": authHeader("minis3-access-key")},
 		),
 	)
 	requireStatus(t, w, http.StatusBadRequest)
-	requireS3ErrorCode(t, w, "InvalidArgument")
+	requireS3ErrorCode(t, w, "InvalidRequest")
 }

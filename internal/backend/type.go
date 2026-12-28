@@ -92,6 +92,17 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	TagKey                *string  `xml:"TagKey,omitempty"`
+	TagValue              *string  `xml:"TagValue,omitempty"`
+	Header                string   `xml:"Header,omitempty"`
+	AdditionalMessage     string   `xml:"additionalMessage,omitempty"`
+	ContentMD5            string   `xml:"Content-MD5,omitempty"`
+	ExpectedDigest        string   `xml:"ExpectedDigest,omitempty"`
+	CalculatedDigest      string   `xml:"CalculatedDigest,omitempty"`
+	PartNumber            int      `xml:"PartNumber,omitempty"`
+	ETag                  string   `xml:"ETag,omitempty"`
+	ProposedSize          *int64   `xml:"ProposedSize,omitempty"`
+	MinSizeAllowed        int      `xml:"MinSizeAllowed,omitempty"`
 	ArgumentName1         string   `xml:"ArgumentName1,omitempty"`
 	ArgumentValue1        string   `xml:"ArgumentValue1,omitempty"`
 	RangeRequested        string   `xml:"RangeRequested,omitempty"`
@@ -455,36 +466,42 @@ const (
 
 // MultipartUpload represents an in-progress multipart upload.
 type MultipartUpload struct {
-	UploadId             string
-	Bucket               string
-	Key                  string
-	Initiator            *Owner
-	Owner                *Owner
-	Initiated            string // RFC3339 formatted time
-	Parts                map[int]*PartInfo
-	ContentType          string
-	Metadata             map[string]string
-	Tags                 map[string]string
-	CacheControl         string
-	Expires              *time.Time
-	ContentEncoding      string
-	ContentLanguage      string
-	ContentDisposition   string
-	RetentionMode        string
-	RetainUntilDate      *time.Time
-	LegalHoldStatus      string
-	StorageClass         string
-	ServerSideEncryption string
-	SSEKMSKeyId          string
-	SSECustomerAlgorithm string
-	SSECustomerKeyMD5    string
-	ChecksumAlgorithm    string
-	ChecksumType         string
-	ChecksumCRC32        string
-	ChecksumCRC32C       string
-	ChecksumCRC64NVME    string
-	ChecksumSHA1         string
-	ChecksumSHA256       string
+	UploadId                string
+	Bucket                  string
+	Key                     string
+	Initiator               *Owner
+	Owner                   *Owner
+	Initiated               string // RFC3339 formatted time
+	Parts                   map[int]*PartInfo
+	WebsiteRedirectLocation string
+	ContentType             string
+	Metadata                map[string]string
+	Tags                    map[string]string
+	CacheControl            string
+	Expires                 *time.Time
+	ContentEncoding         string
+	ContentLanguage         string
+	ContentDisposition      string
+	RetentionMode           string
+	RetainUntilDate         *time.Time
+	LegalHoldStatus         string
+	StorageClass            string
+	ServerSideEncryption    string
+	SSEKMSKeyId             string
+	SSECustomerAlgorithm    string
+	SSECustomerKeyMD5       string
+	ChecksumAlgorithm       string
+	ChecksumType            string
+	ChecksumCRC32           string
+	ChecksumCRC32C          string
+	ChecksumCRC64NVME       string
+	ChecksumSHA1            string
+	ChecksumSHA256          string
+	ChecksumMD5             string
+	ChecksumSHA512          string
+	ChecksumXXHASH3         string
+	ChecksumXXHASH64        string
+	ChecksumXXHASH128       string
 }
 
 // PartInfo represents an uploaded part.
@@ -499,6 +516,11 @@ type PartInfo struct {
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
 	ChecksumSHA256    string
+	ChecksumMD5       string
+	ChecksumSHA512    string
+	ChecksumXXHASH3   string
+	ChecksumXXHASH64  string
+	ChecksumXXHASH128 string
 }
 
 // InitiateMultipartUploadResult is the XML response for CreateMultipartUpload.
@@ -527,6 +549,11 @@ type CompletePart struct {
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
 }
 
 // CompleteMultipartUploadResult is the XML response for CompleteMultipartUpload.
@@ -542,6 +569,11 @@ type CompleteMultipartUploadResult struct {
 	ChecksumCRC64NVME string   `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string   `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string   `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string   `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string   `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string   `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string   `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string   `xml:"ChecksumXXHASH128,omitempty"`
 	ChecksumType      string   `xml:"ChecksumType,omitempty"`
 }
 
@@ -552,8 +584,8 @@ type ListMultipartUploadsResult struct {
 	Bucket             string         `xml:"Bucket"`
 	KeyMarker          string         `xml:"KeyMarker"`
 	UploadIdMarker     string         `xml:"UploadIdMarker"`
-	NextKeyMarker      string         `xml:"NextKeyMarker,omitempty"`
-	NextUploadIdMarker string         `xml:"NextUploadIdMarker,omitempty"`
+	NextKeyMarker      string         `xml:"NextKeyMarker"`
+	NextUploadIdMarker string         `xml:"NextUploadIdMarker"`
 	MaxUploads         int            `xml:"MaxUploads"`
 	IsTruncated        bool           `xml:"IsTruncated"`
 	Uploads            []UploadInfo   `xml:"Upload,omitempty"`
@@ -565,16 +597,20 @@ type ListMultipartUploadsResult struct {
 
 // UploadInfo represents an upload in ListMultipartUploads response.
 type UploadInfo struct {
-	Key          string `xml:"Key"`
-	UploadId     string `xml:"UploadId"`
-	Initiator    *Owner `xml:"Initiator"`
-	Owner        *Owner `xml:"Owner"`
-	StorageClass string `xml:"StorageClass"`
-	Initiated    string `xml:"Initiated"`
+	ChecksumAlgorithm string `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType      string `xml:"ChecksumType,omitempty"`
+	Key               string `xml:"Key"`
+	UploadId          string `xml:"UploadId"`
+	Initiator         *Owner `xml:"Initiator"`
+	Owner             *Owner `xml:"Owner"`
+	StorageClass      string `xml:"StorageClass"`
+	Initiated         string `xml:"Initiated"`
 }
 
 // ListPartsResult is the XML response for ListParts.
 type ListPartsResult struct {
+	ChecksumAlgorithm    string     `xml:"ChecksumAlgorithm,omitempty"`
+	ChecksumType         string     `xml:"ChecksumType,omitempty"`
 	XMLName              xml.Name   `xml:"ListPartsResult"`
 	Xmlns                string     `xml:"xmlns,attr,omitempty"`
 	Bucket               string     `xml:"Bucket"`
@@ -584,7 +620,7 @@ type ListPartsResult struct {
 	Owner                *Owner     `xml:"Owner"`
 	StorageClass         string     `xml:"StorageClass"`
 	PartNumberMarker     int        `xml:"PartNumberMarker"`
-	NextPartNumberMarker int        `xml:"NextPartNumberMarker,omitempty"`
+	NextPartNumberMarker int        `xml:"NextPartNumberMarker"`
 	MaxParts             int        `xml:"MaxParts"`
 	IsTruncated          bool       `xml:"IsTruncated"`
 	Parts                []PartItem `xml:"Part,omitempty"`
@@ -601,6 +637,11 @@ type PartItem struct {
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
 }
 
 // ObjectLockConfiguration represents the bucket's Object Lock configuration.
@@ -654,6 +695,18 @@ const (
 
 // CopyPartResult is the XML response for UploadPartCopy.
 type CopyPartResult struct {
+	Xmlns             string `xml:"xmlns,attr,omitempty"`
+	ChecksumCRC32     string `xml:"ChecksumCRC32,omitempty"`
+	ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
+	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
+	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
+
 	XMLName      xml.Name `xml:"CopyPartResult"`
 	ETag         string   `xml:"ETag"`
 	LastModified string   `xml:"LastModified"`
@@ -677,6 +730,11 @@ type GetObjectAttributesChecksum struct {
 	ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
 }
 
@@ -699,6 +757,11 @@ type GetObjectAttributesPartItem struct {
 	ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
 	ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
 	ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+	ChecksumMD5       string `xml:"ChecksumMD5,omitempty"`
+	ChecksumXXHASH3   string `xml:"ChecksumXXHASH3,omitempty"`
+	ChecksumXXHASH64  string `xml:"ChecksumXXHASH64,omitempty"`
+	ChecksumXXHASH128 string `xml:"ChecksumXXHASH128,omitempty"`
+	ChecksumSHA512    string `xml:"ChecksumSHA512,omitempty"`
 	ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
 }
 
@@ -711,9 +774,10 @@ const (
 
 // LifecycleConfiguration represents bucket lifecycle rules.
 type LifecycleConfiguration struct {
-	XMLName xml.Name        `xml:"LifecycleConfiguration"`
-	Xmlns   string          `xml:"xmlns,attr,omitempty"`
-	Rules   []LifecycleRule `xml:"Rule"`
+	TransitionDefaultMinimumObjectSize string          `xml:"-"`
+	XMLName                            xml.Name        `xml:"LifecycleConfiguration"`
+	Xmlns                              string          `xml:"xmlns,attr,omitempty"`
+	Rules                              []LifecycleRule `xml:"Rule"`
 }
 
 // LifecycleRule represents a single lifecycle rule.

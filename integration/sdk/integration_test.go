@@ -576,11 +576,17 @@ func TestListObjectsV2(t *testing.T) {
 			}
 		}
 
+		first, err := client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{
+			Bucket: aws.String(priorityBucket), Delimiter: aws.String("/"), MaxKeys: aws.Int32(1),
+		})
+		if err != nil || first.NextContinuationToken == nil {
+			t.Fatalf("first page missing continuation token: %v", err)
+		}
 		resp, err := client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{
 			Bucket:            aws.String(priorityBucket),
 			Delimiter:         aws.String("/"),
 			MaxKeys:           aws.Int32(1),
-			ContinuationToken: aws.String("asdf"),
+			ContinuationToken: first.NextContinuationToken,
 			StartAfter:        aws.String("zzz"),
 		})
 		if err != nil {
@@ -592,8 +598,8 @@ func TestListObjectsV2(t *testing.T) {
 				resp.CommonPrefixes,
 			)
 		}
-		if resp.ContinuationToken == nil || *resp.ContinuationToken != "asdf" {
-			t.Fatalf("expected ContinuationToken=asdf in response, got %v", resp.ContinuationToken)
+		if resp.ContinuationToken == nil || *resp.ContinuationToken != *first.NextContinuationToken {
+			t.Fatalf("expected echoed ContinuationToken in response, got %v", resp.ContinuationToken)
 		}
 	})
 
@@ -3968,10 +3974,10 @@ func TestPartNumber(t *testing.T) {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
-	// HeadObject should show parts count
+	// S3 reports PartsCount when HeadObject requests a specific part.
 	headResp, err := client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
+		Key:    aws.String(key), PartNumber: aws.Int32(1),
 	})
 	if err != nil {
 		t.Fatalf("HeadObject failed: %v", err)

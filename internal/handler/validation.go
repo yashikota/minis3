@@ -32,6 +32,11 @@ var checksumHeaders = []struct{ header, algorithm string }{
 	{"x-amz-checksum-crc64nvme", "CRC64NVME"},
 	{"x-amz-checksum-sha1", "SHA1"},
 	{"x-amz-checksum-sha256", "SHA256"},
+	{"x-amz-checksum-md5", "MD5"},
+	{"x-amz-checksum-xxhash3", "XXHASH3"},
+	{"x-amz-checksum-xxhash64", "XXHASH64"},
+	{"x-amz-checksum-xxhash128", "XXHASH128"},
+	{"x-amz-checksum-sha512", "SHA512"},
 }
 
 // verifyChecksums checks every x-amz-checksum-* value sent as a request header
@@ -67,12 +72,7 @@ var validStorageClasses = map[string]bool{
 	"INTELLIGENT_TIERING": true,
 	"GLACIER":             true,
 	"DEEP_ARCHIVE":        true,
-	"OUTPOSTS":            true,
 	"GLACIER_IR":          true,
-	"SNOW":                true,
-	"EXPRESS_ONEZONE":     true,
-	"FSX_OPENZFS":         true,
-	"FSX_ONTAP":           true,
 }
 
 // validateStorageClass checks an x-amz-storage-class value; empty means the

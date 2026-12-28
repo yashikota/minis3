@@ -130,8 +130,8 @@ func TestMultipartHandlers(t *testing.T) {
 			map[string]string{
 				"Authorization": authHeader("minis3-access-key"),
 				"x-amz-server-side-encryption-customer-algorithm": "AES256",
-				"x-amz-server-side-encryption-customer-key":       "c2VjcmV0",
-				"x-amz-server-side-encryption-customer-key-md5":   "Xr4ilOzQ4PCOq3aQ0qbuaQ==",
+				"x-amz-server-side-encryption-customer-key":       "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+				"x-amz-server-side-encryption-customer-key-md5":   "hRasmdxgYDKV3nvbahU1MA==",
 			},
 		)
 		w := doRequest(
@@ -189,7 +189,7 @@ func TestMultipartHandlers(t *testing.T) {
 			),
 		)
 		requireStatus(t, w, http.StatusBadRequest)
-		requireS3ErrorCode(t, w, "InvalidPart")
+		requireS3ErrorCode(t, w, "MalformedXML")
 	})
 
 	t.Run("complete multipart invalid part order", func(t *testing.T) {
@@ -298,7 +298,7 @@ func TestMultipartHandlers(t *testing.T) {
 		requireS3ErrorCode(t, w, "EntityTooSmall")
 	})
 
-	t.Run("complete multipart duplicate part number uses last entry", func(t *testing.T) {
+	t.Run("complete multipart duplicate part number rejected", func(t *testing.T) {
 		uploadID := createMultipartUpload(
 			t,
 			h,
@@ -349,14 +349,10 @@ func TestMultipartHandlers(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wComplete, http.StatusOK)
-
-		obj, err := b.GetObject("mp-bucket", "dupepart")
-		if err != nil {
-			t.Fatalf("GetObject failed: %v", err)
-		}
-		if got := string(obj.Data); got != "AAAAAAAA" {
-			t.Fatalf("object data = %q, want %q", got, "AAAAAAAA")
+		requireStatus(t, wComplete, http.StatusBadRequest)
+		requireS3ErrorCode(t, wComplete, "InvalidPartOrder")
+		if _, ok := b.GetUpload(uploadID); !ok {
+			t.Fatal("request consumed the upload")
 		}
 	})
 
@@ -686,8 +682,8 @@ func TestMultipartHandlers(t *testing.T) {
 				},
 			),
 		)
-		requireStatus(t, w, http.StatusRequestedRangeNotSatisfiable)
-		requireS3ErrorCode(t, w, "InvalidRange")
+		requireStatus(t, w, http.StatusBadRequest)
+		requireS3ErrorCode(t, w, "InvalidArgument")
 	})
 
 	t.Run("upload part copy success", func(t *testing.T) {

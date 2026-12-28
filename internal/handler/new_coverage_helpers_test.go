@@ -150,8 +150,8 @@ func TestMultipartChecksumHelpers(t *testing.T) {
 	if got := normalizeChecksumType("sha256", ""); got != "COMPOSITE" {
 		t.Fatalf("normalizeChecksumType(sha256, empty) = %q, want COMPOSITE", got)
 	}
-	if got := normalizeChecksumType("crc32", ""); got != "FULL_OBJECT" {
-		t.Fatalf("normalizeChecksumType(crc32, empty) = %q, want FULL_OBJECT", got)
+	if got := normalizeChecksumType("crc32", ""); got != "COMPOSITE" {
+		t.Fatalf("normalizeChecksumType(crc32, empty) = %q, want COMPOSITE", got)
 	}
 	if got := normalizeChecksumType("sha1", "full_object"); got != "FULL_OBJECT" {
 		t.Fatalf("normalizeChecksumType explicit = %q, want FULL_OBJECT", got)
@@ -182,7 +182,7 @@ func TestMultipartChecksumHelpers(t *testing.T) {
 	if _, ok := computeCompositeChecksum("SHA1", nil); ok {
 		t.Fatal("computeCompositeChecksum should fail for empty part list")
 	}
-	if _, ok := computeCompositeChecksum("CRC32", []string{"AAAAAA=="}); ok {
+	if _, ok := computeCompositeChecksum("CRC64NVME", []string{"AAAAAAAAAAA="}); ok {
 		t.Fatal("computeCompositeChecksum should fail for unsupported algorithm")
 	}
 	if _, ok := computeCompositeChecksum("SHA1", []string{"%%%"}); ok {

@@ -725,14 +725,11 @@ func (h *Handler) handleIAMListOpenIDConnectProviders(w http.ResponseWriter, r *
 	h.writeIAMResponse(w, resp)
 }
 
-// DefaultAccountID is the local account used for unsigned emulator requests.
-const defaultAccountID = "000000000000"
-
 func (h *Handler) handleGetCallerIdentity(w http.ResponseWriter, r *http.Request) {
 	principal := h.backend.PrincipalForAccessKey(extractAccessKey(r))
 	account, arn, user := principal.AccountID, principal.ARN, principal.AccessKey
 	if principal.Anonymous || principal.CanonicalID == backend.DefaultOwner().ID {
-		account = defaultAccountID
+		account = backend.DefaultAccountID
 		arn = "arn:aws:iam::" + account + ":root"
 		user = account
 	}
