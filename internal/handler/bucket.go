@@ -968,7 +968,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		if b.DirectoryZone != "" {
 			w.Header().Set("x-amz-bucket-location-type", "AvailabilityZone")
 			w.Header().Set("x-amz-bucket-location-name", b.DirectoryZone)
-			w.Header().Set("x-amz-bucket-arn", h.directoryARN(b))
+			w.Header().Set("x-amz-bucket-arn", b.DirectoryARN)
 		} else {
 			w.Header().Set("x-amz-bucket-arn", bucketARN(bucketName))
 		}
@@ -2888,7 +2888,8 @@ func (h *Handler) handlePutBucketEncryption(
 	r *http.Request,
 	bucketName string,
 ) {
-	if _, ok := h.backend.GetBucket(bucketName); !ok {
+	bucket, ok := h.backend.GetBucket(bucketName)
+	if !ok {
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 		return
 	}
@@ -2922,7 +2923,17 @@ func (h *Handler) handlePutBucketEncryption(
 		backend.WriteDetailedError(w, 400, *problem)
 		return
 	}
+	if bucket.DirectoryZone != "" {
+		if problem := h.directoryDefaultKey(r, &config); problem != nil {
+			backend.WriteDetailedError(w, 400, *problem)
+			return
+		}
+	}
 	if err := h.hooks.putBucketEncryption(h, bucketName, &config); err != nil {
+		if errors.Is(err, backend.ErrDirectoryKeyChange) {
+			backend.WriteError(w, 400, "InvalidRequest", directoryKeyChange)
+			return
+		}
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,

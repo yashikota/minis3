@@ -2116,7 +2116,10 @@ func (h *Handler) handleCopyObject(
 				)
 				return
 			}
-			if r.Header.Get("x-amz-object-annotation-directive") == "COPY" {
+			if directive := r.Header.Get(
+				"x-amz-object-annotation-directive",
+			); directive == "COPY" ||
+				directive != "EXCLUDE" && len(srcObj.Annotations) > 0 {
 				backend.WriteError(
 					w,
 					501,

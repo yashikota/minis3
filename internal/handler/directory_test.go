@@ -50,6 +50,12 @@ func TestDirectoryBucketLifecycle(t *testing.T) {
 	}
 	const second = "zulu--usw2-az1--x-s3"
 	requireStatus(t, req("PUT", second, directoryBody), 200)
+	unbounded := req("GET", "?max-directory-buckets=0", "")
+	requireStatus(t, unbounded, 200)
+	if !strings.Contains(unbounded.Body.String(), directoryName) ||
+		!strings.Contains(unbounded.Body.String(), second) {
+		t.Fatal(unbounded.Body.String())
+	}
 	listing := req("GET", "?max-directory-buckets=1", "")
 	requireStatus(t, listing, 200)
 	var first struct {
@@ -148,7 +154,8 @@ func TestDirectorySessionScope(t *testing.T) {
 		)
 	}
 	requireStatus(t, session("write"), 400)
-	ro := session("ReadOnly")
+	requireStatus(t, session("readwrite"), 200)
+	ro := session("readonly")
 	requireStatus(t, ro, 200)
 	var result struct {
 		Credentials struct {

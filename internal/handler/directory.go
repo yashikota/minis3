@@ -94,10 +94,6 @@ func (c directoryConfiguration) validate(zone string) string {
 	return ""
 }
 
-func (h *Handler) directoryARN(b *backend.Bucket) string {
-	return b.DirectoryARN(h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID)
-}
-
 func (h *Handler) createDirectoryBucket(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -147,7 +143,7 @@ func (h *Handler) createDirectoryBucket(
 		return
 	}
 	w.Header().
-		Set("x-amz-bucket-arn", h.directoryARN(&backend.Bucket{Name: name, Location: region, OwnerAccessKey: extractAccessKey(r)}))
+		Set("x-amz-bucket-arn", h.backend.DirectoryBucketARN(name, region, extractAccessKey(r)))
 	w.Header().Set("Location", bucketEndpoint(r, name))
 	w.WriteHeader(200)
 }
@@ -184,7 +180,10 @@ func (h *Handler) listDirectoryBuckets(w http.ResponseWriter, r *http.Request) {
 			)
 			return
 		}
-		limit = n
+		// S3 Express treats zero as an omitted page size.
+		if n != 0 {
+			limit = n
+		}
 	}
 	region, _ := signingScope(r)
 	owner := extractAccessKey(r)
@@ -218,7 +217,7 @@ func (h *Handler) listDirectoryBuckets(w http.ResponseWriter, r *http.Request) {
 			backend.BucketInfo{
 				Name:         b.Name,
 				CreationDate: b.CreationDate.Format(s3Timestamp),
-				BucketArn:    h.directoryARN(b),
+				BucketArn:    b.DirectoryARN,
 			},
 		)
 	}
@@ -228,14 +227,13 @@ func (h *Handler) listDirectoryBuckets(w http.ResponseWriter, r *http.Request) {
 	)
 	if len(result.Buckets) > limit {
 		result.Buckets = result.Buckets[:limit]
-		if limit > 0 {
-			result.Token = pageToken(scope, result.Buckets[limit-1].Name)
-		}
+		result.Token = pageToken(scope, result.Buckets[limit-1].Name)
 	}
 	directoryXML(w, result)
 }
 
 type directorySession struct {
+	encryption                        directoryEncryption
 	id, secret, token, caller, bucket string
 	created, expires                  time.Time
 	readOnly                          bool
@@ -244,33 +242,28 @@ type directorySession struct {
 func (s *directorySession) lookup(id string) (string, bool) { return s.secret, id == s.id }
 
 func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, b *backend.Bucket) {
-	mode := r.Header.Get("x-amz-create-session-mode")
-	if mode != "" && mode != "ReadWrite" && mode != "ReadOnly" {
+	mode := strings.ToLower(r.Header.Get("x-amz-create-session-mode"))
+	if mode != "" && mode != "readwrite" && mode != "readonly" {
 		backend.WriteError(w, 400, "InvalidRequest", "Invalid header: x-amz-create-session-mode")
 		return
 	}
-	encryption := directoryEncryption(b)
-	if r.Header.Get(encryptionHeader) == "aws:kms" && encryption != "aws:kms" {
-		backend.WriteError(
-			w,
-			400,
-			"InvalidRequest",
-			"Default Server Side Encryption of Bucket does not specify KMS but request header specifies KMS.",
-		)
+	encryption, ok := h.directorySessionEncryption(w, r, b)
+	if !ok {
 		return
 	}
 	now := time.Now().UTC()
 	var random [72]byte
 	_, _ = rand.Read(random[:])
 	s := directorySession{
-		id:       "ASIA" + base32.StdEncoding.EncodeToString(random[:10]),
-		secret:   base64.StdEncoding.EncodeToString(random[10:40]),
-		token:    base64.RawURLEncoding.EncodeToString(random[40:]),
-		caller:   extractAccessKey(r),
-		bucket:   b.Name,
-		created:  b.CreationDate,
-		expires:  now.Add(5 * time.Minute),
-		readOnly: mode == "ReadOnly",
+		encryption: encryption,
+		id:         "ASIA" + base32.StdEncoding.EncodeToString(random[:10]),
+		secret:     base64.StdEncoding.EncodeToString(random[10:40]),
+		token:      base64.RawURLEncoding.EncodeToString(random[40:]),
+		caller:     extractAccessKey(r),
+		bucket:     b.Name,
+		created:    b.CreationDate,
+		expires:    now.Add(5 * time.Minute),
+		readOnly:   mode == "readonly",
 	}
 	h.credentialsMu.Lock()
 	if h.directorySessions == nil {
@@ -283,7 +276,11 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, b *backe
 	}
 	h.directorySessions[s.id] = s
 	h.credentialsMu.Unlock()
-	w.Header().Set(encryptionHeader, encryption)
+	w.Header().Set(encryptionHeader, encryption.algorithm)
+	if encryption.keyARN != "" {
+		w.Header().Set(encryptionHeader+"-aws-kms-key-id", encryption.keyARN)
+		w.Header().Set(encryptionHeader+"-bucket-key-enabled", "true")
+	}
 	type credentials struct{ AccessKeyId, SecretAccessKey, SessionToken, Expiration string }
 	type CreateSessionResult struct{ Credentials credentials }
 	directoryXML(
@@ -300,12 +297,17 @@ func (h *Handler) prepareDirectorySession(
 	h.credentialsMu.RLock()
 	s, ok := h.directorySessions[accessKey]
 	h.credentialsMu.RUnlock()
-	if !ok {
-		return nil, true
-	}
 	token := r.Header.Get("x-amz-s3session-token")
 	if token == "" {
 		token = r.URL.Query().Get("X-Amz-S3session-Token")
+	}
+	if !ok {
+		// A purged session must not fall through to long-term credential lookup.
+		if token != "" {
+			backend.WriteError(w, 403, "AccessDenied", "Access Denied")
+			return nil, false
+		}
+		return nil, true
 	}
 	name, key := extractBucketAndKey(r.URL.Path)
 	allowed := key != ""
@@ -315,7 +317,7 @@ func (h *Handler) prepareDirectorySession(
 			"ListObjectsV2",
 			"ListMultipartUploads",
 			"DeleteObjects",
-			"GetBucketRequestPayment":
+			"GetBucketRequestPayment", "PutBucketRequestPayment":
 			allowed = true
 		}
 	}
@@ -422,6 +424,19 @@ func (h *Handler) handleDirectoryRequest(
 		}
 		return false
 	}
+	if q.Has("annotation") {
+		backend.WriteError(
+			w,
+			501,
+			"NotImplemented",
+			"This bucket does not support Object Annotation.",
+		)
+		return true
+	}
+	if q.Has("acl") && r.Method == http.MethodPut {
+		backend.WriteError(w, 501, "NotSupported", "This bucket does not support ACLs")
+		return true
+	}
 	if q.Has("encryption") && r.Method == http.MethodPut {
 		backend.WriteError(
 			w,
@@ -478,28 +493,6 @@ func (h *Handler) handleDirectoryRequest(
 		return true
 	}
 	if r.Method == http.MethodPut || r.Method == http.MethodPost && q.Has("uploads") {
-		if v := r.Header.Get(
-			encryptionHeader,
-		); v != "" && v != directoryEncryption(b) &&
-			(v == "AES256" || v == "aws:kms") {
-			label := func(algorithm string) string {
-				if algorithm == "aws:kms" {
-					return "SSE-KMS"
-				}
-				return algorithm
-			}
-			backend.WriteError(
-				w,
-				400,
-				"InvalidRequest",
-				"Session was created with ServerSideEncryption as "+label(
-					directoryEncryption(b),
-				)+" but request header specifies "+label(
-					v,
-				)+".",
-			)
-			return true
-		}
 		if v := r.Header.Get("x-amz-storage-class"); v != "" && v != "EXPRESS_ONEZONE" {
 			backend.WriteError(
 				w,
@@ -568,15 +561,6 @@ func directoryLifecycleError(r *http.Request, c *backend.LifecycleConfiguration)
 		}
 	}
 	return ""
-}
-
-func directoryEncryption(b *backend.Bucket) string {
-	encryption := backend.SSEAlgorithmAES256
-	if cfg := b.EncryptionConfiguration; cfg != nil && len(cfg.Rules) > 0 &&
-		cfg.Rules[0].ApplyServerSideEncryptionByDefault != nil {
-		encryption = cfg.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm
-	}
-	return encryption
 }
 
 // describeRegions reports regions for which the local EC2 endpoint has a zone catalog.

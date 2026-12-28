@@ -338,6 +338,7 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	if session != nil {
 		r = withCallerAccessKey(r, session.caller)
+		r = r.WithContext(context.WithValue(r.Context(), directorySessionKey{}, session))
 	}
 	path := r.URL.Path
 	if _, service := signingScope(
@@ -395,6 +396,10 @@ func (h *Handler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	op := resolveS3Operation(r, key)
+	if strings.HasSuffix(bucketName, "--x-s3") && key == "" && r.Method == http.MethodGet &&
+		r.URL.Query().Has("session") {
+		op = routerOp("CreateSession", "s3express:CreateSession")
+	}
 	if assumed && (op.Auth == authNone || strings.HasSuffix(bucketName, "--x-s3")) {
 		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
 		return
@@ -1214,6 +1219,23 @@ func (h *Handler) checkAccessWithContext(
 	}
 
 	ctx = h.fillPolicyContext(r, bucketName, action, key, ctx)
+	if bucket.DirectoryZone != "" {
+		session, _ := r.Context().Value(directorySessionKey{}).(*directorySession)
+		if action == "s3express:CreateSession" || session != nil && session.bucket == bucketName {
+			if isAnonymous {
+				return false
+			}
+			ctx.Action = "s3express:CreateSession"
+			ctx.Resource = bucket.DirectoryARN
+			mode := "ReadWrite"
+			if session != nil && session.readOnly ||
+				session == nil &&
+					strings.EqualFold(r.Header.Get("x-amz-create-session-mode"), "ReadOnly") {
+				mode = "ReadOnly"
+			}
+			ctx.ConditionKeys["s3express:sessionmode"] = []string{mode}
+		}
+	}
 
 	identity, managed := h.identityPolicyEffect(bucket, ctx)
 	effect := backend.EvaluateBucketPolicyAccess(bucket.Policy, ctx)
