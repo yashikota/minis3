@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,12 +22,15 @@ type metadataInput struct {
 	XMLName                 xml.Name
 	RecordExpiration        *metadataExpiration
 	ConfigurationState      string
-	Role                    string
+	Role                    *string
 	EncryptionConfiguration *struct {
-		SseAlgorithm, KmsKeyArn string
+		SseAlgorithm string
+		KmsKeyArn    *string
 	}
 	Unknown []struct{} `xml:",any"`
 }
+
+var errMetadataPassRole = errors.New("metadata role belongs to another account")
 
 var metadataKeyARN = regexp.MustCompile(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`)
 
@@ -55,29 +59,33 @@ func (in *metadataInput) table(kind string) (backend.MetadataTable, string) {
 		}
 		t.Enabled = in.ConfigurationState == "ENABLED"
 	}
-	if in.Role != "" {
+	if in.EncryptionConfiguration != nil && in.EncryptionConfiguration.SseAlgorithm != "AES256" && in.EncryptionConfiguration.SseAlgorithm != "aws:kms" {
+		return t, "Request invalid"
+	}
+	if in.Role != nil {
 		if kind != "annotation" {
 			return t, "Request invalid"
 		}
-		if !replicationRole.MatchString(in.Role) {
+		if !replicationRole.MatchString(*in.Role) {
 			return t, `The specified Role ARN isn't valid. Role ARNs must be in this format: "arn:<partition>:iam::<account-id>:role/<role-name>".`
 		}
-		t.Role = in.Role
+		t.Role = *in.Role
 	}
 	if e := in.EncryptionConfiguration; e != nil {
-		t.Algorithm, t.KmsKeyARN = e.SseAlgorithm, e.KmsKeyArn
-		if t.Algorithm != "AES256" && t.Algorithm != "aws:kms" {
-			return t, "Request invalid"
+		t.Algorithm = e.SseAlgorithm
+		if e.KmsKeyArn != nil {
+			t.KmsKeyARN = *e.KmsKeyArn
 		}
-		if t.KmsKeyARN != "" && !metadataKeyARN.MatchString(t.KmsKeyARN) {
+		if t.Algorithm == "AES256" && e.KmsKeyArn != nil {
+			return t, `When sseAlgorithm is set to "AES256", you can't specify a value for KmsKeyArn. Either set sseAlgorithm to "aws:kms", or remove the KmsKeyArn value, and then try again.`
+		}
+		if e.KmsKeyArn != nil && !metadataKeyARN.MatchString(t.KmsKeyARN) {
 			return t, "The specified KMS key ARN isn't valid. Double-check the format of your KMS key ARN, and then try again."
 		}
 		if t.Algorithm == "aws:kms" && t.KmsKeyARN == "" {
 			return t, `When sseAlgorithm is set to "aws:kms", you must specify a value for KmsKeyArn. Either set sseAlgorithm to "AES256", or specify the KmsKeyArn value, and then try again.`
 		}
-		if t.Algorithm == "AES256" && t.KmsKeyARN != "" {
-			return t, `When sseAlgorithm is set to "AES256", you can't specify a value for KmsKeyArn. Either set sseAlgorithm to "aws:kms", or remove the KmsKeyArn value, and then try again.`
-		}
+
 	}
 	return t, ""
 }
@@ -113,6 +121,8 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request, bucket 
 		}
 	}
 	switch err {
+	case errMetadataPassRole:
+		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
 	case backend.ErrMetadataMissing:
 		backend.WriteDetailedError(w, 404, backend.ErrorResponse{Code: "MetadataConfigurationNotFound", Message: "The metadata configuration was not found", BucketName: name})
 	case backend.ErrMetadataExists:
@@ -158,9 +168,9 @@ func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configu
 		input       *metadataInput
 		value       *backend.MetadataTable
 	}{
-		{"journal", "metadataJournalTable", in.JournalTableConfiguration, &m.Journal},
-		{"inventory", "metadataInventoryTable", in.InventoryTableConfiguration, &m.Inventory},
 		{"annotation", "metadataAnnotationTable", in.AnnotationTableConfiguration, &m.Annotation},
+		{"inventory", "metadataInventoryTable", in.InventoryTableConfiguration, &m.Inventory},
+		{"journal", "metadataJournalTable", in.JournalTableConfiguration, &m.Journal},
 	} {
 		if r.Method == http.MethodPut {
 			if c.query != part.query {
@@ -168,17 +178,24 @@ func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configu
 			}
 			part.input = &update
 		}
+		// Passing a role to S3 is restricted to roles in the caller's account.
+		if part.kind == "annotation" && part.input != nil && part.input.Role != nil {
+			arn := strings.SplitN(*part.input.Role, ":", 6)
+			if len(arn) == 6 && arn[0] == "arn" && arn[2] == "iam" && strings.HasPrefix(arn[5], "role/") && arn[4] != backend.PrincipalForAccessKey(extractAccessKey(r)).AccountID {
+				return errMetadataPassRole, ""
+			}
+		}
 		t, message := part.input.table(part.kind)
 		if message != "" {
 			return nil, message
 		}
 		*part.value = t
 	}
-	if r.Method == http.MethodPut && bucket.Metadata == nil {
-		return backend.ErrMetadataMissing, ""
-	}
 	if m.Journal.Expiration == "ENABLED" && m.Journal.Days < 7 {
 		return nil, "When RecordExpiration is set to ENABLED, the Days value must be specified. This value must be a whole number from 7 to 2147483647. Specify a valid Days value, and then try again."
+	}
+	if r.Method == http.MethodPut && bucket.Metadata == nil {
+		return backend.ErrMetadataMissing, ""
 	}
 	if m.Annotation.Enabled && m.Annotation.Role == "" {
 		return nil, "When AnnotationTableConfiguration is set to ENABLED, Role must be specified. Specify a valid Role ARN, and then try again."
@@ -195,7 +212,9 @@ func (h *Handler) putMetadata(bucket *backend.Bucket, r *http.Request, c configu
 	}
 }
 
+type metadataTableError struct{ ErrorCode, ErrorMessage string }
 type metadataTableResult struct {
+	Error              *metadataTableError
 	ConfigurationState string `xml:",omitempty"`
 	RecordExpiration   *metadataExpiration
 	Role               string `xml:",omitempty"`
@@ -229,6 +248,12 @@ func writeMetadata(w http.ResponseWriter, b *backend.Bucket) {
 			table.ConfigurationState = "ENABLED"
 		} else {
 			return metadataTableResult{ConfigurationState: "DISABLED"}
+		}
+		// minis3 cannot assume an external IAM role to read object annotations.
+		if kind == "annotation" {
+			table.TableStatus = "FAILED"
+			table.Error = &metadataTableError{ErrorCode: "InsufficientAnnotationRolePermissions", ErrorMessage: "The annotation role does not have sufficient permissions. Ensure the role grants s3:GetObjectAnnotation, s3:GetObjectVersionAnnotation, s3:ListBucket, and s3:ListBucketVersions on the bucket, and that the role's trust policy allows metadata.s3.amazonaws.com to assume it. If the bucket or its objects/annotations are encrypted with a KMS key, ensure the role also has kms:Decrypt permission. Additionally, ensure that the KMS key used to encrypt the bucket still exists, is active and has a resource policy granting access to the S3 service principals. To create a new S3 Metadata table, you must delete the S3 Metadata configuration for this bucket, and then create a new S3 Metadata configuration."}
+			return table
 		}
 		if m.JournalReady(now) {
 			table.TableStatus = "ACTIVE"
