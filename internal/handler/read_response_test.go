@@ -105,3 +105,33 @@ func TestObjectLockHeaderPrecision(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomerKeyRequiredBeforeReadMetadata(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "protected")
+	mustPutObject(t, b, "protected", "key", "data")
+	mustUpdateObject(t, b, "protected", "key", func(obj *backend.Object) {
+		obj.SSECustomerAlgorithm = "AES256"
+		obj.SSECustomerKeyMD5 = "MTIzNDU2Nzg5MDEyMzQ1Ng=="
+	})
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, headers := range []map[string]string{
+			nil,
+			{"If-None-Match": "*"},
+			{"If-Match": "nonmatching"},
+			{"Range": "bytes=100-200"},
+		} {
+			w := doRequest(h, newRequest(method, "http://example.test/protected/key", "", headers))
+			requireStatus(t, w, http.StatusBadRequest)
+			for _, name := range []string{"ETag", "Last-Modified", "Content-Range"} {
+				if value := w.Header().Get(name); value != "" {
+					t.Fatalf("%s %v disclosed %s %q", method, headers, name, value)
+				}
+			}
+			if strings.Contains(w.Body.String(), "ActualObjectSize") {
+				t.Fatalf("%s %v disclosed the size", method, headers)
+			}
+		}
+	}
+}

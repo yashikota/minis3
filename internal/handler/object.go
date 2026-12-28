@@ -1427,6 +1427,19 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 		}
+		// HEAD with partNumber does not disclose an encrypted object's
+		// part inventory to a caller without the customer key.
+		if partial && r.Method == http.MethodHead && obj.SSECustomerAlgorithm != "" &&
+			!hasCustomerKeyHeaders(r.Header) {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+			return
+		}
+		// Authenticate before conditional and range responses can disclose
+		// metadata, object size, or part counts.
+		if h.validateSSECAccess(w, r, obj) {
+			return
+		}
+
 		exposeVersion := h.exposeObjectVersion(bucketName, obj.VersionId)
 
 		// Evaluate conditional headers before returning content
@@ -1460,13 +1473,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 
 		if partial {
-			// HEAD with partNumber does not disclose an encrypted object's
-			// part inventory to a caller without the customer key.
-			if r.Method == http.MethodHead && obj.SSECustomerAlgorithm != "" &&
-				!hasCustomerKeyHeaders(r.Header) {
-				backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
-				return
-			}
 			var found bool
 			data, size, part, found = getPartData(obj, partNumber)
 			if !found {
@@ -1516,11 +1522,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 				start, size, partial = first, last-first+1, true
 				data = data.Slice(first, last+1)
 			}
-		}
-
-		// Validate SSE-C access
-		if h.validateSSECAccess(w, r, obj) {
-			return
 		}
 
 		// Set common headers
