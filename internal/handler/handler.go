@@ -1220,7 +1220,8 @@ func (h *Handler) checkAccessWithContext(
 			ctx.Resource = bucket.DirectoryARN
 			mode := "ReadWrite"
 			if session != nil && session.readOnly ||
-				session == nil && r.Header.Get("x-amz-create-session-mode") == "ReadOnly" {
+				session == nil &&
+					strings.EqualFold(r.Header.Get("x-amz-create-session-mode"), "ReadOnly") {
 				mode = "ReadOnly"
 			}
 			ctx.ConditionKeys["s3express:sessionmode"] = []string{mode}

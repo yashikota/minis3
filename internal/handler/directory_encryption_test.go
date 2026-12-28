@@ -124,7 +124,7 @@ func TestDirectorySessionPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		mode   string
 		status int
-	}{{"", 403}, {"ReadWrite", 403}, {"ReadOnly", 200}} {
+	}{{"", 403}, {"ReadWrite", 403}, {"readwrite", 403}, {"ReadOnly", 200}, {"readonly", 200}} {
 		w := doRequest(
 			h,
 			newRequest(
