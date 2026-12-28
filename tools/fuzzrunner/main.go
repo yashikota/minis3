@@ -141,13 +141,15 @@ func discoverFuzzTargets(ctx context.Context) ([]fuzzTarget, error) {
 
 func goList(ctx context.Context, pattern string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "go", "list", pattern)
-	out, err := cmd.CombinedOutput()
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf(
 			"go list %s failed: %w\n%s",
 			pattern,
 			err,
-			strings.TrimSpace(string(out)),
+			strings.TrimSpace(string(out)+diagnostics.String()),
 		)
 	}
 	return nonEmptyLines(string(out)), nil
@@ -155,13 +157,15 @@ func goList(ctx context.Context, pattern string) ([]string, error) {
 
 func goTestListFuzz(ctx context.Context, pkg string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "go", "test", "-list", "^Fuzz", pkg)
-	out, err := cmd.CombinedOutput()
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf(
 			"go test -list ^Fuzz %s failed: %w\n%s",
 			pkg,
 			err,
-			strings.TrimSpace(string(out)),
+			strings.TrimSpace(string(out)+diagnostics.String()),
 		)
 	}
 
