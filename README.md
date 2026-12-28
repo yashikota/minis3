@@ -2,6 +2,8 @@
 
 [![codecov](https://codecov.io/gh/yashikota/minis3/graph/badge.svg?token=16VPV4FWZE)](https://codecov.io/gh/yashikota/minis3)
 [![s3-tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/yashikota/minis3/main/.github/badges/s3-tests.json&cacheSeconds=300)](https://github.com/yashikota/minis3/actions/workflows/s3tests.yaml)
+[![AWS Behavioral](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/yashikota/minis3/main/.github/badges/aws-behavioral.json&cacheSeconds=300)](https://github.com/yashikota/minis3/actions/workflows/aws-eval.yaml)
+[![AWS Wire](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/yashikota/minis3/main/.github/badges/aws-wire.json&cacheSeconds=300)](https://github.com/yashikota/minis3/actions/workflows/aws-eval.yaml)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/yashikota/minis3)
 
 Sometimes you want to test code which uses S3, without making it a full-blown integration test. Minis3 implements (parts of) the S3 server, to be used in unittests. It enables a simple, cheap, in-memory, S3 replacement, with a real TCP interface. Think of it as the S3 version of `net/http/httptest`
@@ -240,10 +242,19 @@ The following integrations run in memory and never provision AWS resources.
 - `task unit-test`: Run unit tests with race detection and shuffled order.
 - `task sdk-test`: Run integration tests in `integration/sdk`.
 - `task s3-test`: Run Ceph `s3-tests` in Docker.
-- `task test`: Run `unit-test`, `sdk-test`, and `s3-test`.
+- `task aws-eval-wire`: Replay recorded S3 requests and compare responses with AWS.
+- `task aws-eval-behavioral`: Run S3 workflows through the AWS SDK.
+- `task aws-eval`: Run Wire and Behavioral sequentially.
+- `task test`: Run `unit-test`, `sdk-test`, `s3-test`, and `aws-eval`, in that order.
 - `task formal`: Model-check the TLA+ specifications in `formal/tla` with the static TLC binary from [tlc-static](https://github.com/yashikota/tlc-static) (installed through aqua; no Java needed) and run the Go model-based tests.
 - `task tobari`: Measure scoped coverage with tobari (outputs `./tobari/tobari.json`).
 - `task tobari-html`: Generate an HTML coverage report from `tobari/tobari.json`.
+
+### AWS S3 evaluation
+
+The AWS tasks use the same pinned [AWS Emulator Evaluation Suite](https://github.com/aws/aws-emulator-evaluation-suite) as CI. Run them on Linux with Git, Go, Python 3, OpenSSL and uv installed. The first run downloads the suite and its locked dependencies into `.aws-eval/`. Tests run against fresh local minis3 servers and require no AWS credentials. Allow extra time for large copies and session expiration checks.
+
+Open `.aws-eval/results/{wire,behavioral}/summary.json` for counts or see the adjacent `verdicts.json` and `reports/` for individual results. The badges show passing cases divided by all cases on main. Each Wire fixture counts once, regardless of its number of steps. As in CI, individual AWS mismatches are reported without failing the task. Setup failures and runs with no passing cases fail the task.
 
 ### Formal verification
 

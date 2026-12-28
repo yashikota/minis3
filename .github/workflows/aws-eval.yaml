@@ -8,6 +8,8 @@ on:
     paths:
       - "**.go"
       - "go.mod"
+      - "go.sum"
+      - "taskfile.yaml"
       - "integration/aws-eval/**"
       - ".github/workflows/aws-eval.yaml"
   push:
@@ -16,6 +18,8 @@ on:
     paths:
       - "**.go"
       - "go.mod"
+      - "go.sum"
+      - "taskfile.yaml"
       - "integration/aws-eval/**"
       - ".github/workflows/aws-eval.yaml"
   workflow_dispatch:
@@ -38,18 +42,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Pinned so that pass counts stay comparable between runs.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: aws/aws-emulator-evaluation-suite
-          ref: f50b34c641b6bf6672ece25e44e6ac269475d276 # 1.0.4
-          path: aws-eval-suite
-          persist-credentials: false
-          sparse-checkout: |
-            src
-            behavioral/s3
-            wire/s3
-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/aquaproj-aqua
@@ -65,22 +57,21 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build minis3 and install the suite
-        run: |
-          go build -o "$RUNNER_TEMP/minis3" ./cmd/minis3
-          uv sync --locked --extra checks --project aws-eval-suite
+      - name: Test badge generation
+        if: matrix.kind == 'wire'
+        run: python3 -B -m unittest discover -s integration/aws-eval
 
       - name: Run the S3 tests
-        run: |
-          python3 integration/aws-eval/run.py ${{ matrix.kind }} \
-            --suite aws-eval-suite --minis3 "$RUNNER_TEMP/minis3" --out aws-eval-result
+        run: task aws-eval-${{ matrix.kind }}
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aws-eval-${{ matrix.kind }}
-          path: aws-eval-result
+          path: .aws-eval/results/${{ matrix.kind }}
+          include-hidden-files: true
+          if-no-files-found: error
 
   report:
     needs: evaluate
@@ -122,3 +113,41 @@ jobs:
             } else {
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             }
+
+  publish-badges:
+    needs: evaluate
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: aws-eval-*
+          path: results
+
+      - name: Publish the latest S3 pass rates
+        run: |
+          # Another workflow (such as the Ceph badge) may have advanced main.
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- '*.go' go.mod go.sum taskfile.yaml integration/aws-eval .github/workflows/aws-eval.yaml; then
+            echo "Evaluation inputs changed on main, skipping stale results"
+            exit 0
+          fi
+          for kind in behavioral wire; do
+            cp "results/aws-eval-$kind/badge.json" ".github/badges/aws-$kind.json"
+          done
+          git add .github/badges/aws-{behavioral,wire}.json
+          if git diff --cached --quiet; then
+            echo "No badge changes"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update AWS S3 evaluation badges"
+          git push origin HEAD:main

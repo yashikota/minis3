@@ -18,7 +18,8 @@
 - `task sdk-test`: run integration tests in `integration/sdk`.
 - `task tobari`: measure scoped coverage with tobari (outputs `./tobari/tobari.json`).
 - `task tobari-html`: generate an HTML coverage report from `tobari/tobari.json`.
-- `task test`: run unit + SDK suites.
+- `task test`: run unit, SDK, Ceph and both AWS evaluation suites.
+- `task aws-eval`: run the pinned AWS suite locally, or use `task aws-eval-wire` and `task aws-eval-behavioral` separately. Check `.aws-eval/results/<kind>/summary.json` for pass counts.
 - `task s3-test`: run Ceph `s3-tests` via Docker (slow, optional locally).
 - `go test ./... -coverprofile=coverage.txt`: reproduce coverage job locally.
 
