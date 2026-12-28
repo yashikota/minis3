@@ -109,7 +109,7 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		h.handleBucketSetting(w, r, bucket, c)
 		return
 	}
-	if c.listRoot != "" && len(q["id"]) > 1 {
+	if (c.query == "inventory" || c.query == "intelligent-tiering") && len(q["id"]) > 1 {
 		backend.WriteError(w, 400, "InvalidConfigurationId", "The specified configuration id is invalid.")
 		return
 	}

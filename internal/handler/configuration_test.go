@@ -35,7 +35,8 @@ func TestConfigurationLifecycle(t *testing.T) {
 		t.Fatal(got)
 	}
 	call("GET", "cfg-bucket?metrics&continuation-token=abc", "", 400, "MalformedContinuationToken")
-	call("DELETE", path+"&id=b", "", 400, "InvalidConfigurationId")
+	call("DELETE", "cfg-bucket?inventory&id=a&id=b", "", 400, "InvalidConfigurationId")
+	call("DELETE", "cfg-bucket?metrics&id=absent&id=b", "", 404, "NoSuchConfiguration")
 	call("DELETE", path, "", 204, "")
 	call("DELETE", path, "", 404, "NoSuchConfiguration")
 	call("DELETE", "cfg-bucket?metrics", "", 400, "InvalidConfigurationId")
