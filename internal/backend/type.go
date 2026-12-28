@@ -92,7 +92,17 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
-	Region                string   `xml:"Region,omitempty"`
+	Region                     string `xml:"Region,omitempty"`
+	SignatureProvided          string `xml:"SignatureProvided,omitempty"`
+	HeadersNotSigned           string `xml:"HeadersNotSigned,omitempty"`
+	CanonicalRequest           string `xml:"CanonicalRequest,omitempty"`
+	StringToSign               string `xml:"StringToSign,omitempty"`
+	RequestTime                string `xml:"RequestTime,omitempty"`
+	MaxAllowedSkewMilliseconds int64  `xml:"MaxAllowedSkewMilliseconds,omitempty"`
+	ServerTime                 string `xml:"ServerTime,omitempty"`
+	AmzExpires                 string `xml:"X-Amz-Expires,omitempty"`
+	Expires                    string `xml:"Expires,omitempty"`
+
 	BucketNamespace       string   `xml:"BucketNamespace,omitempty"`
 	LocationConstraint    string   `xml:"LocationConstraint,omitempty"`
 	Detail                string   `xml:"Detail,omitempty"`

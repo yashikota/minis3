@@ -56,3 +56,20 @@ func TestHeadMissingObjectMarkerHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestPreflightWithoutMethod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ceph   bool
+		status int
+	}{{true, 400}, {false, 403}} {
+		h := NewWithOptions(backend.New(), Options{Ceph: tc.ceph})
+		req := newRequest(
+			"OPTIONS",
+			"http://localhost/test-bucket",
+			"",
+			map[string]string{"Origin": "https://example.com"},
+		)
+		requireStatus(t, doRequest(h, req), tc.status)
+	}
+}
