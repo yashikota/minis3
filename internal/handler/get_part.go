@@ -34,7 +34,7 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 		return
 	}
-	var data []byte
+	var data backend.Body
 	var part *backend.ObjectPart
 	var obj *backend.Object
 	state := "IN_PROGRESS"
@@ -48,7 +48,7 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 			SSECustomerKeyMD5:    u.SSECustomerKeyMD5,
 		}
 		if p := u.Parts[n]; p != nil {
-			data = p.Data
+			data = p.Body()
 			part = new(p.ObjectPart(n))
 		}
 	} else if done, ok := h.backend.GetCompletedUploadObject(bucket, key, id); ok {
@@ -90,7 +90,7 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 		return
 	}
 	status := 200
-	size := int64(len(data))
+	size := data.Size()
 	if v := r.Header.Get("Range"); v != "" {
 		start, end, err := parseRangeHeader(v, size)
 		if errors.Is(err, errRangeIgnored) {
@@ -110,14 +110,14 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 			)
 			return
 		}
-		data = data[start : end+1]
+		data = data.Slice(start, end+1)
 		status = 206
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 	}
-	if int64(len(data)) == size {
+	if data.Size() == size {
 		if obj.ChecksumAlgorithm == "" ||
 			(obj.ChecksumAlgorithm == "CRC64NVME" && part.ChecksumCRC64NVME == "") {
-			part.ChecksumCRC64NVME, _ = backend.ComputeChecksumBase64("CRC64NVME", data)
+			part.ChecksumCRC64NVME, _ = data.Checksum("CRC64NVME")
 		}
 		setPartChecksumResponseHeaders(w, "", part)
 	}
@@ -134,7 +134,7 @@ func (h *Handler) getUploadPart(w http.ResponseWriter, r *http.Request, bucket, 
 	if obj.SSEKMSKeyId != "" {
 		w.Header().Set(encryptionHeader+"-aws-kms-key-id", obj.SSEKMSKeyId)
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Content-Length", strconv.FormatInt(data.Size(), 10))
 	w.WriteHeader(status)
-	_, _ = w.Write(data)
+	_, _ = data.WriteTo(w)
 }

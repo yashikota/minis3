@@ -402,7 +402,7 @@ func defaultHooks() handlerHooks {
 			if err != nil {
 				return nil, err
 			}
-			return h.backend.UploadPart(bucket, key, id, partNumber, data)
+			return h.backend.UploadPartBody(bucket, key, id, partNumber, data)
 		},
 		decodeURI: decodeURI,
 		getObjectLockConfiguration: func(

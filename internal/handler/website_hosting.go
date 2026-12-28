@@ -116,10 +116,10 @@ func (h *Handler) serveWebsite(w http.ResponseWriter, r *http.Request, path stri
 	if obj.CacheControl != "" {
 		w.Header().Set("Cache-Control", obj.CacheControl)
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(obj.Data)))
+	w.Header().Set("Content-Length", strconv.FormatInt(obj.Body().Size(), 10))
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(obj.Data)
+		_, _ = obj.Body().WriteTo(w)
 	}
 }
 

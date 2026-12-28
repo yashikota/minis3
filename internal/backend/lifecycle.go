@@ -344,13 +344,13 @@ func (b *Backend) applyLifecycleStorageClassTransition(
 	copied.IsLatest = true
 	copied.VersionId = NullVersionId
 	copied.LastModified = now
-	copied.Data = append([]byte(nil), obj.Data...)
-	copied.Size = int64(len(copied.Data))
+	copied.Size = obj.Body().Size()
 
 	targetBucket.Objects[cloudKey] = &ObjectVersions{Versions: []*Object{&copied}}
 
 	if cloudRetainHeadObject() {
 		obj.Data = nil
+		obj.segments = nil
 		obj.Size = 0
 		obj.RestoreOngoing = false
 		obj.RestoreExpiryDate = nil
@@ -365,6 +365,7 @@ func (b *Backend) restoreExpiredArchivedObjectIfNeeded(obj *Object, now time.Tim
 		return false
 	}
 	obj.Data = nil
+	obj.segments = nil
 	obj.Size = 0
 	obj.RestoreOngoing = false
 	obj.RestoreExpiryDate = nil

@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"bytes"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/xml"
@@ -147,44 +146,47 @@ func (b *Backend) UploadPart(
 	partNumber int,
 	data []byte,
 ) (*PartInfo, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	return b.UploadPartBody(bucketName, key, uploadId, partNumber, bytesBody(data))
+}
 
-	upload, ok := b.uploads[uploadId]
-	if !ok {
+// UploadPartBody computes digests from an immutable body without holding the
+// write lock. Abort or completion racing the digest must prevent publication.
+func (b *Backend) UploadPartBody(
+	bucketName, key, uploadId string,
+	partNumber int,
+	data Body,
+) (*PartInfo, error) {
+	b.mu.RLock()
+	upload := b.uploads[uploadId]
+	if upload == nil || upload.Bucket != bucketName || upload.Key != key {
+		b.mu.RUnlock()
 		return nil, ErrNoSuchUpload
 	}
-
-	if upload.Bucket != bucketName || upload.Key != key {
-		return nil, ErrNoSuchUpload
-	}
-
-	// Validate part number (1-10000)
+	algorithm := upload.ChecksumAlgorithm
+	b.mu.RUnlock()
 	if partNumber < 1 || partNumber > 10000 {
 		return nil, ErrInvalidRequest
 	}
-
-	return upload.storePart(partNumber, data), nil
+	part := newPart(partNumber, data, algorithm)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.uploads[uploadId] != upload {
+		return nil, ErrNoSuchUpload
+	}
+	upload.Parts[partNumber] = part
+	return snapshot(part), nil
 }
 
-// Both uploads and server-side copies publish identical part metadata.
-func (upload *MultipartUpload) storePart(partNumber int, data []byte) *PartInfo {
-	// Calculate ETag (MD5 hash)
-	md5Hash := md5.New()
-	_, _ = md5Hash.Write(data)
-	etag := fmt.Sprintf("\"%x\"", md5Hash.Sum(nil))
-
+func newPart(partNumber int, data Body, algorithm string) *PartInfo {
 	part := &PartInfo{
 		PartNumber:   partNumber,
-		ETag:         etag,
-		Size:         int64(len(data)),
-		Data:         data,
+		ETag:         data.etag(),
+		Size:         data.Size(),
 		LastModified: time.Now().UTC().Format(time.RFC3339),
 	}
-	setPartChecksum(part, upload.ChecksumAlgorithm, data)
-
-	upload.Parts[partNumber] = part
-	return snapshot(part)
+	part.Data, part.segments = data.storage()
+	setPartChecksum(part, algorithm, data)
+	return part
 }
 
 // UnmarshalXML distinguishes a missing part number (invalid document)
@@ -231,7 +233,7 @@ func (b *Backend) CompleteMultipartUpload(
 // may call back into the backend. Payload may set the final checksum.
 type CompletionCheck struct {
 	Request func(currentETag string, upload *MultipartUpload, parts []CompletePart) error
-	Payload func(upload *MultipartUpload, parts []CompletePart, data []byte) error
+	Payload func(upload *MultipartUpload, parts []CompletePart, data Body) error
 }
 
 // CompleteMultipartUploadChecked validates the same parts and current version
@@ -285,7 +287,7 @@ func (b *Backend) CompleteMultipartUploadChecked(
 			return nil, err
 		}
 	}
-	var combinedData bytes.Buffer
+	var body Body
 	var partETags []string
 
 	for _, p := range parts {
@@ -321,12 +323,14 @@ func (b *Backend) CompleteMultipartUploadChecked(
 			}
 		}
 
-		combinedData.Write(uploadedPart.Data)
+		partBody := uploadedPart.Body()
+		body.chunks = append(body.chunks, partBody.chunks...)
+		body.size += partBody.size
 		partETags = append(partETags, uploadedETag)
 	}
 
 	if check.Payload != nil {
-		if err := check.Payload(upload, parts, combinedData.Bytes()); err != nil {
+		if err := check.Payload(upload, parts, body); err != nil {
 			return nil, err
 		}
 	}
@@ -345,7 +349,7 @@ func (b *Backend) CompleteMultipartUploadChecked(
 		// Directory bucket ETags are opaque, even for multipart objects.
 		finalETag = fmt.Sprintf("\"%s-%d\"", generateRandomID(16), len(parts))
 	}
-	data := combinedData.Bytes()
+	data, segments := body.storage()
 
 	// Determine version ID
 	var versionId string
@@ -377,7 +381,8 @@ func (b *Backend) CompleteMultipartUploadChecked(
 		IsDeleteMarker:          false,
 		LastModified:            time.Now().UTC(),
 		ETag:                    finalETag,
-		Size:                    int64(len(data)),
+		Size:                    body.Size(),
+		segments:                segments,
 		ContentType:             contentType,
 		WebsiteRedirectLocation: upload.WebsiteRedirectLocation,
 		Data:                    data,
@@ -442,7 +447,7 @@ func (b *Backend) CompleteMultipartUploadChecked(
 		*digest = upload.ChecksumXXHASH128
 	}
 	if digest != nil && *digest == "" {
-		*digest, _ = checksumForAlgorithm(obj.ChecksumAlgorithm, data)
+		*digest, _ = body.Checksum(obj.ChecksumAlgorithm)
 	}
 
 	// Save part information for PartNumber support in GetObject/HeadObject
@@ -535,8 +540,8 @@ func (b *Backend) UpdateUpload(uploadId string, fn func(*MultipartUpload) error)
 }
 
 // setPartChecksum stores the part checksum for the upload's algorithm.
-func setPartChecksum(part *PartInfo, algorithm string, data []byte) {
-	value, ok := checksumForAlgorithm(algorithm, data)
+func setPartChecksum(part *PartInfo, algorithm string, data Body) {
+	value, ok := data.Checksum(algorithm)
 	if !ok {
 		return
 	}
@@ -855,22 +860,28 @@ func (b *Backend) CopyPart(
 	if err != nil {
 		return nil, err
 	}
-	return upload.storePart(partNumber, data), nil
+	part := newPart(partNumber, data, upload.ChecksumAlgorithm)
+	upload.Parts[partNumber] = part
+	return snapshot(part), nil
 }
 
 // CopyRange returns the inclusive range of this immutable object snapshot.
 // A negative start means that no copy range was requested.
-func (o *Object) CopyRange(start, end int64) ([]byte, error) {
+func (o *Object) CopyRange(start, end int64) (Body, error) {
 	if start < 0 {
-		return o.Data, nil
+		start, end = 0, o.Size-1
+	} else {
+		if end < 0 {
+			end = o.Size - 1
+		}
+		if start > end || end >= o.Size || end >= o.Body().Size() {
+			return Body{}, ErrInvalidRange
+		}
 	}
-	if end < 0 {
-		end = o.Size - 1
+	if end-start+1 > MaxCopySize {
+		return Body{}, ErrCopyTooLarge
 	}
-	if start > end || end >= o.Size || end >= int64(len(o.Data)) {
-		return nil, ErrInvalidRange
-	}
-	return o.Data[start : end+1], nil
+	return o.Body().Slice(start, end+1), nil
 }
 
 // UploadSettings returns creation parameters without copying existing parts

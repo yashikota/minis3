@@ -173,7 +173,7 @@ func CloudAllowReadThrough() bool {
 }
 
 func hydrateArchivedObjectDataLocked(b *Backend, sourceBucketName, sourceKey string, obj *Object) {
-	if obj == nil || len(obj.Data) > 0 || !IsArchivedStorageClass(obj.StorageClass) {
+	if obj == nil || obj.Body().Size() > 0 || !IsArchivedStorageClass(obj.StorageClass) {
 		return
 	}
 	targetBucketName := cloudTargetBucketName(obj.StorageClass)
@@ -187,6 +187,6 @@ func hydrateArchivedObjectDataLocked(b *Backend, sourceBucketName, sourceKey str
 		return
 	}
 	cloudObj := versions.Versions[0]
-	obj.Data = append([]byte(nil), cloudObj.Data...)
-	obj.Size = int64(len(obj.Data))
+	obj.Data, obj.segments = cloudObj.Data, cloudObj.segments
+	obj.Size = cloudObj.Body().Size()
 }

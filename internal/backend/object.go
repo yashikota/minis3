@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
+	"hash"
 	"hash/crc32"
 	"hash/crc64"
 	"maps"
@@ -96,53 +96,44 @@ func addVersionToObject(bucket *Bucket, key string, obj *Object) {
 }
 
 func checksumCRC64NVMEBase64(data []byte) string {
-	table := crc64.MakeTable(crc64NVME)
-	sum := crc64.Checksum(data, table)
-	buf := []byte{
-		byte(sum >> 56), byte(sum >> 48), byte(sum >> 40), byte(sum >> 32),
-		byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum),
-	}
-	return base64.StdEncoding.EncodeToString(buf)
+	value, _ := bytesBody(data).Checksum("CRC64NVME")
+	return value
 }
 
 func checksumForAlgorithm(algorithm string, data []byte) (string, bool) {
+	return bytesBody(data).Checksum(algorithm)
+}
+
+var nvmeTable = crc64.MakeTable(crc64NVME)
+
+func (b Body) Checksum(algorithm string) (string, bool) {
+	var h hash.Hash
 	switch strings.ToUpper(strings.TrimSpace(algorithm)) {
 	case "CRC32":
-		h := crc32.NewIEEE()
-		_, _ = h.Write(data)
-		return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
+		h = crc32.NewIEEE()
 	case "CRC32C":
-		h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-		_, _ = h.Write(data)
-		return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
+		h = crc32.New(crc32.MakeTable(crc32.Castagnoli))
 	case "CRC64NVME":
-		return checksumCRC64NVMEBase64(data), true
+		h = crc64.New(nvmeTable)
 	case "SHA1":
-		sum := sha1.Sum(data)
-		return base64.StdEncoding.EncodeToString(sum[:]), true
+		h = sha1.New()
 	case "MD5":
-		sum := md5.Sum(data)
-		return base64.StdEncoding.EncodeToString(sum[:]), true
+		h = md5.New()
 	case "XXHASH64":
-		return base64.StdEncoding.EncodeToString(
-			binary.BigEndian.AppendUint64(nil, xxhash.Sum64(data)),
-		), true
+		h = xxhash.New()
 	case "XXHASH3":
-		return base64.StdEncoding.EncodeToString(
-			binary.BigEndian.AppendUint64(nil, xxh3.Hash(data)),
-		), true
+		h = xxh3.New()
 	case "XXHASH128":
-		sum := xxh3.Hash128(data).Bytes()
-		return base64.StdEncoding.EncodeToString(sum[:]), true
+		h = xxh3.New128()
 	case "SHA512":
-		sum := sha512.Sum512(data)
-		return base64.StdEncoding.EncodeToString(sum[:]), true
+		h = sha512.New()
 	case "SHA256":
-		sum := sha256.Sum256(data)
-		return base64.StdEncoding.EncodeToString(sum[:]), true
+		h = sha256.New()
 	default:
 		return "", false
 	}
+	_, _ = b.WriteTo(h)
+	return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
 }
 
 // ComputeChecksumBase64 computes a base64 checksum value for a supported algorithm.
@@ -287,7 +278,7 @@ func (obj *Object) setFullChecksum(algorithm string) string {
 	if algorithm == "" {
 		algorithm = "CRC64NVME"
 	}
-	value, ok := checksumForAlgorithm(algorithm, obj.Data)
+	value, ok := obj.Body().Checksum(algorithm)
 	if !ok {
 		return ""
 	}
@@ -715,8 +706,9 @@ func (b *Backend) CopyObject(
 	}
 	opts = snapshot(opts)
 
-	copiedData := make([]byte, len(srcObj.Data))
-	copy(copiedData, srcObj.Data)
+	if srcObj.Size > MaxCopySize {
+		return nil, "", ErrCopyTooLarge
+	}
 
 	// Determine version ID for destination
 	var versionId string
@@ -733,9 +725,10 @@ func (b *Backend) CopyObject(
 		IsLatest:       true,
 		IsDeleteMarker: false,
 		LastModified:   time.Now().UTC(),
-		ETag:           copyETag(srcObj.ETag, copiedData),
+		ETag:           copyETag(srcObj.ETag, srcObj.Body()),
 		Size:           srcObj.Size,
-		Data:           copiedData,
+		Data:           srcObj.Data,
+		segments:       srcObj.segments,
 		Owner:          snapshot(srcObj.Owner),
 		ACL:            snapshot(srcObj.ACL),
 	}
@@ -835,11 +828,11 @@ func (b *Backend) CopyObject(
 // copyETag returns the ETag of a CopyObject result. CopyObject writes a
 // single-part object, so a multipart source ETag ("md5-of-md5s-N") is
 // replaced with the MD5 of the copied data; other ETags carry over.
-func copyETag(srcETag string, data []byte) string {
+func copyETag(srcETag string, data Body) string {
 	if !strings.Contains(srcETag, "-") {
 		return srcETag
 	}
-	return fmt.Sprintf("\"%x\"", md5.Sum(data))
+	return data.etag()
 }
 
 // DeleteObjects deletes multiple objects from a bucket.
@@ -1489,8 +1482,11 @@ func (obj *Object) appendAtOffset(bucket *Bucket, offset int64) error {
 	if obj.AppendParts > 10000 {
 		return ErrTooManyParts
 	}
-	obj.Data = append(current.Data[:len(current.Data):len(current.Data)], obj.Data...)
-	obj.Size = int64(len(obj.Data))
+	body := current.Body()
+	body.chunks = append(body.chunks[:len(body.chunks):len(body.chunks)], obj.Data)
+	body.size += int64(len(obj.Data))
+	obj.Data, obj.segments = body.storage()
+	obj.Size = body.size
 	obj.Metadata = current.Metadata
 	obj.ContentType = current.ContentType
 	obj.CacheControl = current.CacheControl
@@ -1499,7 +1495,7 @@ func (obj *Object) appendAtOffset(bucket *Bucket, offset int64) error {
 	obj.ContentLanguage = current.ContentLanguage
 	obj.Expires = current.Expires
 	if obj.SSEKMSKeyId == "" {
-		obj.ETag = fmt.Sprintf("\"%x\"", md5.Sum(obj.Data))
+		obj.ETag = obj.Body().etag()
 	}
 	obj.setFullChecksum(obj.ChecksumAlgorithm)
 	return nil

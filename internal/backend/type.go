@@ -537,6 +537,7 @@ type PartInfo struct {
 	PartNumber        int
 	ETag              string
 	Size              int64
+	segments          [][]byte // immutable, used instead of Data for segmented bodies
 	Data              []byte
 	LastModified      string // RFC3339 formatted time
 	ChecksumCRC32     string
