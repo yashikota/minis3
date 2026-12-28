@@ -114,7 +114,7 @@ func (h *Handler) handleConfiguration(w http.ResponseWriter, r *http.Request, na
 		var err *configurationError
 		document, err = c.parse(r, id)
 		if err != nil {
-			backend.WriteError(w, 400, err.code, err.message)
+			backend.WriteConfigurationError(w, *err)
 			return
 		}
 	}

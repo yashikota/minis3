@@ -1,6 +1,11 @@
 package backend
 
-import "errors"
+import (
+	"encoding/xml"
+	"errors"
+	"log"
+	"net/http"
+)
 
 var (
 	ErrNoSuchConfiguration   = errors.New("the specified configuration does not exist")
@@ -55,4 +60,9 @@ func (b *Backend) SetDefaultStorageClass(name, value string) error {
 
 func (b *Backend) SetBucketABAC(name string, enabled bool) error {
 	return b.UpdateBucket(name, func(bucket *Bucket) { bucket.ABACEnabled = enabled })
+}
+
+// WriteConfigurationError includes API-specific argument details in S3 error responses.
+func WriteConfigurationError(w http.ResponseWriter, resp ErrorResponse) {
+	writeErrorResponse(w, http.StatusBadRequest, resp, xml.Marshal, log.Fatalf)
 }

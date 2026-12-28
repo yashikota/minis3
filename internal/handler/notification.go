@@ -52,8 +52,8 @@ func supportedNotificationEvent(event string) bool {
 	return false
 }
 
-func invalidNotification(message string) *configurationError {
-	return &configurationError{"InvalidArgument", message}
+func invalidNotification(name string, value *string, message string) *configurationError {
+	return &configurationError{Code: "InvalidArgument", Message: message, ArgumentName: name, ArgumentValue: value}
 }
 
 func (rule notificationRule) validateDestination() *configurationError {
@@ -72,12 +72,12 @@ func (rule notificationRule) validateDestination() *configurationError {
 		return malformedConfig
 	}
 	if !strings.HasPrefix(arn, "arn:") || strings.Count(arn, ":") < 5 {
-		return invalidNotification("The ARN could not be parsed")
+		return invalidNotification(strings.TrimSuffix(rule.XMLName.Local, "Configuration"), &arn, "The ARN could not be parsed")
 	}
 	pattern = `^arn:aws[\p{Alpha}\-]*:` + service + `:[\p{Alnum}\-]+:[\p{Digit}]{12}:` + pattern + "$"
 	goPattern := strings.NewReplacer(`\p{Alpha}`, "A-Za-z", `\p{Digit}`, "0-9", `\p{Alnum}`, "A-Za-z0-9").Replace(pattern)
 	if !regexp.MustCompile(goPattern).MatchString(arn) {
-		return invalidNotification("The ARN failed to satisfy constraint: Member must satisfy regular expression pattern: " + pattern)
+		return invalidNotification(strings.TrimSuffix(rule.XMLName.Local, "Configuration"), &arn, "The ARN failed to satisfy constraint: Member must satisfy regular expression pattern: "+pattern)
 	}
 	return nil
 }
@@ -97,7 +97,7 @@ func (rule notificationRule) match() (eventMatch, *configurationError) {
 		}
 		name := strings.ToLower(f.Name)
 		if seen[name] {
-			return m, invalidNotification("Cannot specify more than one " + name + " rule in a filter.")
+			return m, invalidNotification("FilterRule.Name", nil, "Cannot specify more than one "+name+" rule in a filter.")
 		}
 		seen[name] = true
 		value, err := url.QueryUnescape(*f.Value)
@@ -110,7 +110,7 @@ func (rule notificationRule) match() (eventMatch, *configurationError) {
 		case "suffix":
 			m.suffix = value
 		default:
-			return m, invalidNotification("filter rule name must be either prefix or suffix")
+			return m, invalidNotification("FilterRule.Name", &f.Name, "filter rule name must be either prefix or suffix")
 		}
 	}
 	return m, nil
@@ -137,10 +137,10 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 			rule.ID = rand.Text()
 		}
 		if len(rule.ID) > 255 {
-			return "", invalidNotification("ID length exceeded allowed limit of 255")
+			return "", invalidNotification("Id", &rule.ID, "ID length exceeded allowed limit of 255")
 		}
 		if ids[rule.ID] {
-			return "", invalidNotification("Same ID used for multiple configurations. IDs must be unique.")
+			return "", invalidNotification("Id", &rule.ID, "Same ID used for multiple configurations. IDs must be unique.")
 		}
 		ids[rule.ID] = true
 		if err := rule.validateDestination(); err != nil {
@@ -152,15 +152,15 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 		}
 		for _, event := range rule.Event {
 			if !supportedNotificationEvent(event) {
-				return "", invalidNotification("The event is not supported for notifications")
+				return "", invalidNotification("Event", &event, "The event is not supported for notifications")
 			}
 			m.event = event
 			for _, previous := range matches {
 				if previous.overlaps(m) {
 					if previous.prefix == "" && previous.suffix == "" && m.prefix == "" && m.suffix == "" {
-						return "", invalidNotification("Configurations overlap. Configurations on the same bucket cannot share a common event type.")
+						return "", invalidNotification("Event", new(previous.event+", "+event), "Configurations overlap. Configurations on the same bucket cannot share a common event type.")
 					}
-					return "", invalidNotification("Configuration is ambiguously defined. Cannot have overlapping suffixes in two rules if the prefixes are overlapping for the same event type.")
+					return "", invalidNotification("FilterRule", nil, "Configuration is ambiguously defined. Cannot have overlapping suffixes in two rules if the prefixes are overlapping for the same event type.")
 				}
 			}
 			matches = append(matches, m)
@@ -168,7 +168,17 @@ func parseNotification(r *http.Request) (string, *configurationError) {
 	}
 	// minis3 has no SNS, SQS or Lambda destinations to receive a test message.
 	if len(doc.Rules) > 0 && !strings.EqualFold(r.Header.Get("x-amz-skip-destination-validation"), "true") {
-		return "", invalidNotification("Unable to validate the following destination configurations")
+		err := invalidNotification("", nil, "Unable to validate the following destination configurations")
+		first := doc.Rules[0]
+		switch {
+		case len(first.Queue) > 0:
+			err.ArgumentName1, err.ArgumentValue1 = first.Queue[0], "The destination queue does not exist"
+		case len(first.Topic) > 0:
+			err.ArgumentName1, err.ArgumentValue1 = first.Topic[0], "Permissions on the destination topic do not allow S3 to publish notifications from this bucket"
+		default:
+			err.ArgumentName1, err.ArgumentValue1 = first.CloudFunction[0], "Not authorized to invoke function ["+first.CloudFunction[0]+"]"
+		}
+		return "", err
 	}
 	doc.XMLName.Space = backend.S3Xmlns
 	data, err := xml.Marshal(doc)
