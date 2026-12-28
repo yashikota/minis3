@@ -35,6 +35,8 @@ func TestConfigurationLifecycle(t *testing.T) {
 		t.Fatal(got)
 	}
 	call("GET", "cfg-bucket?metrics&continuation-token=abc", "", 400, "MalformedContinuationToken")
+	call("DELETE", "cfg-bucket?inventory&id=a&id=b", "", 400, "InvalidConfigurationId")
+	call("DELETE", "cfg-bucket?metrics&id=absent&id=b", "", 404, "NoSuchConfiguration")
 	call("DELETE", path, "", 204, "")
 	call("DELETE", path, "", 404, "NoSuchConfiguration")
 	call("DELETE", "cfg-bucket?metrics", "", 400, "InvalidConfigurationId")
@@ -76,6 +78,10 @@ func TestConfigurationPagination(t *testing.T) {
 	if !p.Truncated || p.Next == "" || len(p.IDs) != 100 || p.IDs[0] != "p000" {
 		t.Fatal(p)
 	}
+	mustCreateBucket(t, b, "other-bucket")
+	w := doRequest(h, newRequest("GET", "http://example.test/other-bucket?metrics&continuation-token="+p.Next, "", nil))
+	requireStatus(t, w, 400)
+	requireS3ErrorCode(t, w, "MalformedContinuationToken")
 	if err := b.SetConfiguration("cfg-bucket", "metrics", "p099", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -237,4 +243,23 @@ func TestReplicationConfiguration(t *testing.T) {
 	call("DELETE", "", 204, "")
 	call("DELETE", "", 204, "")
 	call("GET", "", 404, "ReplicationConfigurationNotFoundError")
+}
+
+func TestBucketSettingDocuments(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "doc-bucket")
+	for _, body := range []string{"<Payer>Requester</Payer><Payer>BucketOwner</Payer>", "<Payer>Requester</Payer><Other/>"} {
+		w := doRequest(h, newRequest("PUT", "http://example.test/doc-bucket?requestPayment", "<RequestPaymentConfiguration>"+body+"</RequestPaymentConfiguration>", nil))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, "MalformedXML")
+	}
+	const path = "http://example.test/doc-bucket?default-storage-class"
+	const doc = "<StorageClassConfiguration><DefaultStorageClass>STANDARD</DefaultStorageClass></StorageClassConfiguration>"
+	requireStatus(t, doRequest(h, newRequest("PUT", path, doc, nil)), 200)
+	w := doRequest(h, newRequest("PUT", path, strings.Replace(doc, "STANDARD", "GLACIER", 1), nil))
+	requireS3ErrorCode(t, w, "InvalidArgument")
+	if !strings.Contains(w.Body.String(), "<ArgumentValue>GLACIER</ArgumentValue>") {
+		t.Fatal(w.Body.String())
+	}
 }

@@ -73,10 +73,10 @@ func listLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return 0, false
 }
 
-func setCreatedBucketHeaders(w http.ResponseWriter, name, location string) {
+func setCreatedBucketHeaders(w http.ResponseWriter, r *http.Request, name, location string) {
 	value := "/" + name
-	if bucketRegion(location) != "us-east-1" {
-		value = "http://" + name + ".s3.amazonaws.com/"
+	if bucketRegion(location) != "us-east-1" && r.Header.Get("x-amz-bucket-namespace") != "account-regional" {
+		value = bucketEndpoint(r, name)
 	}
 	w.Header().Set("Location", value)
 	w.Header().Set("x-amz-bucket-arn", bucketARN(name))

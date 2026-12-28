@@ -72,13 +72,13 @@ type configDestination struct {
 	}
 }
 
-func (c configuration) parse(r *http.Request, id string) (string, *configurationError) {
+func (c configuration) parse(r *http.Request, id string, directory bool) (string, *configurationError) {
 	var doc configurationDocument
 	d := xml.NewDecoder(r.Body)
 	if d.Decode(&doc) != nil || doc.XMLName.Local != c.root || d.Decode(&struct{}{}) != io.EOF {
 		return "", malformedConfig
 	}
-	if err := doc.validate(c.query, id); err != nil {
+	if err := doc.validate(c.query, id, directory); err != nil {
 		return "", err
 	}
 	doc.XMLName.Space = backend.S3Xmlns
@@ -89,7 +89,7 @@ func (c configuration) parse(r *http.Request, id string) (string, *configuration
 	return string(data), nil
 }
 
-func (doc configurationDocument) validate(kind, id string) *configurationError {
+func (doc configurationDocument) validate(kind, id string, directory bool) *configurationError {
 	if len(doc.Unknown) > 0 || len(doc.Status) > 1 {
 		return malformedConfig
 	}
@@ -153,7 +153,7 @@ func (doc configurationDocument) validate(kind, id string) *configurationError {
 			return export.Destination.validate(false)
 		}
 	case "inventory":
-		return doc.validateInventory()
+		return doc.validateInventory(directory)
 	}
 	return nil
 }
@@ -261,14 +261,18 @@ func (doc configurationDocument) validateTiering() *configurationError {
 	return nil
 }
 
-func (doc configurationDocument) validateInventory() *configurationError {
+func (doc configurationDocument) validateInventory(directory bool) *configurationError {
 	if doc.IsEnabled == nil || (*doc.IsEnabled != "true" && *doc.IsEnabled != "false") || doc.Schedule == nil || doc.Schedule.Frequency != "Daily" && doc.Schedule.Frequency != "Weekly" || doc.IncludedObjectVersions != "Current" && doc.IncludedObjectVersions != "All" {
 		return malformedConfig
 	}
 	if o := doc.OptionalFields; o != nil {
 		for _, field := range o.Field {
 			switch field {
-			case "Size", "LastModifiedDate", "StorageClass", "ETag", "IsMultipartUploaded", "ReplicationStatus", "EncryptionStatus", "ObjectLockRetainUntilDate", "ObjectLockMode", "ObjectLockLegalHoldStatus", "IntelligentTieringAccessTier", "BucketKeyStatus", "ChecksumAlgorithm", "ObjectAccessControlList", "ObjectOwner", "ObjectLockEventHoldDuration", "ObjectLockEventHoldStatus", "LifecycleExpirationDate", "IntelligentTieringReferenceDate":
+			case "Size", "LastModifiedDate", "StorageClass", "ETag", "IsMultipartUploaded", "EncryptionStatus", "BucketKeyStatus", "ChecksumAlgorithm", "LifecycleExpirationDate":
+			case "ReplicationStatus", "ObjectLockRetainUntilDate", "ObjectLockMode", "ObjectLockLegalHoldStatus", "IntelligentTieringAccessTier", "ObjectAccessControlList", "ObjectOwner", "ObjectLockEventHoldDuration", "ObjectLockEventHoldStatus", "IntelligentTieringReferenceDate":
+				if directory {
+					return malformedConfig
+				}
 			default:
 				return malformedConfig
 			}
@@ -305,7 +309,7 @@ func (dest *configDestination) validate(inventory bool) *configurationError {
 				return &configurationError{Code: "InvalidKmskeyId", Message: "Invalid kms key id ARN."}
 			}
 		}
-	} else if s.Encryption != nil || s.AccountId != nil {
+	} else if s.Encryption != nil || s.AccountId != nil || s.BucketAccountId != nil && *s.BucketAccountId == "" {
 		return malformedConfig
 	}
 	arn := strings.SplitN(s.Bucket, ":", 6)

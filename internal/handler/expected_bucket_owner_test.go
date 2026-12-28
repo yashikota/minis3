@@ -37,7 +37,7 @@ func TestExpectedBucketOwnerUsesRealOwner(t *testing.T) {
 	t.Run("wrong owner id denied for bucket op", func(t *testing.T) {
 		req := newRequest(http.MethodGet, "http://example.test/expowner-alt", "", map[string]string{
 			"Authorization":               authHeader("minis3-alt-access-key"),
-			"x-amz-expected-bucket-owner": "mismatch",
+			"x-amz-expected-bucket-owner": "999999999999",
 		})
 		w := doRequest(h, req)
 		requireStatus(t, w, http.StatusForbidden)
@@ -75,7 +75,7 @@ func TestExpectedBucketOwnerUsesRealOwner(t *testing.T) {
 			"hello",
 			map[string]string{
 				"Authorization":               authHeader("minis3-alt-access-key"),
-				"x-amz-expected-bucket-owner": "mismatch",
+				"x-amz-expected-bucket-owner": "999999999999",
 			},
 		)
 		w := doRequest(h, req)
@@ -103,7 +103,7 @@ func TestExpectedBucketOwnerUsesRealOwner(t *testing.T) {
 			"http://example.test/expowner-missing",
 			"",
 			map[string]string{
-				"x-amz-expected-bucket-owner": "mismatch",
+				"x-amz-expected-bucket-owner": "999999999999",
 			},
 		)
 		w := doRequest(h, req)
@@ -113,9 +113,20 @@ func TestExpectedBucketOwnerUsesRealOwner(t *testing.T) {
 
 	t.Run("service level ignores expected owner", func(t *testing.T) {
 		req := newRequest(http.MethodGet, "http://example.test/", "", map[string]string{
-			"x-amz-expected-bucket-owner": "mismatch",
+			"x-amz-expected-bucket-owner": "999999999999",
 		})
 		w := doRequest(h, req)
 		requireStatus(t, w, http.StatusOK)
 	})
+}
+
+func TestMalformedExpectedOwner(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustCreateBucket(t, b, "expected-owner")
+	for _, owner := range []string{"not-an-account", "12345678901", "12345678901x"} {
+		w := doRequest(h, newRequest("GET", "http://example.test/expected-owner?lifecycle", "", map[string]string{"x-amz-expected-bucket-owner": owner}))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, "InvalidBucketOwnerAWSAccountID")
+	}
 }
