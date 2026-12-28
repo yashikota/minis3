@@ -285,3 +285,25 @@ func TestUploadPartCopyUsesCheckedSource(t *testing.T) {
 		t.Fatal("settings leaked across object keys")
 	}
 }
+
+func TestMultipartWholeChecksumHeaderType(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	mustPublicWriteBucket(t, b, "mp-crc", "minis3-access-key")
+	id := createMultipartUpload(t, h, "mp-crc", "item", map[string]string{"x-amz-checksum-algorithm": "CRC32C", "x-amz-checksum-type": "FULL_OBJECT"})
+	part, err := b.UploadPart("mp-crc", "item", id, 1, []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>", part.ETag)
+	target := "http://example.test/mp-crc/item?uploadId=" + id
+	headers := map[string]string{"x-amz-checksum-crc32c": part.ChecksumCRC32C}
+	wrong := doRequest(h, newRequest("POST", target, body, headers))
+	requireS3ErrorCode(t, wrong, "BadDigest")
+	headers["x-amz-checksum-type"] = "FULL_OBJECT"
+	ok := doRequest(h, newRequest("POST", target, body, headers))
+	requireStatus(t, ok, 200)
+	if got := ok.Header().Get("x-amz-checksum-crc32c"); got != part.ChecksumCRC32C {
+		t.Fatalf("object checksum %q, want %q", got, part.ChecksumCRC32C)
+	}
+}

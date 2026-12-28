@@ -29,10 +29,16 @@ func validateRedirect(w http.ResponseWriter, h http.Header) bool {
 
 // parseObjectWriteHeaders applies the same write constraints to PutObject and CopyObject.
 func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObjectOptions, bool) {
+	opts, ok := parseStorageHeaders(w, r)
+	if !ok {
+		return opts, false
+	}
+	return parseObjectLockHeaders(w, r.Header, opts)
+}
+
+func parseStorageHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObjectOptions, bool) {
 	h := r.Header
 	opts := backend.PutObjectOptions{
-		RetentionMode:           h.Get("x-amz-object-lock-mode"),
-		LegalHoldStatus:         h.Get("x-amz-object-lock-legal-hold"),
 		StorageClass:            h.Get("x-amz-storage-class"),
 		WebsiteRedirectLocation: h.Get("x-amz-website-redirect-location"),
 		ServerSideEncryption:    h.Get(encryptionHeader),
@@ -48,6 +54,11 @@ func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.Pu
 		invalidObjectArgument(w, encryptionHeader+"-bucket-key-enabled", "Value should be either 'true' or 'false'", &v)
 		return opts, false
 	}
+	// Initiating an upload requires the key before S3 checks its algorithm.
+	if r.Method == http.MethodPost && r.URL.Query().Has("uploads") && opts.SSECustomerAlgorithm != "" && h.Get(encryptionHeader+"-customer-key") == "" {
+		backend.WriteInvalidArgument(w, encryptionHeader, nil, "Requests specifying Server Side Encryption with Customer provided keys must provide an appropriate secret key.")
+		return opts, false
+	}
 	if code, msg := validateSSEHeaders(r); code != "" {
 		var arg *string
 		if opts.ServerSideEncryption != "" || opts.SSEKMSKeyId != "" {
@@ -59,6 +70,12 @@ func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.Pu
 		backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{Code: code, Message: msg, ArgumentName: encryptionHeader, ArgumentValue: arg})
 		return opts, false
 	}
+	return opts, true
+}
+
+func parseObjectLockHeaders(w http.ResponseWriter, h http.Header, opts backend.PutObjectOptions) (backend.PutObjectOptions, bool) {
+	opts.RetentionMode = h.Get("x-amz-object-lock-mode")
+	opts.LegalHoldStatus = h.Get("x-amz-object-lock-legal-hold")
 	if mode := opts.RetentionMode; mode != "" && mode != backend.RetentionModeGovernance && mode != backend.RetentionModeCompliance {
 		invalidObjectArgument(w, "x-amz-object-lock-mode", "Unknown wormMode directive.", &mode)
 		return opts, false
