@@ -229,7 +229,7 @@ func (h *Handler) prepareDirectorySession(w http.ResponseWriter, r *http.Request
 	allowed := key != ""
 	if key == "" {
 		switch resolveS3Operation(r, key).Name {
-		case "HeadBucket", "ListObjectsV2", "ListMultipartUploads", "DeleteObjects":
+		case "HeadBucket", "ListObjectsV2", "ListMultipartUploads", "DeleteObjects", "GetBucketRequestPayment":
 			allowed = true
 		}
 	}

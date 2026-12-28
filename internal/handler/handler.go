@@ -1797,6 +1797,8 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 	bucket, key := extractBucketAndKey(r.URL.Path)
 	if strings.HasSuffix(bucket, "--x-s3") {
 		switch e.Code {
+		case "NoSuchLifecycleConfiguration":
+			e.Message = "The bucket lifecycle configuration does not exist"
 		case "NoSuchBucket":
 			e.Message = "The specified bucket does not exist."
 		case "NoSuchUpload":

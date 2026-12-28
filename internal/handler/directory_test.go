@@ -159,6 +159,11 @@ func TestDirectoryBucketRestrictions(t *testing.T) {
 		w := doRequest(h, newRequest(tc.method, "http://example.test/"+directoryName+tc.target, tc.body, headers))
 		requireS3ErrorCode(t, w, tc.code)
 	}
+	missing := doRequest(h, newRequest(http.MethodGet, "http://example.test/"+directoryName+"?lifecycle", "", map[string]string{"Authorization": authHeader("test")}))
+	requireS3ErrorCode(t, missing, "NoSuchLifecycleConfiguration")
+	if !strings.Contains(missing.Body.String(), "<Message>The bucket lifecycle configuration does not exist</Message>") {
+		t.Fatalf("lifecycle error: %s", missing.Body.String())
+	}
 	zones := doRequest(h, newRequest(http.MethodGet, "http://example.test/?Action=DescribeAvailabilityZones", "", map[string]string{"Authorization": authHeader("test")}))
 	requireStatus(t, zones, 200)
 	if !strings.Contains(zones.Body.String(), "<zoneId>use1-az4</zoneId>") || strings.Contains(zones.Body.String(), "usw2-az1") {
