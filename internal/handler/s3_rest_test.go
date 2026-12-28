@@ -152,7 +152,10 @@ func TestEnforcedObjectACLAccess(t *testing.T) {
 	req("PUT", "", "test", "public-read", 400, "InvalidBucketAclWithObjectOwnership")
 	req("HEAD", "", "test", "", 404, "")
 	req("PUT", "", "test", "", 200, "")
-	req("PUT", "/key", "test", "", 200, "")
+	for _, acl := range []string{"", "private", "bucket-owner-read", "bucket-owner-full-control"} {
+		req("PUT", "/key", "test", acl, 200, "")
+	}
+	req("PUT", "/key?acl", "test", "public-read", 403, "AccessDenied")
 	req("GET", "/key?acl", "test", "", 200, "")
 	req("GET", "/key?acl", "other", "", 403, "AccessDenied")
 	req("PUT", "/key?acl", "test", "private", 400, "AccessControlListNotSupported")

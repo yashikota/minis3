@@ -1393,7 +1393,7 @@ func (b *Backend) taggingTargetLocked(bucket, key, version string) (*Object, err
 
 func initialObjectACL(owner *Owner, acl *AccessControlPolicy) *AccessControlPolicy {
 	if acl != nil {
-		return acl
+		return normalizeACL(acl)
 	}
 	return NewDefaultACLForOwner(owner)
 }

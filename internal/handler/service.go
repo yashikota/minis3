@@ -136,7 +136,7 @@ func (h *Handler) handleService(w http.ResponseWriter, r *http.Request) {
 	for _, view := range views[startIdx:endIdx] {
 		resp.Buckets = append(resp.Buckets, backend.BucketInfo{
 			Name:         view.name,
-			CreationDate: view.bucket.CreationDate.UTC().Format(s3Timestamp), BucketRegion: bucketRegion(view.bucket.Location), BucketArn: bucketARN(view.name),
+			CreationDate: view.bucket.CreationDate.UTC().Truncate(time.Second).Format(s3Timestamp), BucketRegion: bucketRegion(view.bucket.Location), BucketArn: bucketARN(view.name),
 		})
 	}
 

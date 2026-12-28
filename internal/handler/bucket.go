@@ -1266,7 +1266,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		}
 		info := backend.ObjectInfo{
 			Key:          key,
-			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
+			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
 			ETag:         obj.ETag,
 			Size:         obj.Size,
 			StorageClass: storageClass,
@@ -1368,7 +1368,7 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		}
 		info := backend.ObjectInfo{
 			Key:          key,
-			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
+			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
 			ETag:         obj.ETag,
 			Size:         obj.Size,
 			StorageClass: storageClass,
@@ -1487,7 +1487,7 @@ func (h *Handler) handleListObjectVersions(
 			Key:          key,
 			VersionId:    obj.VersionId,
 			IsLatest:     obj.IsLatest,
-			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
+			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
 			ETag:         obj.ETag,
 			Size:         obj.Size,
 			StorageClass: storageClass,
@@ -1504,7 +1504,7 @@ func (h *Handler) handleListObjectVersions(
 			Key:          key,
 			VersionId:    obj.VersionId,
 			IsLatest:     obj.IsLatest,
-			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
+			LastModified: obj.LastModified.UTC().Truncate(time.Second).Format(s3Timestamp),
 			Owner:        listingOwner(obj),
 		})
 	}
