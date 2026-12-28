@@ -44,6 +44,7 @@ func run(d deps, args []string, sigCh chan os.Signal) error {
 	fs := flag.NewFlagSet("minis3", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	port := fs.Int("port", defaultPort, "listen port")
+	mixed := fs.Bool("tls-allow-http", false, "serve HTTP alongside HTTPS on loopback only")
 	certFile := fs.String("tls-cert", "", "PEM certificate chain for HTTPS")
 	keyFile := fs.String("tls-key", "", "PEM private key for HTTPS")
 	if err := fs.Parse(args); err != nil {
@@ -56,7 +57,12 @@ func run(d deps, args []string, sigCh chan os.Signal) error {
 	addr := fmt.Sprintf(":%d", *port)
 	var server *minis3.Minis3
 	var err error
-	if *certFile != "" {
+	if *mixed && *certFile == "" {
+		return fmt.Errorf("-tls-allow-http requires -tls-cert and -tls-key")
+	}
+	if *mixed {
+		server, err = minis3.RunLocalDualProtocol(*port, *certFile, *keyFile)
+	} else if *certFile != "" {
 		server, err = d.runAddrTLS(addr, *certFile, *keyFile)
 	} else {
 		server, err = d.runAddr(addr)

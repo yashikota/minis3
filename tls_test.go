@@ -33,18 +33,47 @@ func TestRunAddrTLS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	server, err := RunAddrTLS("127.0.0.1:0", cert, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: trust, MinVersion: tls.VersionTLS12}}}
-	res, err := client.Get("https://" + server.Addr() + "/health")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 || res.TLS == nil || len(res.TLS.VerifiedChains) == 0 {
-		t.Fatalf("unexpected TLS response: %v", res)
+	for _, mixed := range []bool{false, true} {
+		var server *Minis3
+		var err error
+		if mixed {
+			server, err = RunLocalDualProtocol(0, cert, key)
+		} else {
+			server, err = RunAddrTLS("127.0.0.1:0", cert, key)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close()
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: trust, MinVersion: tls.VersionTLS12}}}
+		res, err := client.Get("https://" + server.Addr() + "/health")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 || res.TLS == nil || len(res.TLS.VerifiedChains) == 0 {
+			t.Fatalf("unexpected TLS response: %v", res)
+		}
+		if mixed {
+			base := "http://" + server.Addr()
+			resp, err := client.Get(base + "/health")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 200 || resp.TLS != nil {
+				t.Fatal(resp.Status)
+			}
+			req, _ := http.NewRequest("GET", base+"/bucket/item", nil)
+			req.Header.Set("x-amz-server-side-encryption-customer-key", "key")
+			resp, err = client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 400 {
+				t.Fatal(resp.Status)
+			}
+		}
 	}
 }
