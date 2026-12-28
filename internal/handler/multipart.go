@@ -1,9 +1,7 @@
 package handler
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -418,33 +416,9 @@ func (h *Handler) handleUploadPart(
 		return
 	}
 
-	var data []byte
-	var trailer http.Header
-	if isAWSChunkedEncoding(r.Header.Get("Content-Encoding")) {
-		data, trailer, err = decodeAWSChunkedBodyWithTrailer(r.Body)
-	} else {
-		data, err = h.hooks.readAll(r.Body)
-	}
-	if err != nil {
-		backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
+	data, trailer, ok := h.readUploadPayload(w, r)
+	if !ok {
 		return
-	}
-	defer func() { _ = r.Body.Close() }()
-
-	if hash := r.Header.Get("x-amz-content-sha256"); len(hash) == sha256.Size*2 {
-		sum := sha256.Sum256(data)
-		if !strings.EqualFold(hash, hex.EncodeToString(sum[:])) {
-			backend.WriteDetailedError(
-				w,
-				400,
-				backend.ErrorResponse{
-					Code:           "XAmzContentSHA256Mismatch",
-					Message:        "The provided 'x-amz-content-sha256' header does not match what was computed.",
-					ComputedSHA256: hex.EncodeToString(sum[:]),
-				},
-			)
-			return
-		}
 	}
 	if !checkContentMD5(w, r, data) {
 		return

@@ -334,3 +334,43 @@ func TestIsValidIAMPolicyName(t *testing.T) {
 		}
 	}
 }
+
+func TestIAMKeyStatus(t *testing.T) {
+	t.Parallel()
+	b := New()
+	if _, err := b.CreateIAMUserInAccount(DefaultAccountID, "reader", "/"); err != nil {
+		t.Fatal(err)
+	}
+	k, err := b.CreateIAMAccessKey("reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		account, user, status string
+		want                  error
+		active                bool
+	}{
+		{"111111111111", "reader", "Inactive", ErrIAMAccessKeyNotFound, true},
+		{DefaultAccountID, "other", "Inactive", ErrIAMAccessKeyNotFound, true},
+		{DefaultAccountID, "reader", "Disabled", ErrInvalidRequest, true},
+		{DefaultAccountID, "reader", "Inactive", nil, false},
+		{DefaultAccountID, "reader", "Active", nil, true},
+	} {
+		if got := b.UpdateIAMAccessKey(
+			tc.account,
+			tc.user,
+			k.AccessKeyId,
+			tc.status,
+		); got != tc.want {
+			t.Fatalf("%+v: %v", tc, got)
+		}
+		secret, ok := b.LookupCredential(k.AccessKeyId)
+		if ok != tc.active || (secret == k.SecretAccessKey) != tc.active {
+			t.Fatalf("%+v: credential lookup", tc)
+		}
+		keys := b.ListIAMAccessKeys("reader")
+		if len(keys) != 1 || (keys[0].Status == "Active") != tc.active {
+			t.Fatalf("%+v: key list", tc)
+		}
+	}
+}

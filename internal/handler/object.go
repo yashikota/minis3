@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yashikota/minis3/internal/backend"
 )
@@ -39,6 +40,19 @@ func extractMetadata(r *http.Request) map[string]string {
 				if decoded, err := url.QueryUnescape(value); err == nil {
 					value = decoded
 				}
+			}
+			// RFC 2047 encoding preserves raw Latin-1 metadata in the stored
+			// representation and on subsequent HEAD and GET responses.
+			if !utf8.ValidString(value) {
+				runes := make([]rune, len(value))
+				for i, c := range []byte(value) {
+					runes[i] = rune(c)
+				}
+				value = strings.ReplaceAll(
+					mime.QEncoding.Encode("UTF-8", string(runes)),
+					"=?UTF-8?q?",
+					"=?UTF-8?Q?",
+				)
 			}
 			metadata[metaKey] = value
 		}
@@ -1127,22 +1141,11 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 			return
 		}
-		var data []byte
-		var err error
-
-		// Check for AWS chunked encoding
 		contentEncoding := r.Header.Get("Content-Encoding")
-		var trailer http.Header
-		if isAWSChunkedEncoding(contentEncoding) {
-			data, trailer, err = decodeAWSChunkedBodyWithTrailer(r.Body)
-		} else {
-			data, err = h.hooks.readAll(r.Body)
-		}
-		if err != nil {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
+		data, trailer, ok := h.readUploadPayload(w, r)
+		if !ok {
 			return
 		}
-		defer func() { _ = r.Body.Close() }()
 
 		if !checkContentMD5Format(w, r, data, true) {
 			return
