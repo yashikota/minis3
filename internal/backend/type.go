@@ -92,6 +92,8 @@ type DeleteError struct {
 }
 
 type ErrorResponse struct {
+	TagKey                *string  `xml:"TagKey,omitempty"`
+	TagValue              *string  `xml:"TagValue,omitempty"`
 	Header                string   `xml:"Header,omitempty"`
 	AdditionalMessage     string   `xml:"additionalMessage,omitempty"`
 	ContentMD5            string   `xml:"Content-MD5,omitempty"`

@@ -36,3 +36,23 @@ func (b *Backend) SetConfiguration(name, kind, id, document string) error {
 	configs[id] = document
 	return nil
 }
+
+var ErrABACTagging = errors.New("This S3 general purpose bucket has attribute-based access control (ABAC) enabled. To add tags to this bucket, initiate a TagResource request. To delete tags from this bucket, initiate an UntagResource request.")
+
+func (b *Bucket) storageClass(requested string) string {
+	if requested != "" {
+		return requested
+	}
+	if b.DefaultStorageClass != "" {
+		return b.DefaultStorageClass
+	}
+	return "STANDARD"
+}
+
+func (b *Backend) SetDefaultStorageClass(name, value string) error {
+	return b.UpdateBucket(name, func(bucket *Bucket) { bucket.DefaultStorageClass = value })
+}
+
+func (b *Backend) SetBucketABAC(name string, enabled bool) error {
+	return b.UpdateBucket(name, func(bucket *Bucket) { bucket.ABACEnabled = enabled })
+}

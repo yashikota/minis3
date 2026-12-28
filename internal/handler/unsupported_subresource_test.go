@@ -8,7 +8,6 @@ import (
 func TestUnsupportedBucketSubresourcesReturn501(t *testing.T) {
 	t.Parallel()
 	unsupportedQueries := []string{
-		"notification",
 		"replication",
 		"select",
 		"select-type",
@@ -52,9 +51,9 @@ func TestUnsupportedBucketSubresourcesWithValueReturn501(t *testing.T) {
 			"http://example.test/notimpl-bucket?select-type=2",
 		},
 		{
-			"PUT notification empty",
+			"PUT select empty",
 			http.MethodPut,
-			"http://example.test/notimpl-bucket?notification=",
+			"http://example.test/notimpl-bucket?select=",
 		},
 	}
 	for _, tc := range cases {

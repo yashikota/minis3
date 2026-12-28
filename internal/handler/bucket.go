@@ -444,12 +444,9 @@ func parseOptionalObjectAttributes(r *http.Request) map[string]bool {
 // fail with 501 NotImplemented instead of falling through to ListObjects or
 // bucket creation/deletion.
 var unsupportedBucketSubresources = []string{
-	"notification",
 	"replication",
 	"select",
 	"select-type",
-	"abac",
-	"default-storage-class",
 	"metadataAnnotationTable",
 	"metadataConfiguration",
 	"metadataInventoryTable",
@@ -658,10 +655,16 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			writeMethodNotAllowed(w)
 			return
 		}
+		namespace := r.Header.Get("x-amz-bucket-namespace")
+		if namespace != "" && namespace != "global" && namespace != "account-regional" {
+			backend.WriteError(w, 400, "InvalidNamespaceHeader", fmt.Sprintf("The x-amz-bucket-namespace header value %s is not valid. Only account-regional or global is supported.", namespace))
+			return
+		}
+		var tags map[string]string
 		locationConstraint := ""
 		requestedOwnership := strings.TrimSpace(r.Header.Get("x-amz-object-ownership"))
 		// Parse CreateBucketConfiguration from request body if present
-		if r.Body != nil && r.ContentLength > 0 {
+		if r.Body != nil && r.ContentLength != 0 {
 			defer func() { _ = r.Body.Close() }()
 			body, err := h.hooks.readAll(r.Body)
 			if err != nil {
@@ -675,7 +678,11 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			}
 
 			if len(body) > 0 {
-				var config backend.CreateBucketConfiguration
+				var config struct {
+					backend.CreateBucketConfiguration
+					Tags    []bucketTag `xml:"Tags>Tag"`
+					Unknown []struct{}  `xml:",any"`
+				}
 				if err := xml.Unmarshal(body, &config); err != nil {
 					backend.WriteError(
 						w,
@@ -683,6 +690,15 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 						"MalformedXML",
 						"The XML you provided was not well-formed or did not validate against our published schema.",
 					)
+					return
+				}
+				if len(config.Unknown) > 0 {
+					backend.WriteError(w, 400, "MalformedXML", malformedConfig.message)
+					return
+				}
+				var valid bool
+				tags, valid = bucketTags(w, config.Tags, true)
+				if !valid {
 					return
 				}
 				locationConstraint = strings.TrimSpace(config.LocationConstraint)
@@ -794,6 +810,12 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		if err := h.backend.SetBucketLocation(bucketName, locationConstraint); err != nil {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 			return
+		}
+		if len(tags) > 0 {
+			if err := h.backend.PutBucketTagging(bucketName, tags); err != nil {
+				backend.WriteError(w, 500, "InternalError", err.Error())
+				return
+			}
 		}
 		// Set the owner access key
 		h.backend.SetBucketOwner(bucketName, requestAccessKey)
@@ -1854,7 +1876,10 @@ func (h *Handler) handlePutBucketTagging(
 		return
 	}
 
-	var tagging backend.Tagging
+	var tagging struct {
+		XMLName xml.Name    `xml:"Tagging"`
+		TagSet  []bucketTag `xml:"TagSet>Tag"`
+	}
 	if err := xml.Unmarshal(body, &tagging); err != nil {
 		backend.WriteError(
 			w,
@@ -1865,22 +1890,15 @@ func (h *Handler) handlePutBucketTagging(
 		return
 	}
 
-	// Convert to map
-	tags := make(map[string]string)
-	for _, tag := range tagging.TagSet {
-		if tag.Key == "" {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidTag",
-				"The tag key cannot be empty.",
-			)
-			return
-		}
-		tags[tag.Key] = tag.Value
+	tags, valid := bucketTags(w, tagging.TagSet, false)
+	if !valid {
+		return
 	}
-
 	err = h.hooks.putBucketTagging(h, bucketName, tags)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -1905,6 +1923,10 @@ func (h *Handler) handleDeleteBucketTagging(
 	bucketName string,
 ) {
 	err := h.hooks.deleteBucketTagging(h, bucketName)
+	if errors.Is(err, backend.ErrABACTagging) {
+		backend.WriteError(w, 400, "BadRequest", err.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(

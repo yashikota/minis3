@@ -94,7 +94,7 @@ func (b *Backend) CreateMultipartUpload(
 		RetentionMode:        opts.RetentionMode,
 		RetainUntilDate:      opts.RetainUntilDate,
 		LegalHoldStatus:      opts.LegalHoldStatus,
-		StorageClass:         opts.StorageClass,
+		StorageClass:         bucket.storageClass(opts.StorageClass),
 		ServerSideEncryption: opts.ServerSideEncryption,
 		SSEKMSKeyId:          opts.SSEKMSKeyId,
 		SSECustomerAlgorithm: opts.SSECustomerAlgorithm,

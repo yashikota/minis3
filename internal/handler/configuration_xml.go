@@ -3,12 +3,13 @@ package handler
 import (
 	"encoding/xml"
 	"fmt"
-	"github.com/yashikota/minis3/internal/backend"
 	"io"
 	"net/http"
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yashikota/minis3/internal/backend"
 )
 
 type configurationError struct{ code, message string }
@@ -70,6 +71,9 @@ type configDestination struct {
 }
 
 func (c configuration) parse(r *http.Request, id string) (string, *configurationError) {
+	if c.query == "notification" {
+		return parseNotification(r)
+	}
 	var doc configurationDocument
 	d := xml.NewDecoder(r.Body)
 	if d.Decode(&doc) != nil || doc.XMLName.Local != c.root || d.Decode(&struct{}{}) != io.EOF {
