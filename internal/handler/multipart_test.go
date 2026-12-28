@@ -766,3 +766,39 @@ func TestMultipartHelperFunctions(t *testing.T) {
 		}
 	})
 }
+
+func TestMultipartCompletionProfiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		ceph, retry bool
+		noneMatch   string
+		status      int
+	}{
+		{"AWS rejects repeated numbers", false, true, "", 400},
+		{"RGW uses final retry", true, true, "", 200},
+		{"AWS accepts only wildcard", false, false, "other", 501},
+		{"RGW checks nonmatching ETag", true, false, "other", 200},
+		{"RGW checks wildcard", true, false, "*", 412},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, b := newTestHandler(t)
+			h.options.Ceph = tc.ceph
+			mustPublicWriteBucket(t, b, "mp-bucket", "minis3-access-key")
+			mustPutObject(t, b, "mp-bucket", "key", "old")
+			id := createMultipartUpload(t, h, "mp-bucket", "key", nil)
+			part, err := b.UploadPart("mp-bucket", "key", id, 1, []byte("new"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := "<CompleteMultipartUpload>"
+			if tc.retry {
+				body += "<Part><PartNumber>1</PartNumber><ETag>stale</ETag></Part>"
+			}
+			body += fmt.Sprintf("<Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>", part.ETag)
+			req := newRequest(http.MethodPost, "http://example.test/mp-bucket/key?uploadId="+id, body, map[string]string{"If-None-Match": tc.noneMatch})
+			requireStatus(t, doRequest(h, req), tc.status)
+		})
+	}
+}

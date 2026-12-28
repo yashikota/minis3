@@ -87,12 +87,12 @@ func invalidCompletion(msg string) error {
 	return &completionError{http.StatusBadRequest, "InvalidRequest", msg}
 }
 
-func validateCompletion(r *http.Request, current string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
+func (h *Handler) validateCompletion(r *http.Request, current string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
 	match := r.Header.Get("If-Match")
 	if match != "" && current == "" {
 		return &completionError{404, "NoSuchKey", "The specified key does not exist."}
 	}
-	if match != "" && !matchesETag(match, current) || r.Header.Get("If-None-Match") == "*" && current != "" {
+	if match != "" && !matchesETag(match, current) || current != "" && matchesETag(r.Header.Get("If-None-Match"), current) {
 		return &completionError{412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold"}
 	}
 	if mode := r.Header.Get("x-amz-checksum-type"); mode != "" {
@@ -114,7 +114,7 @@ func validateCompletion(r *http.Request, current string, u *backend.MultipartUpl
 			return invalidCompletion("The object was stored using a form of Server Side Encryption. Correct SSE-C request parameters are required for this request when specifying checksums for each part.")
 		}
 	}
-	if u.ChecksumType == "COMPOSITE" {
+	if u.ChecksumType == "COMPOSITE" && !h.options.Ceph {
 		for _, p := range parts {
 			if u.Parts[p.PartNumber] == nil {
 				continue
@@ -127,7 +127,7 @@ func validateCompletion(r *http.Request, current string, u *backend.MultipartUpl
 	return nil
 }
 
-func validateCompletedPayload(r *http.Request, u *backend.MultipartUpload, parts []backend.CompletePart, data []byte) error {
+func (h *Handler) validateCompletedPayload(r *http.Request, u *backend.MultipartUpload, parts []backend.CompletePart, data []byte) error {
 	if raw := r.Header.Get("x-amz-mp-object-size"); raw != "" {
 		size, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
@@ -141,7 +141,7 @@ func validateCompletedPayload(r *http.Request, u *backend.MultipartUpload, parts
 			return invalidCompletion(fmt.Sprintf("The provided 'x-amz-mp-object-size' header value %d does not match what was computed: %d", size, total))
 		}
 	}
-	return applyCompleteChecksums(r, u, parts, data)
+	return h.applyCompleteChecksums(r, u, parts, data)
 }
 
 // Each completed part may carry one Base64 digest of the algorithm's native size.

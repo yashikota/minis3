@@ -201,7 +201,7 @@ func (h *Handler) handleCreateMultipartUpload(
 	owner := h.requesterOwner(r)
 	caller := h.backend.PrincipalForAccessKey(extractAccessKey(r))
 	initiator := &backend.Owner{ID: caller.ARN, DisplayName: caller.UserName}
-	if caller.Anonymous {
+	if caller.Anonymous || h.options.Ceph {
 		initiator = owner
 	} else if initiator.DisplayName == "" {
 		// Static account credentials represent the named local user for S3 uploads.
@@ -472,14 +472,30 @@ func (h *Handler) handleCompleteMultipartUpload(
 			h.writeMissingUpload(w, bucketName)
 			return
 		}
-		if len(body) == 0 {
+		if len(body) == 0 && !h.options.Ceph {
 			backend.WriteError(w, 400, "InvalidRequest", "You must specify at least one part")
 			return
 		}
 		backend.WriteError(w, 400, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
 		return
 	}
+	if h.options.Ceph {
+		// RGW accepts repeated part numbers and keeps the last entry for each retry.
+		parts := completeReq.Parts[:0]
+		for _, part := range completeReq.Parts {
+			if len(parts) > 0 && parts[len(parts)-1].PartNumber == part.PartNumber {
+				parts[len(parts)-1] = part
+			} else {
+				parts = append(parts, part)
+			}
+		}
+		completeReq.Parts = parts
+	}
 	if msg := validateCompleteChecksumHeaders(r.Header); msg != "" {
+		if h.options.Ceph {
+			backend.WriteError(w, 400, "BadDigest", msg)
+			return
+		}
 		backend.WriteError(w, 400, "InvalidRequest", msg)
 		return
 	}
@@ -494,16 +510,16 @@ func (h *Handler) handleCompleteMultipartUpload(
 			return
 		}
 	}
-	if v := r.Header.Get("If-None-Match"); v != "" && v != "*" {
+	if v := r.Header.Get("If-None-Match"); v != "" && v != "*" && !h.options.Ceph {
 		backend.WriteDetailedError(w, http.StatusNotImplemented, backend.ErrorResponse{Code: "NotImplemented", Message: "A header you provided implies functionality that is not implemented", Header: "If-None-Match", AdditionalMessage: "We don't accept the provided value of If-None-Match header for this API"})
 		return
 	}
 	check := backend.CompletionCheck{
 		Request: func(etag string, u *backend.MultipartUpload, parts []backend.CompletePart) error {
-			return validateCompletion(r, etag, u, parts)
+			return h.validateCompletion(r, etag, u, parts)
 		},
 		Payload: func(u *backend.MultipartUpload, parts []backend.CompletePart, data []byte) error {
-			return validateCompletedPayload(r, u, parts, data)
+			return h.validateCompletedPayload(r, u, parts, data)
 		},
 	}
 	obj, err := h.hooks.completeMultipartUpload(h, bucketName, key, uploadId, completeReq.Parts, check)
@@ -978,6 +994,10 @@ func (h *Handler) handleUploadPartCopy(
 				"The source of a copy request may not specifically refer to a delete marker by version id.",
 			)
 		} else if errors.Is(err, backend.ErrInvalidRange) {
+			if h.options.Ceph {
+				backend.WriteError(w, 416, "InvalidRange", "The requested range is not satisfiable")
+				return
+			}
 			v := r.Header.Get("x-amz-copy-source-range")
 			backend.WriteInvalidArgument(w, "x-amz-copy-source-range", &v,
 				fmt.Sprintf("Range specified is not valid for source object of size: %d", srcObj.Size),
@@ -1183,7 +1203,7 @@ func parseByteRange(rangeHeader string) (int64, int64, error) {
 }
 
 // applyCompleteChecksums records the digest only on the candidate upload.
-func applyCompleteChecksums(
+func (h *Handler) applyCompleteChecksums(
 	r *http.Request,
 	upload *backend.MultipartUpload,
 	parts []backend.CompletePart,
@@ -1244,7 +1264,7 @@ func applyCompleteChecksums(
 				// The completion header has its own default type. CRC32 and
 				// CRC32C default to COMPOSITE unless FULL_OBJECT is repeated.
 				expected := finalChecksum
-				if normalizeChecksumType(algorithm, r.Header.Get("x-amz-checksum-type")) != checksumType {
+				if !h.options.Ceph && normalizeChecksumType(algorithm, r.Header.Get("x-amz-checksum-type")) != checksumType {
 					expected, _ = computeCompositeChecksum(algorithm, partChecksums)
 				}
 				if provided != expected {
