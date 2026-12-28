@@ -1696,8 +1696,8 @@ func TestCoverageGapRemainingServiceHandlerBucketMultipartObject(t *testing.T) {
 				map[string]string{"Authorization": authHeader("minis3-access-key")},
 			),
 		)
-		requireStatus(t, wMissingPart, http.StatusBadRequest)
-		requireS3ErrorCode(t, wMissingPart, "InvalidPart")
+		requireStatus(t, wMissingPart, http.StatusRequestedRangeNotSatisfiable)
+		requireS3ErrorCode(t, wMissingPart, "InvalidPartNumber")
 
 		if err := b.SetBucketVersioning(
 			"obj-left",
@@ -1950,8 +1950,8 @@ func TestCoverageGapObjectPartAndDeleteMarkerBranches(t *testing.T) {
 			map[string]string{"Authorization": authHeader("minis3-access-key")},
 		),
 	)
-	requireStatus(t, wMissingPart, http.StatusBadRequest)
-	requireS3ErrorCode(t, wMissingPart, "InvalidPart")
+	requireStatus(t, wMissingPart, http.StatusRequestedRangeNotSatisfiable)
+	requireS3ErrorCode(t, wMissingPart, "InvalidPartNumber")
 
 	if err := b.SetBucketVersioning(
 		"obj-part-branch",

@@ -85,8 +85,6 @@ func TestHandleObjectPutAdditionalBranchesUncovered(t *testing.T) {
 				map[string]string{
 					"x-amz-object-lock-legal-hold": "ON",
 					"x-amz-checksum-crc32":         "26gLsg==",
-					"x-amz-checksum-sha1":          "Agg/RXngimEkJcDBoX7ket14O5Q=",
-					"x-amz-checksum-sha256":        "Iw2DWNyOiJC0xY3utikS7i8gNXrpKlzIYbmOaP4xrLU=",
 					"x-amz-grant-read":             "badformat",
 				},
 			)
@@ -266,8 +264,8 @@ func TestHandleObjectReadDeleteHeadAdditionalBranchesUncovered(t *testing.T) {
 			h,
 			newRequest(http.MethodHead, "http://example.test/obj-rdh/k?partNumber=99", "", nil),
 		)
-		requireStatus(t, wMissing, http.StatusBadRequest)
-		requireS3ErrorCode(t, wMissing, "InvalidPart")
+		requireStatus(t, wMissing, http.StatusRequestedRangeNotSatisfiable)
+		requireS3ErrorCode(t, wMissing, "InvalidPartNumber")
 	})
 }
 

@@ -110,14 +110,14 @@ func TestHandleObjectMainPaths(t *testing.T) {
 		requireStatus(t, w, http.StatusOK)
 	})
 
-	t.Run("head object missing key sets delete marker false", func(t *testing.T) {
+	t.Run("head object missing key omits delete marker", func(t *testing.T) {
 		w := doRequest(
 			h,
 			newRequest(http.MethodHead, "http://example.test/obj-http/missing", "", nil),
 		)
 		requireStatus(t, w, http.StatusNotFound)
-		if got := w.Header().Get("x-amz-delete-marker"); got != "false" {
-			t.Fatalf("expected x-amz-delete-marker=false, got %q", got)
+		if got := w.Header().Get("x-amz-delete-marker"); got != "" {
+			t.Fatalf("expected no x-amz-delete-marker, got %q", got)
 		}
 	})
 

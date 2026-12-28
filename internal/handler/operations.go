@@ -326,6 +326,9 @@ func resolveObjectOperation(r *http.Request, key string) s3Operation {
 // authorizeCopySource checks read access to a copy source: s3:GetObject, or
 // s3:GetObjectVersion when a source version is named, with the source's tags.
 func (h *Handler) authorizeCopySource(r *http.Request, bucketName, key, versionID string) bool {
+	if !h.ownerMatches(bucketName, r.Header.Get("x-amz-source-expected-bucket-owner")) {
+		return false
+	}
 	action := "s3:GetObject"
 	if versionID != "" {
 		action = "s3:GetObjectVersion"

@@ -227,6 +227,46 @@ func createDeleteMarkerUnlocked(bucket *Bucket, key string) *DeleteObjectVersion
 	}
 }
 
+func (obj *Object) applyDefaultEncryption(bucket *Bucket) {
+	if obj.ServerSideEncryption != "" || obj.SSECustomerAlgorithm != "" {
+		return
+	}
+	obj.ServerSideEncryption = "AES256"
+	if config := bucket.EncryptionConfiguration; config != nil && len(config.Rules) > 0 {
+		if rule := config.Rules[0].ApplyServerSideEncryptionByDefault; rule != nil {
+			obj.ServerSideEncryption = rule.SSEAlgorithm
+			obj.SSEKMSKeyId = rule.KMSMasterKeyID
+		}
+	}
+}
+
+// setFullChecksum populates a new single-part object with its stored checksum.
+func (obj *Object) setFullChecksum(algorithm string) string {
+	algorithm = strings.ToUpper(strings.TrimSpace(algorithm))
+	if algorithm == "" {
+		algorithm = "CRC64NVME"
+	}
+	value, ok := checksumForAlgorithm(algorithm, obj.Data)
+	if !ok {
+		return ""
+	}
+	obj.ChecksumAlgorithm = algorithm
+	obj.ChecksumType = "FULL_OBJECT"
+	switch algorithm {
+	case "CRC32":
+		obj.ChecksumCRC32 = value
+	case "CRC32C":
+		obj.ChecksumCRC32C = value
+	case "CRC64NVME":
+		obj.ChecksumCRC64NVME = value
+	case "SHA1":
+		obj.ChecksumSHA1 = value
+	case "SHA256":
+		obj.ChecksumSHA256 = value
+	}
+	return value
+}
+
 // PutObject stores an object in a bucket.
 // Returns the created object with its version ID.
 func (b *Backend) PutObject(
@@ -256,22 +296,9 @@ func (b *Backend) PutObject(
 		versionId = NullVersionId
 	}
 
-	// Apply bucket default encryption if no explicit SSE is specified
-	if opts.ServerSideEncryption == "" && opts.SSECustomerAlgorithm == "" {
-		if bucket.EncryptionConfiguration != nil && len(bucket.EncryptionConfiguration.Rules) > 0 {
-			rule := bucket.EncryptionConfiguration.Rules[0]
-			if rule.ApplyServerSideEncryptionByDefault != nil {
-				opts.ServerSideEncryption = rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm
-				if opts.SSEKMSKeyId == "" {
-					opts.SSEKMSKeyId = rule.ApplyServerSideEncryptionByDefault.KMSMasterKeyID
-				}
-			}
-		}
-	}
-
 	contentType := opts.ContentType
 	if contentType == "" {
-		contentType = "application/octet-stream"
+		contentType = "binary/octet-stream"
 	}
 
 	storageClass := bucket.storageClass(opts.StorageClass)
@@ -311,29 +338,10 @@ func (b *Backend) PutObject(
 		WebsiteRedirectLocation: opts.WebsiteRedirectLocation,
 	}
 
-	// Compute checksum and validate client-provided value if present.
-	algorithm := obj.ChecksumAlgorithm
-	if computed, ok := checksumForAlgorithm(algorithm, data); ok {
-		provided := providedChecksumForPut(algorithm, opts)
-		if provided != "" && provided != computed {
-			return nil, ErrBadDigest
-		}
-		value := computed
-		if provided != "" {
-			value = provided
-		}
-		switch algorithm {
-		case "CRC32":
-			obj.ChecksumCRC32 = value
-		case "CRC32C":
-			obj.ChecksumCRC32C = value
-		case "CRC64NVME":
-			obj.ChecksumCRC64NVME = value
-		case "SHA1":
-			obj.ChecksumSHA1 = value
-		case "SHA256":
-			obj.ChecksumSHA256 = value
-		}
+	obj.applyDefaultEncryption(bucket)
+	computed := obj.setFullChecksum(obj.ChecksumAlgorithm)
+	if provided := providedChecksumForPut(obj.ChecksumAlgorithm, opts); provided != "" && provided != computed {
+		return nil, ErrBadDigest
 	}
 
 	// Set Object Lock fields if provided
@@ -600,22 +608,16 @@ func (b *Backend) CopyObject(
 	}
 
 	obj := &Object{
-		Key:               dstKey,
-		VersionId:         versionId,
-		IsLatest:          true,
-		IsDeleteMarker:    false,
-		LastModified:      time.Now().UTC(),
-		ETag:              copyETag(srcObj.ETag, copiedData),
-		Size:              srcObj.Size,
-		Data:              copiedData,
-		ChecksumCRC32:     srcObj.ChecksumCRC32,
-		ChecksumCRC32C:    srcObj.ChecksumCRC32C,
-		ChecksumCRC64NVME: srcObj.ChecksumCRC64NVME,
-		ChecksumSHA1:      srcObj.ChecksumSHA1,
-		ChecksumSHA256:    srcObj.ChecksumSHA256,
-		ChecksumAlgorithm: srcObj.ChecksumAlgorithm,
-		Owner:             snapshot(srcObj.Owner),
-		ACL:               snapshot(srcObj.ACL),
+		Key:            dstKey,
+		VersionId:      versionId,
+		IsLatest:       true,
+		IsDeleteMarker: false,
+		LastModified:   time.Now().UTC(),
+		ETag:           copyETag(srcObj.ETag, copiedData),
+		Size:           srcObj.Size,
+		Data:           copiedData,
+		Owner:          snapshot(srcObj.Owner),
+		ACL:            snapshot(srcObj.ACL),
 	}
 	if opts.Owner != nil {
 		// A copy is a new object owned by its writer; ACLs are not copied.
@@ -623,41 +625,19 @@ func (b *Backend) CopyObject(
 		obj.ACL = NewDefaultACLForOwner(opts.Owner)
 	}
 
-	// Override ChecksumAlgorithm if specified in opts and recompute
-	if opts.ChecksumAlgorithm != "" {
-		obj.ChecksumAlgorithm = opts.ChecksumAlgorithm
-		obj.ChecksumCRC32 = ""
-		obj.ChecksumCRC32C = ""
-		obj.ChecksumCRC64NVME = ""
-		obj.ChecksumSHA1 = ""
-		obj.ChecksumSHA256 = ""
-		switch strings.ToUpper(opts.ChecksumAlgorithm) {
-		case "CRC32":
-			crc32Hash := crc32.NewIEEE()
-			_, _ = crc32Hash.Write(copiedData)
-			obj.ChecksumCRC32 = base64.StdEncoding.EncodeToString(crc32Hash.Sum(nil))
-		case "CRC32C":
-			crc32cTable := crc32.MakeTable(crc32.Castagnoli)
-			crc32cHash := crc32.New(crc32cTable)
-			_, _ = crc32cHash.Write(copiedData)
-			obj.ChecksumCRC32C = base64.StdEncoding.EncodeToString(crc32cHash.Sum(nil))
-		case "CRC64NVME":
-			obj.ChecksumCRC64NVME = checksumCRC64NVMEBase64(copiedData)
-		case "SHA1":
-			sha1Hash := sha1.Sum(copiedData)
-			obj.ChecksumSHA1 = base64.StdEncoding.EncodeToString(sha1Hash[:])
-		case "SHA256":
-			sha256Hash := sha256.Sum256(copiedData)
-			obj.ChecksumSHA256 = base64.StdEncoding.EncodeToString(sha256Hash[:])
-		}
+	// CopyObject produces a single part, even for a multipart source.
+	algorithm := opts.ChecksumAlgorithm
+	if algorithm == "" {
+		algorithm = srcObj.ChecksumAlgorithm
 	}
+	obj.setFullChecksum(algorithm)
 
 	// Handle metadata directive
 	if opts.MetadataDirective == "REPLACE" {
 		// Use new metadata from options
 		contentType := opts.ContentType
 		if contentType == "" {
-			contentType = "application/octet-stream"
+			contentType = "binary/octet-stream"
 		}
 		obj.ContentType = contentType
 		obj.Metadata = opts.Metadata
@@ -732,31 +712,12 @@ func (b *Backend) CopyObject(
 
 	obj.StorageClass = dstBkt.storageClass(opts.StorageClass)
 
-	// Handle Server-Side Encryption
-	if opts.ServerSideEncryption != "" || opts.SSECustomerAlgorithm != "" {
-		// Explicit SSE specified for destination
-		obj.ServerSideEncryption = opts.ServerSideEncryption
-		obj.SSEKMSKeyId = opts.SSEKMSKeyId
-		obj.SSECustomerAlgorithm = opts.SSECustomerAlgorithm
-		obj.SSECustomerKeyMD5 = opts.SSECustomerKeyMD5
-	} else {
-		// Copy SSE-S3/SSE-KMS from source, but NOT SSE-C (SSE-C requires explicit key per request)
-		obj.ServerSideEncryption = srcObj.ServerSideEncryption
-		obj.SSEKMSKeyId = srcObj.SSEKMSKeyId
-	}
-
-	// Apply bucket default encryption if no explicit SSE is specified
-	if obj.ServerSideEncryption == "" && obj.SSECustomerAlgorithm == "" {
-		if dstBkt.EncryptionConfiguration != nil && len(dstBkt.EncryptionConfiguration.Rules) > 0 {
-			rule := dstBkt.EncryptionConfiguration.Rules[0]
-			if rule.ApplyServerSideEncryptionByDefault != nil {
-				obj.ServerSideEncryption = rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm
-				if obj.SSEKMSKeyId == "" {
-					obj.SSEKMSKeyId = rule.ApplyServerSideEncryptionByDefault.KMSMasterKeyID
-				}
-			}
-		}
-	}
+	// Encryption is a property of the destination, never inherited from the source.
+	obj.ServerSideEncryption = opts.ServerSideEncryption
+	obj.SSEKMSKeyId = opts.SSEKMSKeyId
+	obj.SSECustomerAlgorithm = opts.SSECustomerAlgorithm
+	obj.SSECustomerKeyMD5 = opts.SSECustomerKeyMD5
+	obj.applyDefaultEncryption(dstBkt)
 	if strings.EqualFold(dstBkt.ObjectOwnership, ObjectOwnershipBucketOwnerEnforced) {
 		obj.Owner = OwnerForAccessKey(dstBkt.OwnerAccessKey)
 		obj.ACL = NewDefaultACLForOwner(obj.Owner)

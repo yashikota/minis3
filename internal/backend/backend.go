@@ -534,13 +534,40 @@ func writeError(
 	xmlMarshal func(any) ([]byte, error),
 	logFatalf func(string, ...any),
 ) {
+	writeErrorResponse(w, code, ErrorResponse{Code: s3Code, Message: message}, xmlMarshal, logFatalf)
+}
+
+func WriteInvalidArgument(w http.ResponseWriter, name string, value *string, message string) {
+	writeErrorResponse(w, http.StatusBadRequest, ErrorResponse{Code: "InvalidArgument", Message: message, ArgumentName: name, ArgumentValue: value}, xml.Marshal, log.Fatalf)
+}
+
+func writeErrorResponse(w http.ResponseWriter, code int, resp ErrorResponse, xmlMarshal func(any) ([]byte, error), logFatalf func(string, ...any)) {
+	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(code)
-	// S3 errors are XML
-	resp := ErrorResponse{
-		Code:      s3Code,
-		Message:   message,
-		RequestID: w.Header().Get("x-amz-request-id"),
-		HostId:    w.Header().Get("x-amz-id-2"),
+	resp.RequestID = w.Header().Get("x-amz-request-id")
+	resp.HostId = w.Header().Get("x-amz-id-2")
+	switch resp.Code {
+	case "NoSuchBucket":
+		resp.Message = "The specified bucket does not exist"
+	case "NoSuchKey":
+		resp.Message = "The specified key does not exist."
+	case "InvalidBucketName":
+		resp.Message = "The specified bucket is not valid."
+	case "MalformedXML":
+		resp.Message = "The XML you provided was not well-formed or did not validate against our published schema"
+	case "PreconditionFailed":
+		resp.Message = "At least one of the pre-conditions you specified did not hold"
+	case "NoSuchBucketPolicy":
+		resp.Message = "The bucket policy does not exist"
+	case "NoSuchLifecycleConfiguration":
+		resp.Message = "The lifecycle configuration does not exist"
+	case "InvalidStorageClass":
+		resp.Message = "The storage class you specified is not valid"
+	case "NoSuchUpload":
+		resp.Message = "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed."
+	}
+	if details, ok := w.(interface{ PopulateError(*ErrorResponse) }); ok {
+		details.PopulateError(&resp)
 	}
 	output, err := xmlMarshal(resp)
 	if err != nil {
@@ -550,4 +577,9 @@ func writeError(
 	// Ignore write errors as we cannot recover from them here.
 	_, _ = w.Write([]byte(xml.Header))
 	_, _ = w.Write(output)
+}
+
+// WriteDetailedError includes operation-specific fields in the S3 error document.
+func WriteDetailedError(w http.ResponseWriter, status int, resp ErrorResponse) {
+	writeErrorResponse(w, status, resp, xml.Marshal, log.Fatalf)
 }

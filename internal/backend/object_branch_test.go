@@ -468,7 +468,7 @@ func TestCopyObjectBranches(t *testing.T) {
 		t.Fatalf("expected explicit SSE override, got %q", copied.ServerSideEncryption)
 	}
 
-	// COPY directive branches incl metadata/tags copy, website/storage/SSE copy and destination default encryption
+	// COPY directive branches incl metadata/tags copy, website/storage copy and destination default encryption
 	if err := b.SetBucketVersioning(
 		"dst-copy-branches",
 		VersioningUnset,
@@ -503,9 +503,9 @@ func TestCopyObjectBranches(t *testing.T) {
 	if copiedDefault.StorageClass != "STANDARD" {
 		t.Fatalf("expected destination bucket default storage class, got %q", copiedDefault.StorageClass)
 	}
-	if copiedDefault.ServerSideEncryption != "aws:kms" || copiedDefault.SSEKMSKeyId != "src-kms" {
+	if copiedDefault.ServerSideEncryption != "aws:kms" || copiedDefault.SSEKMSKeyId != "dst-kms" {
 		t.Fatalf(
-			"expected source SSE copied, got sse=%q kms=%q",
+			"expected destination SSE applied, got sse=%q kms=%q",
 			copiedDefault.ServerSideEncryption,
 			copiedDefault.SSEKMSKeyId,
 		)

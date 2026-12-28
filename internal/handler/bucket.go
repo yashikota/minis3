@@ -683,7 +683,10 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 					return
 				}
 				locationConstraint = strings.TrimSpace(config.LocationConstraint)
-				// LocationConstraint is accepted but ignored (single-region mock)
+				if !validRegion(bucketRegion(locationConstraint)) {
+					backend.WriteError(w, http.StatusBadRequest, "IllegalLocationConstraintException", fmt.Sprintf("The %s location constraint is incompatible for the region specific endpoint this request was sent to.", locationConstraint))
+					return
+				}
 				if requestedOwnership == "" {
 					requestedOwnership = strings.TrimSpace(config.ObjectOwnership)
 				}
@@ -725,8 +728,12 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		// Check if Object Lock is requested
 		requestAccessKey := extractAccessKey(r)
 		if existing, exists := h.backend.GetBucket(bucketName); exists {
-			// Same owner: idempotent success.
+			// Only the legacy us-east-1 endpoint permits a repeated create.
 			if existing.OwnerAccessKey == requestAccessKey {
+				if bucketRegion(existing.Location) != "us-east-1" {
+					backend.WriteError(w, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.")
+					return
+				}
 				// Re-create with ACL intent should fail to avoid ACL overwrite semantics.
 				if r.Header.Get("x-amz-acl") != "" {
 					backend.WriteError(
@@ -746,7 +753,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 					)
 					return
 				}
-				w.Header().Set("Location", "/"+bucketName)
+				setCreatedBucketHeaders(w, bucketName, locationConstraint)
 				w.WriteHeader(http.StatusOK)
 				return
 			}
@@ -769,12 +776,12 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 			if errors.Is(err, backend.ErrBucketAlreadyOwnedByYou) {
 				// For compatibility with some S3-compatible suites in the default region,
 				// treat CreateBucket on an already-owned bucket as idempotent success.
-				w.Header().Set("Location", "/"+bucketName)
+				setCreatedBucketHeaders(w, bucketName, locationConstraint)
 				w.WriteHeader(http.StatusOK)
 			} else if errors.Is(err, backend.ErrBucketAlreadyExists) {
 				backend.WriteError(w, http.StatusConflict, "BucketAlreadyExists", err.Error())
 			} else if errors.Is(err, backend.ErrInvalidBucketName) {
-				backend.WriteError(w, http.StatusBadRequest, "InvalidBucketName", err.Error())
+				writeBucketNameError(w, bucketName)
 			} else {
 				backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
 			}
@@ -836,7 +843,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 				return
 			}
 		}
-		w.Header().Set("Location", "/"+bucketName)
+		setCreatedBucketHeaders(w, bucketName, locationConstraint)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodDelete:
 		if r.URL.Query().Has("ownershipControls") {
@@ -901,15 +908,16 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodHead:
-		_, ok := h.backend.GetBucket(bucketName)
+		w.Header().Set("Content-Type", "application/xml")
+		b, ok := h.backend.GetBucket(bucketName)
 		if !ok {
 			// S3 returns x-amz-bucket-region header even on 404
 			w.Header().Set("x-amz-bucket-region", "us-east-1")
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		// HeadBucket response headers per S3 API spec
-		w.Header().Set("x-amz-bucket-region", "us-east-1")
+		w.Header().Set("x-amz-bucket-region", bucketRegion(b.Location))
+		w.Header().Set("x-amz-bucket-arn", bucketARN(bucketName))
 		w.Header().Set("x-amz-access-point-alias", "false")
 		if r.URL.Query().Get("read-stats") == "true" {
 			objectCount, bytesUsed, err := h.hooks.getBucketUsage(h, bucketName)
@@ -1208,7 +1216,6 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 	continuationToken := query.Get("continuation-token")
 	startAfter := query.Get("start-after")
 	fetchOwner := query.Get("fetch-owner") == "true"
-	optionalAttrs := parseOptionalObjectAttributes(r)
 
 	if allowUnordered == "true" && delimiter != "" {
 		backend.WriteError(
@@ -1224,26 +1231,20 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		w.Header().Set("x-amz-request-charged", "requester")
 	}
 
-	maxKeys := 1000
-	if maxKeysStr := query.Get("max-keys"); maxKeysStr != "" {
-		parsed, err := strconv.Atoi(maxKeysStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-keys must be a non-negative integer.",
-			)
-			return
-		}
-		maxKeys = min(parsed, maxListKeys)
+	maxKeys, ok := listLimit(w, r)
+	if !ok {
+		return
 	}
 
+	marker, ok := pageMarker(w, bucketName, continuationToken)
+	if !ok {
+		return
+	}
 	result, err := h.backend.ListObjectsV2(
 		bucketName,
 		prefix,
 		delimiter,
-		continuationToken,
+		marker,
 		startAfter,
 		maxKeys,
 	)
@@ -1265,7 +1266,7 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		MaxKeys:               maxKeys,
 		KeyCount:              result.KeyCount,
 		IsTruncated:           result.IsTruncated,
-		NextContinuationToken: result.NextContinuationToken,
+		NextContinuationToken: pageToken(bucketName, result.NextContinuationToken),
 		StartAfter:            startAfter,
 	}
 	// Include ContinuationToken in response only when the parameter was provided
@@ -1276,6 +1277,9 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
+		resp.Delimiter = s3URLEncode(delimiter)
+		resp.Prefix = s3URLEncode(prefix)
+		resp.StartAfter = s3URLEncode(startAfter)
 	}
 
 	for _, obj := range result.Objects {
@@ -1293,13 +1297,14 @@ func (h *Handler) handleListObjectsV2(w http.ResponseWriter, r *http.Request, bu
 		}
 		info := backend.ObjectInfo{
 			Key:          key,
-			LastModified: obj.LastModified.Format(time.RFC3339),
+			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
 			ETag:         obj.ETag,
 			Size:         obj.Size,
 			StorageClass: storageClass,
 			Owner:        owner,
 		}
-		if optionalAttrs["ChecksumAlgorithm"] && obj.ChecksumAlgorithm != "" {
+		if obj.ChecksumAlgorithm != "" {
+			info.ChecksumType = obj.ChecksumType
 			info.ChecksumAlgorithm = []string{obj.ChecksumAlgorithm}
 		}
 		resp.Contents = append(resp.Contents, info)
@@ -1333,7 +1338,6 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 	allowUnordered := query.Get("allow-unordered")
 	marker := query.Get("marker")
 	encodingType := query.Get("encoding-type")
-	optionalAttrs := parseOptionalObjectAttributes(r)
 
 	if allowUnordered == "true" && delimiter != "" {
 		backend.WriteError(
@@ -1349,19 +1353,9 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		w.Header().Set("x-amz-request-charged", "requester")
 	}
 
-	maxKeys := 1000
-	if maxKeysStr := query.Get("max-keys"); maxKeysStr != "" {
-		parsed, err := strconv.Atoi(maxKeysStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-keys must be a non-negative integer.",
-			)
-			return
-		}
-		maxKeys = min(parsed, maxListKeys)
+	maxKeys, ok := listLimit(w, r)
+	if !ok {
+		return
 	}
 
 	result, err := h.backend.ListObjectsV1(bucketName, prefix, delimiter, marker, maxKeys)
@@ -1388,6 +1382,10 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
+		resp.Delimiter = s3URLEncode(delimiter)
+		resp.Prefix = s3URLEncode(prefix)
+		resp.Marker = s3URLEncode(marker)
+		resp.NextMarker = s3URLEncode(resp.NextMarker)
 	}
 
 	for _, obj := range result.Objects {
@@ -1401,13 +1399,14 @@ func (h *Handler) handleListObjectsV1(w http.ResponseWriter, r *http.Request, bu
 		}
 		info := backend.ObjectInfo{
 			Key:          key,
-			LastModified: obj.LastModified.Format(time.RFC3339),
+			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
 			ETag:         obj.ETag,
 			Size:         obj.Size,
 			StorageClass: storageClass,
 			Owner:        listingOwner(obj),
 		}
-		if optionalAttrs["ChecksumAlgorithm"] && obj.ChecksumAlgorithm != "" {
+		if obj.ChecksumAlgorithm != "" {
+			info.ChecksumType = obj.ChecksumType
 			info.ChecksumAlgorithm = []string{obj.ChecksumAlgorithm}
 		}
 		resp.Contents = append(resp.Contents, info)
@@ -1446,21 +1445,26 @@ func (h *Handler) handleListObjectVersions(
 	versionIdMarker := query.Get("version-id-marker")
 	encodingType := query.Get("encoding-type")
 
-	maxKeys := 1000
-	if maxKeysStr := query.Get("max-keys"); maxKeysStr != "" {
-		parsed, err := strconv.Atoi(maxKeysStr)
-		if err != nil || parsed < 0 {
-			backend.WriteError(
-				w,
-				http.StatusBadRequest,
-				"InvalidArgument",
-				"max-keys must be a non-negative integer.",
-			)
-			return
-		}
-		maxKeys = min(parsed, maxListKeys)
+	maxKeys, ok := listLimit(w, r)
+	if !ok {
+		return
 	}
 
+	if query.Has("version-id-marker") {
+		var message string
+		switch {
+		case !query.Has("key-marker"):
+			message = "A version-id marker cannot be specified without a key marker."
+		case versionIdMarker == "":
+			message = "A version-id marker cannot be empty."
+		case versionIdMarker != backend.NullVersionId && len(versionIdMarker) != 32:
+			message = "Invalid version id specified"
+		}
+		if message != "" {
+			backend.WriteInvalidArgument(w, "version-id-marker", &versionIdMarker, message)
+			return
+		}
+	}
 	result, err := h.backend.ListObjectVersions(
 		bucketName,
 		prefix,
@@ -1494,6 +1498,10 @@ func (h *Handler) handleListObjectVersions(
 
 	if encodingType == "url" {
 		resp.EncodingType = "url"
+		resp.Delimiter = s3URLEncode(delimiter)
+		resp.Prefix = s3URLEncode(prefix)
+		resp.KeyMarker = s3URLEncode(keyMarker)
+		resp.NextKeyMarker = s3URLEncode(resp.NextKeyMarker)
 	}
 
 	for _, obj := range result.Versions {
@@ -1505,11 +1513,11 @@ func (h *Handler) handleListObjectVersions(
 		if storageClass == "" {
 			storageClass = "STANDARD"
 		}
-		resp.Versions = append(resp.Versions, backend.VersionInfo{
+		resp.Versions = append(resp.Versions, backend.VersionInfo{ChecksumAlgorithm: obj.ChecksumAlgorithm, ChecksumType: obj.ChecksumType,
 			Key:          key,
 			VersionId:    obj.VersionId,
 			IsLatest:     obj.IsLatest,
-			LastModified: obj.LastModified.Format(time.RFC3339),
+			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
 			ETag:         obj.ETag,
 			Size:         obj.Size,
 			StorageClass: storageClass,
@@ -1526,7 +1534,7 @@ func (h *Handler) handleListObjectVersions(
 			Key:          key,
 			VersionId:    obj.VersionId,
 			IsLatest:     obj.IsLatest,
-			LastModified: obj.LastModified.Format(time.RFC3339),
+			LastModified: obj.LastModified.UTC().Format(s3Timestamp),
 			Owner:        listingOwner(obj),
 		})
 	}

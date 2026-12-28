@@ -745,13 +745,13 @@ func TestContentTypeDefault(t *testing.T) {
 	b := New()
 	_ = b.CreateBucket("test-bucket")
 
-	t.Run("default application/octet-stream when not specified", func(t *testing.T) {
+	t.Run("default binary/octet-stream when not specified", func(t *testing.T) {
 		obj, err := b.PutObject("test-bucket", "no-ct", []byte("data"), PutObjectOptions{})
 		if err != nil {
 			t.Fatalf("PutObject failed: %v", err)
 		}
-		if obj.ContentType != "application/octet-stream" {
-			t.Errorf("expected application/octet-stream, got %q", obj.ContentType)
+		if obj.ContentType != "binary/octet-stream" {
+			t.Errorf("expected binary/octet-stream, got %q", obj.ContentType)
 		}
 	})
 
@@ -784,8 +784,8 @@ func TestContentTypeDefault(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CopyObject failed: %v", err)
 		}
-		if copied.ContentType != "application/octet-stream" {
-			t.Errorf("expected application/octet-stream, got %q", copied.ContentType)
+		if copied.ContentType != "binary/octet-stream" {
+			t.Errorf("expected binary/octet-stream, got %q", copied.ContentType)
 		}
 	})
 
