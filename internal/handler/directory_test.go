@@ -1,0 +1,137 @@
+package handler
+
+import (
+	"encoding/xml"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yashikota/minis3/internal/backend"
+)
+
+const directoryBody = `<CreateBucketConfiguration><Location><Type>AvailabilityZone</Type><Name>usw2-az1</Name></Location><Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket></CreateBucketConfiguration>`
+const directoryName = "warehouse--usw2-az1--x-s3"
+
+func TestDirectoryBucketLifecycle(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	req := func(method, path, body string) *httptest.ResponseRecorder {
+		return doRequest(h, newRequest(method, "http://example.test/"+path, body, map[string]string{"Authorization": authHeader("test")}))
+	}
+	requireStatus(t, req("PUT", "regular", ""), 200)
+	created := req("PUT", directoryName, directoryBody)
+	requireStatus(t, created, 200)
+	arn := "arn:aws:s3express:us-west-2:000000000000:bucket/" + directoryName
+	if created.Header().Get("x-amz-bucket-arn") != arn {
+		t.Fatalf("bad ARN: %v", created.Header())
+	}
+	requireStatus(t, req("PUT", directoryName, directoryBody), 409)
+	head := req("HEAD", directoryName, "")
+	requireStatus(t, head, 200)
+	if head.Header().Get("x-amz-bucket-location-name") != "usw2-az1" || head.Header().Get("x-amz-bucket-arn") != arn {
+		t.Fatalf("head: %v", head.Header())
+	}
+	regular := req("GET", "", "").Body.String()
+	if !strings.Contains(regular, "regular") || strings.Contains(regular, directoryName) {
+		t.Fatalf("regular buckets: %s", regular)
+	}
+	const second = "zulu--usw2-az1--x-s3"
+	requireStatus(t, req("PUT", second, directoryBody), 200)
+	listing := req("GET", "?max-directory-buckets=1", "")
+	requireStatus(t, listing, 200)
+	var first struct {
+		Buckets           []backend.BucketInfo `xml:"Buckets>Bucket"`
+		ContinuationToken string
+	}
+	if err := xml.Unmarshal(listing.Body.Bytes(), &first); err != nil || len(first.Buckets) != 1 || first.Buckets[0].Name != directoryName || first.ContinuationToken == "" {
+		t.Fatalf("directory listing: %s", listing.Body.String())
+	}
+	next := req("GET", "?x-id=ListDirectoryBuckets&continuation-token="+first.ContinuationToken, "")
+	if !strings.Contains(next.Body.String(), second) || strings.Contains(next.Body.String(), directoryName) {
+		t.Fatalf("page two: %s", next.Body.String())
+	}
+	for _, suffix := range []string{"max-directory-buckets=1001", "continuation-token=bad", "continuation-token=" + strings.Repeat("x", 1025)} {
+		requireStatus(t, req("GET", "?x-id=ListDirectoryBuckets&"+suffix, ""), 400)
+	}
+	requireStatus(t, req("GET", directoryName+"?versioning", ""), 405)
+	requireStatus(t, req("PUT", directoryName+"?acl", ""), 501)
+	requireStatus(t, req("GET", directoryName+"?list-type=2&prefix=foo", ""), 400)
+	requireStatus(t, req("GET", directoryName+"?list-type=2&delimiter=-", ""), 400)
+	upload, err := b.CreateMultipartUpload(directoryName, "key", backend.CreateMultipartUploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, req("DELETE", directoryName, ""), 409)
+	if err := b.AbortMultipartUpload(directoryName, "key", upload.UploadId); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, req("DELETE", directoryName, ""), 204)
+	requireStatus(t, req("HEAD", directoryName, ""), 404)
+}
+
+func TestDirectoryConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body, code string }{
+		{directoryName, "", "MissingRequestBodyError"},
+		{"bare", directoryBody, "MalformedXML"},
+		{"bad.name--usw2-az1--x-s3", directoryBody, "InvalidBucketName"},
+		{"bad--usw2-az2--x-s3", directoryBody, "InvalidBucketName"},
+		{directoryName, strings.Replace(directoryBody, "usw2-az1", "usw2-az3", 1), "InvalidRequest"},
+		{directoryName, strings.Replace(directoryBody, "Directory", "other", 1), "InvalidRequest"},
+		{directoryName, strings.Replace(directoryBody, "SingleAvailabilityZone", "other", 1), "InvalidRequest"},
+		{directoryName, strings.Replace(directoryBody, "<Location>", "<Location><Unsupported/>", 1), "MalformedXML"},
+	} {
+		h, b := newTestHandler(t)
+		w := doRequest(h, newRequest("PUT", "http://example.test/"+tc.name, tc.body, map[string]string{"Authorization": authHeader("test")}))
+		requireStatus(t, w, 400)
+		requireS3ErrorCode(t, w, tc.code)
+		if _, ok := b.GetBucket(tc.name); ok {
+			t.Fatal("invalid bucket created")
+		}
+	}
+}
+
+func TestDirectorySessionScope(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	if err := b.CreateDirectoryBucket(directoryName, "usw2-az1", "us-west-2", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	session := func(mode string) *httptest.ResponseRecorder {
+		return doRequest(h, newRequest(http.MethodGet, "http://example.test/"+directoryName+"?session", "", map[string]string{"Authorization": authHeader("test"), "x-amz-create-session-mode": mode}))
+	}
+	requireStatus(t, session("write"), 400)
+	ro := session("ReadOnly")
+	requireStatus(t, ro, 200)
+	var result struct {
+		Credentials struct {
+			AccessKeyId, SecretAccessKey, SessionToken string
+			Expiration                                 time.Time
+		}
+	}
+	if err := xml.Unmarshal(ro.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	c := result.Credentials
+	if c.AccessKeyId == "" || c.SecretAccessKey == "" || c.SessionToken == "" || time.Until(c.Expiration) < 4*time.Minute || time.Until(c.Expiration) > 5*time.Minute {
+		t.Fatal("invalid session credentials")
+	}
+	for _, tc := range []struct {
+		method, path, token string
+		ok                  bool
+	}{
+		{"GET", directoryName + "/key", c.SessionToken, true},
+		{"PUT", directoryName + "/key", c.SessionToken, false},
+		{"GET", "another/key", c.SessionToken, false},
+		{"GET", directoryName + "/key", "invalid", false},
+		{"GET", directoryName + "?session", c.SessionToken, false},
+	} {
+		r := newRequest(tc.method, "http://example.test/"+tc.path, "", map[string]string{"Authorization": authHeader(c.AccessKeyId), "x-amz-s3session-token": tc.token})
+		s, ok := h.prepareDirectorySession(httptest.NewRecorder(), r)
+		if ok != tc.ok || ok && s == nil {
+			t.Fatalf("session scope %s %s: %v", tc.method, tc.path, ok)
+		}
+	}
+}

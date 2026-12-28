@@ -53,6 +53,7 @@ type Backend struct {
 
 // Bucket represents an S3 bucket containing objects and metadata
 type Bucket struct {
+	DirectoryZone           string // S3 Express Availability Zone ID, empty for general purpose buckets
 	ABACEnabled             bool
 	DefaultStorageClass     string
 	Configurations          map[string]map[string]string // Validated XML by subresource and configuration ID

@@ -1,0 +1,312 @@
+package handler
+
+import (
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/yashikota/minis3/internal/backend"
+)
+
+// Availability Zone IDs from the S3 Express One Zone endpoints table.
+// https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-Endpoints.html
+var directoryZones = map[string]string{
+	"use1-az1": "us-east-1", "use1-az4": "us-east-1", "use1-az5": "us-east-1", "use1-az6": "us-east-1",
+	"use2-az1": "us-east-2", "use2-az2": "us-east-2", "usw1-az1": "us-west-1",
+	"usw2-az1": "us-west-2", "usw2-az3": "us-west-2", "usw2-az4": "us-west-2",
+	"aps1-az1": "ap-south-1", "aps1-az3": "ap-south-1", "aps2-az2": "ap-south-2",
+	"apne1-az1": "ap-northeast-1", "apne1-az4": "ap-northeast-1", "apne2-az3": "ap-northeast-2", "apne3-az3": "ap-northeast-3",
+	"apse1-az1": "ap-southeast-1", "apse2-az1": "ap-southeast-2", "apse3-az1": "ap-southeast-3", "apse4-az2": "ap-southeast-4", "apse7-az1": "ap-southeast-7", "ape1-az1": "ap-east-1",
+	"euc1-az1": "eu-central-1", "euc1-az2": "eu-central-1", "euw1-az1": "eu-west-1", "euw1-az3": "eu-west-1", "euw2-az1": "eu-west-2", "euw3-az1": "eu-west-3",
+	"eun1-az1": "eu-north-1", "eun1-az2": "eu-north-1", "eun1-az3": "eu-north-1", "eus1-az3": "eu-south-1",
+	"afs1-az1": "af-south-1", "cac1-az1": "ca-central-1", "ilc1-az1": "il-central-1", "sae1-az1": "sa-east-1",
+}
+
+type directoryConfiguration struct {
+	Location *struct {
+		Type, Name string
+		Unknown    []xml.Name `xml:",any"`
+	}
+	Bucket *struct {
+		Type, DataRedundancy string
+		Unknown              []xml.Name `xml:",any"`
+	}
+}
+
+func (c directoryConfiguration) validate(zone string) string {
+	switch {
+	case c.Location == nil:
+		return "Missing Location element in Bucket Configuration."
+	case c.Bucket == nil:
+		return "Missing Bucket element in Bucket Configuration."
+	case c.Location.Type == "":
+		return "Missing Type in Location Configuration."
+	case c.Location.Name == "":
+		return "Missing Name value in Location Configuration."
+	case c.Bucket.Type == "":
+		return "Missing Bucket Type in Bucket Configuration."
+	case c.Bucket.DataRedundancy == "":
+		return "Missing DataRedundancy in Bucket Configuration."
+	case c.Bucket.Type != "Directory":
+		return "Invalid Bucket Type value for Bucket configuration."
+	case c.Bucket.DataRedundancy != "SingleAvailabilityZone":
+		return "Invalid Data Redundancy value for Bucket configuration."
+	case c.Location.Type != "AvailabilityZone":
+		return "Invalid Type value for Location configuration."
+	case c.Location.Name != zone:
+		return "Invalid Name value for Location configuration."
+	}
+	return ""
+}
+
+func (h *Handler) directoryARN(b *backend.Bucket) string {
+	return fmt.Sprintf("arn:aws:s3express:%s:%s:bucket/%s", b.Location, h.backend.PrincipalForAccessKey(b.OwnerAccessKey).AccountID, b.Name)
+}
+
+func (h *Handler) createDirectoryBucket(w http.ResponseWriter, r *http.Request, name string, c directoryConfiguration, location string, tags map[string]string) {
+	if !strings.HasSuffix(name, "--x-s3") || location != "" || c.Bucket != nil && len(c.Bucket.Unknown) > 0 || c.Location != nil && len(c.Location.Unknown) > 0 {
+		backend.WriteError(w, 400, "MalformedXML", malformedConfig.Message)
+		return
+	}
+	stem := strings.TrimSuffix(name, "--x-s3")
+	_, zone, ok := strings.Cut(stem, "--")
+	if index := strings.LastIndex(stem, "--"); index >= 0 {
+		zone = stem[index+2:]
+	}
+	region := directoryZones[zone]
+	if !ok || region == "" {
+		backend.WriteError(w, 400, "InvalidBucketName", "The specified bucket is not valid.")
+		return
+	}
+	if msg := c.validate(zone); msg != "" {
+		backend.WriteError(w, 400, "InvalidRequest", msg)
+		return
+	}
+	if err := h.backend.CreateDirectoryBucket(name, zone, region, extractAccessKey(r), tags); err != nil {
+		if errors.Is(err, backend.ErrInvalidBucketName) {
+			backend.WriteError(w, 400, "InvalidBucketName", "The specified bucket is not valid.")
+			return
+		}
+		backend.WriteError(w, 409, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.")
+		return
+	}
+	w.Header().Set("x-amz-bucket-arn", h.directoryARN(&backend.Bucket{Name: name, Location: region, OwnerAccessKey: extractAccessKey(r)}))
+	w.Header().Set("Location", fmt.Sprintf("https://%s.s3express-%s.%s.amazonaws.com/", name, zone, region))
+	w.WriteHeader(200)
+}
+
+func signingScope(r *http.Request) (region, service string) {
+	_, credential, _ := strings.Cut(r.Header.Get("Authorization"), "Credential=")
+	if credential == "" {
+		credential = r.URL.Query().Get("X-Amz-Credential")
+	}
+	fields := strings.Split(credential, "/")
+	if len(fields) < 5 {
+		return "", ""
+	}
+	return fields[2], fields[3]
+}
+
+func directoryXML(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/xml")
+	_, _ = w.Write([]byte(xml.Header))
+	_ = xml.NewEncoder(w).Encode(value)
+}
+
+func (h *Handler) listDirectoryBuckets(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 1000
+	if v := q.Get("max-directory-buckets"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 1000 {
+			backend.WriteInvalidArgument(w, "max-directory-buckets", &v, "Argument max-directory-buckets must be an integer between 0 and 1000")
+			return
+		}
+		limit = n
+	}
+	region, _ := signingScope(r)
+	owner := extractAccessKey(r)
+	scope := "directory:" + owner + ":" + region
+	marker := ""
+	if token := q.Get("continuation-token"); token != "" {
+		if len(token) > 1024 {
+			backend.WriteError(w, 400, "InvalidRequest", "Request invalid")
+			return
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(token)
+		var ok bool
+		marker, ok = strings.CutPrefix(string(raw), scope+"\x00")
+		if err != nil || !ok || marker == "" {
+			backend.WriteError(w, 400, "InvalidRequest", "Invalid Token")
+			return
+		}
+	}
+	var result struct {
+		XMLName xml.Name             `xml:"ListAllMyDirectoryBucketsResult"`
+		Buckets []backend.BucketInfo `xml:"Buckets>Bucket"`
+		Token   string               `xml:"ContinuationToken,omitempty"`
+	}
+	for _, b := range h.backend.ListBuckets() {
+		if b.DirectoryZone == "" || b.OwnerAccessKey != owner || b.Name <= marker || region != "" && b.Location != region {
+			continue
+		}
+		result.Buckets = append(result.Buckets, backend.BucketInfo{Name: b.Name, CreationDate: b.CreationDate.Format(s3Timestamp), BucketArn: h.directoryARN(b)})
+	}
+	sort.Slice(result.Buckets, func(i, j int) bool { return result.Buckets[i].Name < result.Buckets[j].Name })
+	if len(result.Buckets) > limit {
+		result.Buckets = result.Buckets[:limit]
+		if limit > 0 {
+			result.Token = pageToken(scope, result.Buckets[limit-1].Name)
+		}
+	}
+	directoryXML(w, result)
+}
+
+type directorySession struct {
+	id, secret, token, caller, bucket string
+	created, expires                  time.Time
+	readOnly                          bool
+}
+
+func (s *directorySession) lookup(id string) (string, bool) { return s.secret, id == s.id }
+
+func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, b *backend.Bucket) {
+	mode := r.Header.Get("x-amz-create-session-mode")
+	if mode != "" && mode != "ReadWrite" && mode != "ReadOnly" {
+		backend.WriteError(w, 400, "InvalidRequest", "Invalid header: x-amz-create-session-mode")
+		return
+	}
+	encryption := backend.SSEAlgorithmAES256
+	if cfg := b.EncryptionConfiguration; cfg != nil && len(cfg.Rules) > 0 && cfg.Rules[0].ApplyServerSideEncryptionByDefault != nil {
+		encryption = cfg.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm
+	}
+	if r.Header.Get(encryptionHeader) == "aws:kms" && encryption != "aws:kms" {
+		backend.WriteError(w, 400, "InvalidRequest", "Default Server Side Encryption of Bucket does not specify KMS but request header specifies KMS.")
+		return
+	}
+	now := time.Now().UTC()
+	var random [72]byte
+	_, _ = rand.Read(random[:])
+	s := directorySession{id: "ASIA" + base32.StdEncoding.EncodeToString(random[:10]), secret: base64.StdEncoding.EncodeToString(random[10:40]), token: base64.RawURLEncoding.EncodeToString(random[40:]), caller: extractAccessKey(r), bucket: b.Name, created: b.CreationDate, expires: now.Add(5 * time.Minute), readOnly: mode == "ReadOnly"}
+	h.credentialsMu.Lock()
+	if h.directorySessions == nil {
+		h.directorySessions = make(map[string]directorySession)
+	}
+	for id, old := range h.directorySessions {
+		if !old.expires.After(now) {
+			delete(h.directorySessions, id)
+		}
+	}
+	h.directorySessions[s.id] = s
+	h.credentialsMu.Unlock()
+	w.Header().Set(encryptionHeader, encryption)
+	type credentials struct{ AccessKeyId, SecretAccessKey, SessionToken, Expiration string }
+	type CreateSessionResult struct{ Credentials credentials }
+	directoryXML(w, CreateSessionResult{credentials{s.id, s.secret, s.token, s.expires.Format(time.RFC3339)}})
+}
+
+func (h *Handler) prepareDirectorySession(w http.ResponseWriter, r *http.Request) (*directorySession, bool) {
+	accessKey := extractAccessKey(r)
+	h.credentialsMu.RLock()
+	s, ok := h.directorySessions[accessKey]
+	h.credentialsMu.RUnlock()
+	if !ok {
+		return nil, true
+	}
+	token := r.Header.Get("x-amz-s3session-token")
+	if token == "" {
+		token = r.URL.Query().Get("X-Amz-S3session-Token")
+	}
+	name, key := extractBucketAndKey(r.URL.Path)
+	if name != s.bucket || token != s.token || !s.expires.After(time.Now()) || s.readOnly && r.Method != "GET" && r.Method != "HEAD" || key == "" && !r.URL.Query().Has("uploads") && !r.URL.Query().Has("list-type") && !r.URL.Query().Has("delete") {
+		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
+		return nil, false
+	}
+	b, exists := h.backend.GetBucket(name)
+	if !exists {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		return nil, false
+	}
+	if !s.created.Equal(b.CreationDate) {
+		backend.WriteError(w, 403, "AccessDenied", "Access Denied")
+		return nil, false
+	}
+	return &s, true
+}
+
+// handleDirectoryRequest applies zonal restrictions before sharing the regular
+// S3 handlers for operations supported by both bucket types.
+func (h *Handler) handleDirectoryRequest(w http.ResponseWriter, r *http.Request, name, key string) bool {
+	q := r.URL.Query()
+	b, exists := h.backend.GetBucket(name)
+	if !exists {
+		if key == "" && r.Method == http.MethodPut && !hasBucketSubresource(q) {
+			return false
+		}
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		return true
+	}
+	if key == "" && q.Has("session") && r.Method == http.MethodGet {
+		h.createSession(w, r, b)
+		return true
+	}
+	if key == "" && r.Method == http.MethodGet && (q.Has("uploads") || q.Get("list-type") == "2") {
+		switch {
+		case q.Has("start-after"):
+			backend.WriteError(w, 501, "NotSupported", "This bucket does not support start-after query parameter for ListObjectsV2 API.")
+		case q.Get("delimiter") != "" && q.Get("delimiter") != "/":
+			backend.WriteError(w, 400, "InvalidRequest", "This bucket only supports '/' as a delimiter")
+		case q.Get("prefix") != "" && !strings.HasSuffix(q.Get("prefix"), "/"):
+			backend.WriteError(w, 400, "InvalidRequest", "This bucket does not support a prefix that does not end in a delimiter. Specify a prefix path ending with a delimiter and try again.")
+		default:
+			return false
+		}
+		return true
+	}
+	if q.Has("object-lock") || q.Has("retention") || q.Has("legal-hold") || r.Header.Get("x-amz-object-lock-mode") != "" || r.Header.Get("x-amz-object-lock-legal-hold") != "" {
+		backend.WriteError(w, 501, "NotImplemented", "This bucket does not support Object Locks.")
+		return true
+	}
+	if key == "" {
+		for _, resource := range []string{"versioning", "notification", "replication", "acl", "logging", "requestPayment", "ownershipControls", "website", "accelerate", "publicAccessBlock"} {
+			if !q.Has(resource) {
+				continue
+			}
+			if r.Method == http.MethodPut {
+				switch resource {
+				case "versioning", "notification", "replication":
+					configuration := strings.ToUpper(resource[:1]) + resource[1:] + "Configuration"
+					backend.WriteError(w, 400, "InvalidArgument", configuration+" is not valid, expected CreateBucketConfiguration")
+				default:
+					backend.WriteError(w, 501, "NotImplemented", "The information you provided implies functionality that is not implemented.")
+				}
+			} else {
+				writeMethodNotAllowed(w)
+			}
+			return true
+		}
+		return false
+	}
+	if q.Has("tagging") || r.Header.Get("x-amz-tagging") != "" {
+		backend.WriteError(w, 501, "NotImplemented", "This bucket does not support Object Tags.")
+		return true
+	}
+	if r.Method == http.MethodPut || r.Method == http.MethodPost && q.Has("uploads") {
+		if v := r.Header.Get("x-amz-storage-class"); v != "" && v != "EXPRESS_ONEZONE" {
+			backend.WriteError(w, 400, "InvalidStorageClass", "The storage class you specified is not valid")
+			return true
+		}
+		if !q.Has("uploadId") && !q.Has("renameObject") {
+			r.Header.Del("x-amz-storage-class")
+		}
+	}
+	return false
+}
