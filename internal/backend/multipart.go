@@ -29,6 +29,7 @@ type CreateMultipartUploadOptions struct {
 	ContentDisposition      string
 	RetentionMode           string
 	RetainUntilDate         *time.Time
+	EventHold               EventHold
 	LegalHoldStatus         string
 	StorageClass            string
 	ServerSideEncryption    string
@@ -57,16 +58,13 @@ func (b *Backend) CreateMultipartUpload(
 		return nil, ErrBucketNotFound
 	}
 
-	if opts.RetentionMode != "" || opts.LegalHoldStatus != "" {
-		if err := validateObjectLockRetention(
-			opts.RetentionMode,
-			opts.RetainUntilDate,
-		); err != nil {
-			return nil, err
-		}
-		if !bucket.ObjectLockEnabled {
-			return nil, ErrInvalidRequest
-		}
+	if err := bucket.validateWriteLock(
+		opts.RetentionMode,
+		opts.RetainUntilDate,
+		opts.LegalHoldStatus,
+		opts.EventHold,
+	); err != nil {
+		return nil, err
 	}
 
 	opts = snapshot(opts)
@@ -101,6 +99,7 @@ func (b *Backend) CreateMultipartUpload(
 		ContentDisposition:      opts.ContentDisposition,
 		RetentionMode:           opts.RetentionMode,
 		RetainUntilDate:         opts.RetainUntilDate,
+		EventHold:               opts.EventHold,
 		LegalHoldStatus:         opts.LegalHoldStatus,
 		StorageClass:            bucket.storageClass(opts.StorageClass),
 		ServerSideEncryption:    opts.ServerSideEncryption,
@@ -448,24 +447,15 @@ func (b *Backend) CompleteMultipartUploadChecked(
 	}
 	obj.Parts = objectParts
 
-	// Set Object Lock fields if provided
-	if upload.RetentionMode != "" || upload.LegalHoldStatus != "" {
-		if err := validateObjectLockRetention(
-			upload.RetentionMode,
-			upload.RetainUntilDate,
-		); err != nil {
-			return nil, err
-		}
-		if !bucket.ObjectLockEnabled {
-			return nil, ErrInvalidRequest
-		}
-		obj.RetentionMode = upload.RetentionMode
-		obj.RetainUntilDate = upload.RetainUntilDate
-		obj.LegalHoldStatus = upload.LegalHoldStatus
+	if err := obj.applyWriteLock(
+		bucket,
+		upload.RetentionMode,
+		upload.RetainUntilDate,
+		upload.LegalHoldStatus,
+		upload.EventHold,
+	); err != nil {
+		return nil, err
 	}
-
-	// Apply bucket default retention when no explicit retention was set
-	applyDefaultRetention(bucket, obj)
 
 	addVersionToObject(bucket, key, obj)
 	b.replicateLocked(bucket, obj)

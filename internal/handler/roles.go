@@ -152,7 +152,23 @@ func (h *Handler) assumeRole(
 		writeIAMError(w, 400, "InvalidParameterValue", "Session policies are not supported")
 		return
 	}
-	s, err := h.backend.AssumeRole(caller, iamFormValue(r, "RoleArn"), name, seconds)
+	tags := make(map[string]string)
+	for i := 1; ; i++ {
+		prefix := "Tags.member." + strconv.Itoa(i) + "."
+		if !r.Form.Has(prefix+"Key") && !r.Form.Has(prefix+"Value") {
+			break
+		}
+		key := strings.ToLower(r.Form.Get(prefix + "Key"))
+		value := r.Form.Get(prefix + "Value")
+		if _, exists := tags[key]; exists || i > 50 || key == "" || len(key) > 128 ||
+			len(value) > 256 ||
+			strings.HasPrefix(key, "aws:") {
+			writeIAMError(w, 400, "ValidationError", "Invalid session tag")
+			return
+		}
+		tags[key] = value
+	}
+	s, err := h.backend.AssumeRole(caller, iamFormValue(r, "RoleArn"), name, seconds, tags)
 	if err != nil {
 		writeIAMError(w, 403, "AccessDenied", err.Error())
 		return

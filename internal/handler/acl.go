@@ -26,7 +26,7 @@ func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key str
 		return
 	}
 	if problem != nil {
-		backend.WriteError(w, 400, problem.code, problem.message)
+		problem.write(w, "id")
 		return
 	}
 	if (canned != "" || grants != nil) && r.ContentLength > 0 {
@@ -59,7 +59,7 @@ func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key str
 			return
 		}
 		if e := normalizeAndValidateACL(acl); e != nil {
-			backend.WriteError(w, 400, e.code, e.message)
+			e.write(w, "CanonicalUser/ID")
 			return
 		}
 	}
@@ -109,7 +109,7 @@ func (h *Handler) newObjectACL(
 		owner = bucketOwner
 	}
 	if problem != nil {
-		backend.WriteError(w, 400, problem.code, problem.message)
+		problem.write(w, "id")
 		return nil
 	}
 	if canned != "" {

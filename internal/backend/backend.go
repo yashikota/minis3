@@ -139,6 +139,7 @@ type Object struct {
 	// Object Lock fields
 	RetentionMode   string     // GOVERNANCE or COMPLIANCE
 	RetainUntilDate *time.Time // Retention until date
+	EventHold       EventHold  // Rolling event hold
 	LegalHoldStatus string     // ON or OFF
 	// Storage class
 	StorageClass string // e.g., STANDARD, REDUCED_REDUNDANCY, etc.
@@ -180,7 +181,8 @@ type ObjectPart struct {
 
 // PutObjectOptions contains options for PutObject operation.
 type PutObjectOptions struct {
-	ACL *AccessControlPolicy
+	IfMatch, IfNoneMatch string
+	ACL                  *AccessControlPolicy
 	KMSSettings
 	ContentType             string
 	Metadata                map[string]string
@@ -193,6 +195,7 @@ type PutObjectOptions struct {
 	Tags                    map[string]string // Inline tags from x-amz-tagging header
 	RetentionMode           string            // Object Lock retention mode (GOVERNANCE or COMPLIANCE)
 	RetainUntilDate         *time.Time        // Object Lock retain until date
+	EventHold               EventHold         // Rolling event hold
 	LegalHoldStatus         string            // Object Lock legal hold (ON or OFF)
 	StorageClass            string            // Storage class (e.g., STANDARD)
 	ServerSideEncryption    string            // Server-side encryption algorithm
@@ -325,6 +328,11 @@ func generateRandomID(n int) string {
 
 // CreateIAMUser creates a new IAM user.
 func (b *Backend) CreateIAMUser(userName, path string) (*IAMUser, error) {
+	return b.CreateIAMUserInAccount(iamAccountID, userName, path)
+}
+
+// CreateIAMUserInAccount associates API-created users with their signing account.
+func (b *Backend) CreateIAMUserInAccount(account, userName, path string) (*IAMUser, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -333,7 +341,7 @@ func (b *Backend) CreateIAMUser(userName, path string) (*IAMUser, error) {
 	}
 
 	userID := "AID" + strings.ToUpper(generateRandomID(10))
-	arn := fmt.Sprintf("arn:aws:iam::%s:user%s%s", iamAccountID, path, userName)
+	arn := fmt.Sprintf("arn:aws:iam::%s:user%s%s", account, path, userName)
 
 	user := &IAMUser{
 		UserName:   userName,

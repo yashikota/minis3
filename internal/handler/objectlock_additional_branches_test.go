@@ -235,7 +235,7 @@ func TestPutObjectLockConfigurationInvalidRetentionPeriodBranch(t *testing.T) {
 		),
 	)
 	requireStatus(t, w, http.StatusBadRequest)
-	requireS3ErrorCode(t, w, "InvalidRetentionPeriod")
+	requireS3ErrorCode(t, w, "InvalidArgument")
 }
 
 func TestPutObjectLockConfigurationInvalidConfigBranch(t *testing.T) {

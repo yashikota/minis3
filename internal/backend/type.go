@@ -507,6 +507,7 @@ type MultipartUpload struct {
 	ContentDisposition      string
 	RetentionMode           string
 	RetainUntilDate         *time.Time
+	EventHold               EventHold
 	LegalHoldStatus         string
 	StorageClass            string
 	ServerSideEncryption    string
@@ -683,17 +684,21 @@ type ObjectLockRule struct {
 
 // DefaultRetention represents the default retention settings.
 type DefaultRetention struct {
-	Mode  string `xml:"Mode,omitempty"` // GOVERNANCE or COMPLIANCE
-	Days  int    `xml:"Days,omitempty"`
-	Years int    `xml:"Years,omitempty"`
+	DefaultEventHold *EventHoldDuration `xml:"DefaultEventHold,omitempty"`
+	Mode             string             `xml:"Mode,omitempty"` // GOVERNANCE or COMPLIANCE
+	Days             int                `xml:"Days,omitempty"`
+	Years            int                `xml:"Years,omitempty"`
 }
 
 // ObjectLockRetention represents the retention settings for an object.
 type ObjectLockRetention struct {
-	XMLName         xml.Name `xml:"Retention"`
-	Xmlns           string   `xml:"xmlns,attr,omitempty"`
-	Mode            string   `xml:"Mode,omitempty"`
-	RetainUntilDate string   `xml:"RetainUntilDate,omitempty"`
+	Unknown           []struct{}         `xml:",any"`
+	XMLName           xml.Name           `xml:"Retention"`
+	Xmlns             string             `xml:"xmlns,attr,omitempty"`
+	Mode              string             `xml:"Mode,omitempty"`
+	RetainUntilDate   string             `xml:"RetainUntilDate,omitempty"`
+	EventHold         string             `xml:"EventHold,omitempty"`
+	EventHoldDuration *EventHoldDuration `xml:"EventHoldDuration,omitempty"`
 }
 
 // ObjectLockLegalHold represents the legal hold status for an object.

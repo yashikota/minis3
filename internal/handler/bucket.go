@@ -805,7 +805,7 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketNam
 		requestedACL := backend.NewDefaultACLForOwner(owner)
 		headerACL, aclErr := aclFromGrantHeaders(r, owner)
 		if aclErr != nil {
-			backend.WriteError(w, http.StatusBadRequest, aclErr.code, aclErr.message)
+			aclErr.write(w, "id")
 			return
 		}
 		if headerACL != nil {
@@ -1779,7 +1779,7 @@ func (h *Handler) handlePutBucketVersioning(
 				w,
 				http.StatusConflict,
 				"InvalidBucketState",
-				"Cannot suspend versioning on a bucket with Object Lock enabled.",
+				"An Object Lock configuration is present on this bucket, so the versioning state cannot be changed.",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -3273,7 +3273,15 @@ func (h *Handler) handlePutPublicAccessBlock(
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-	if err := h.hooks.putPublicAccessBlock(h, bucketName, &config); err != nil {
+	if config == nil {
+		if _, exists := h.backend.GetBucket(bucketName); !exists {
+			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		} else {
+			backend.WriteError(w, 400, "InvalidRequest", "Must specify at least one configuration.")
+		}
+		return
+	}
+	if err := h.hooks.putPublicAccessBlock(h, bucketName, config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,

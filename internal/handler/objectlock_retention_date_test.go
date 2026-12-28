@@ -65,7 +65,7 @@ func TestPutObjectRetentionDateFormatsBranch(t *testing.T) {
 				),
 			)
 			requireStatus(t, w, http.StatusBadRequest)
-			requireS3ErrorCode(t, w, "InvalidRequest")
+			requireS3ErrorCode(t, w, "MalformedXML")
 		})
 	}
 }
