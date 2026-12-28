@@ -871,28 +871,11 @@ func (b *Backend) DeleteObjects(
 			VersionId: obj.VersionId,
 		}
 		versions, exists := bucket.Objects[obj.Key]
-		var targetObj *Object
-		if exists && len(versions.Versions) > 0 {
-			if obj.VersionId == "" {
-				targetObj = versions.Versions[0]
-			} else {
-				for _, v := range versions.Versions {
-					if v.VersionId == obj.VersionId {
-						targetObj = v
-						break
-					}
-				}
-			}
-		}
-		if obj.ETag != "" {
-			if targetObj != nil {
-				if strings.TrimSpace(obj.ETag) != "*" &&
-					(targetObj.IsDeleteMarker || !matchesDeleteETag(obj.ETag, targetObj.ETag)) {
-					result.Error = ErrPreconditionFailed
-					results = append(results, result)
-					continue
-				}
-			}
+		targetObj := deleteTarget(versions, obj.VersionId)
+		if err := CheckDeleteETag(obj.ETag, targetObj); err != nil {
+			result.Error = err
+			results = append(results, result)
+			continue
 		}
 		if obj.LastModifiedTime != "" {
 			t, err := parseDeletePreconditionTime(obj.LastModifiedTime)
@@ -987,28 +970,25 @@ func (b *Backend) DeleteObjects(
 	return results, nil
 }
 
-func matchesDeleteETag(conditionETag, objectETag string) bool {
-	if conditionETag == "*" {
-		return true
+// CheckDeleteETag checks a single strong entity tag against the live object.
+// A conditional delete requires an existing object, even for a wildcard.
+func CheckDeleteETag(condition string, obj *Object) error {
+	if condition == "" {
+		return nil
 	}
-	normalizedObjectETag := objectETag
-	if !strings.HasPrefix(normalizedObjectETag, "\"") {
-		normalizedObjectETag = "\"" + normalizedObjectETag + "\""
+	if obj == nil || obj.IsDeleteMarker {
+		return ErrObjectNotFound
 	}
-	for _, candidate := range strings.Split(conditionETag, ",") {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "" {
-			continue
-		}
-		normalizedCandidate := candidate
-		if !strings.HasPrefix(normalizedCandidate, "\"") {
-			normalizedCandidate = "\"" + normalizedCandidate + "\""
-		}
-		if normalizedCandidate == normalizedObjectETag || candidate == objectETag {
-			return true
-		}
+	if !matchesDeleteETag(condition, obj.ETag) {
+		return ErrPreconditionFailed
 	}
-	return false
+	return nil
+}
+
+func matchesDeleteETag(condition, etag string) bool {
+	condition = strings.TrimSpace(condition)
+	etag = strings.Trim(etag, `"`)
+	return condition == "*" || condition == etag || condition == `"`+etag+`"`
 }
 
 func parseDeletePreconditionTime(value string) (time.Time, error) {
