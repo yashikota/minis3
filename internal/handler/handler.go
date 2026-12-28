@@ -1846,7 +1846,7 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 		}
 	}
 	switch e.Code {
-	case "NoSuchCORSConfiguration", "NoSuchWebsiteConfiguration", "NoSuchTagSet", "OwnershipControlsNotFoundError", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
+	case "ObjectLockConfigurationNotFoundError", "NoSuchCORSConfiguration", "NoSuchWebsiteConfiguration", "NoSuchTagSet", "OwnershipControlsNotFoundError", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
 		e.BucketName = bucket
 	case "NoSuchVersion":
 		e.VersionId = r.URL.Query().Get("versionId")

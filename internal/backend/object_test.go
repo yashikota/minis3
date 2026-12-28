@@ -499,7 +499,7 @@ func TestCopyObjectCopiesObjectLock(t *testing.T) {
 		LegalHoldStatus: LegalHoldStatusOn,
 	})
 
-	t.Run("copies lock fields to lock-enabled bucket", func(t *testing.T) {
+	t.Run("copy into lock-enabled bucket does not inherit source retention or legal hold", func(t *testing.T) {
 		copied, _, err := b.CopyObject(
 			"lock-bucket",
 			"src-key",
@@ -511,22 +511,8 @@ func TestCopyObjectCopiesObjectLock(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CopyObject failed: %v", err)
 		}
-		if copied.RetentionMode != RetentionModeGovernance {
-			t.Errorf(
-				"expected RetentionMode %q, got %q",
-				RetentionModeGovernance,
-				copied.RetentionMode,
-			)
-		}
-		if copied.LegalHoldStatus != LegalHoldStatusOn {
-			t.Errorf(
-				"expected LegalHoldStatus %q, got %q",
-				LegalHoldStatusOn,
-				copied.LegalHoldStatus,
-			)
-		}
-		if copied.RetainUntilDate == nil {
-			t.Error("expected RetainUntilDate to be set")
+		if copied.RetentionMode != "" || copied.RetainUntilDate != nil || copied.LegalHoldStatus != "" {
+			t.Fatalf("copy inherited retention or legal hold: %+v", copied)
 		}
 	})
 

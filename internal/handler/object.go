@@ -1465,7 +1465,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 		}
 		if err != nil {
 			if errors.Is(err, backend.ErrObjectLocked) {
-				backend.WriteError(w, http.StatusForbidden, "AccessDenied", "Access Denied")
+				backend.WriteError(w, http.StatusForbidden, "AccessDenied", objectLockedMessage)
 				return
 			}
 			if errors.Is(err, backend.ErrBucketNotFound) {

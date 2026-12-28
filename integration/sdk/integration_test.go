@@ -3463,7 +3463,7 @@ func TestCopyObjectWithObjectLock(t *testing.T) {
 		t.Fatalf("CopyObject failed: %v", err)
 	}
 
-	// Verify copied object has lock fields
+	// Retention and legal holds apply to the source version only.
 	resp, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String("dst.txt"),
@@ -3473,11 +3473,15 @@ func TestCopyObjectWithObjectLock(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.ObjectLockMode != types.ObjectLockModeGovernance {
-		t.Errorf("expected ObjectLockMode GOVERNANCE, got %v", resp.ObjectLockMode)
+	if resp.ObjectLockMode != "" || resp.ObjectLockRetainUntilDate != nil || resp.ObjectLockLegalHoldStatus != "" {
+		t.Fatal("copy inherited lock settings from the source version")
 	}
-	if resp.ObjectLockLegalHoldStatus != types.ObjectLockLegalHoldStatusOn {
-		t.Errorf("expected LegalHoldStatus ON, got %v", resp.ObjectLockLegalHoldStatus)
+	src, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("src.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.ObjectLockMode != types.ObjectLockModeGovernance || src.ObjectLockLegalHoldStatus != types.ObjectLockLegalHoldStatusOn {
+		t.Fatal("copy changed source protection")
 	}
 }
 

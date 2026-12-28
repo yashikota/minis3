@@ -187,7 +187,7 @@ func TestLoadCopySourceObjectForUploadPart(t *testing.T) {
 		key:       "missing-version-key",
 		versionId: "v1",
 	})
-	if obj != nil || code != "NoSuchKey" || status != http.StatusNotFound {
+	if obj != nil || code != "NoSuchVersion" || status != http.StatusNotFound {
 		t.Fatalf(
 			"unexpected missing version key result: obj=%v code=%q status=%d",
 			obj,

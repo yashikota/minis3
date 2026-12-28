@@ -445,6 +445,9 @@ func (b *Backend) objectVersionLocked(bucketName, key, versionId string) (*Objec
 
 	versions, ok := bucket.Objects[key]
 	if !ok || len(versions.Versions) == 0 {
+		if versionId != "" && versionId != NullVersionId {
+			return nil, ErrVersionNotFound
+		}
 		return nil, ErrObjectNotFound
 	}
 
@@ -780,15 +783,9 @@ func (b *Backend) CopyObject(
 		obj.RetentionMode = opts.RetentionMode
 		obj.RetainUntilDate = opts.RetainUntilDate
 		obj.LegalHoldStatus = opts.LegalHoldStatus
-	} else if dstBkt.ObjectLockEnabled {
-		// Copy from source if destination bucket has Object Lock enabled
-		obj.RetentionMode = srcObj.RetentionMode
-		if srcObj.RetainUntilDate != nil {
-			t := *srcObj.RetainUntilDate
-			obj.RetainUntilDate = &t
-		}
-		obj.LegalHoldStatus = srcObj.LegalHoldStatus
 	}
+	// Locks belong to the source version. A new copy uses only explicit
+	// destination settings and the destination bucket's retention defaults.
 
 	// Handle WebsiteRedirectLocation
 	if opts.WebsiteRedirectLocation != "" {

@@ -8,6 +8,8 @@ import (
 	"github.com/yashikota/minis3/internal/backend"
 )
 
+const objectLockedMessage = "Access Denied because object protected by object lock."
+
 // handleGetObjectLockConfiguration handles GetObjectLockConfiguration requests.
 func (h *Handler) handleGetObjectLockConfiguration(
 	w http.ResponseWriter,
@@ -28,7 +30,7 @@ func (h *Handler) handleGetObjectLockConfiguration(
 				w,
 				http.StatusNotFound,
 				"ObjectLockConfigurationNotFoundError",
-				"Object Lock configuration does not exist for this bucket.",
+				"Object Lock configuration does not exist for this bucket",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -157,7 +159,7 @@ func (h *Handler) handleGetObjectRetention(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration.",
+				"Bucket is missing Object Lock Configuration",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -243,14 +245,14 @@ func (h *Handler) handlePutObjectRetention(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration.",
+				"Bucket is missing Object Lock Configuration",
 			)
 		} else if errors.Is(err, backend.ErrObjectLocked) {
 			backend.WriteError(
 				w,
 				http.StatusForbidden,
 				"AccessDenied",
-				"Access Denied because object protected by object lock.",
+				objectLockedMessage,
 			)
 		} else if errors.Is(err, backend.ErrInvalidObjectLockConfig) {
 			backend.WriteError(
@@ -305,12 +307,14 @@ func (h *Handler) handleGetObjectLegalHold(
 				"NoSuchVersion",
 				"The specified version does not exist.",
 			)
+		} else if errors.Is(err, backend.ErrNoSuchObjectLockConfig) {
+			backend.WriteError(w, 404, "NoSuchObjectLockConfiguration", "The specified object does not have a ObjectLock configuration")
 		} else if errors.Is(err, backend.ErrObjectLockNotEnabled) {
 			backend.WriteError(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration.",
+				"Bucket is missing Object Lock Configuration",
 			)
 		} else {
 			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
@@ -388,7 +392,7 @@ func (h *Handler) handlePutObjectLegalHold(
 				w,
 				http.StatusBadRequest,
 				"InvalidRequest",
-				"Bucket is missing Object Lock Configuration.",
+				"Bucket is missing Object Lock Configuration",
 			)
 		} else if errors.Is(err, backend.ErrInvalidObjectLockConfig) {
 			backend.WriteError(

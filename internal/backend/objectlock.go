@@ -110,37 +110,9 @@ func (b *Backend) GetObjectRetention(
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	bucket, exists := b.buckets[bucketName]
-	if !exists {
-		return nil, ErrBucketNotFound
-	}
-
-	if !bucket.ObjectLockEnabled {
-		return nil, ErrObjectLockNotEnabled
-	}
-
-	versions, exists := bucket.Objects[key]
-	if !exists || len(versions.Versions) == 0 {
-		return nil, ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId == "" {
-		obj = versions.Versions[0]
-	} else {
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return nil, ErrVersionNotFound
-		}
-	}
-
-	if obj.IsDeleteMarker {
-		return nil, ErrObjectNotFound
+	obj, err := b.lockTargetLocked(bucketName, key, versionId)
+	if err != nil {
+		return nil, err
 	}
 
 	if obj.RetentionMode == "" {
@@ -166,37 +138,9 @@ func (b *Backend) PutObjectRetention(
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	bucket, exists := b.buckets[bucketName]
-	if !exists {
-		return ErrBucketNotFound
-	}
-
-	if !bucket.ObjectLockEnabled {
-		return ErrObjectLockNotEnabled
-	}
-
-	versions, exists := bucket.Objects[key]
-	if !exists || len(versions.Versions) == 0 {
-		return ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId == "" {
-		obj = versions.Versions[0]
-	} else {
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return ErrVersionNotFound
-		}
-	}
-
-	if obj.IsDeleteMarker {
-		return ErrObjectNotFound
+	obj, err := b.lockTargetLocked(bucketName, key, versionId)
+	if err != nil {
+		return err
 	}
 
 	// Validate retention mode
@@ -288,42 +232,14 @@ func (b *Backend) GetObjectLegalHold(
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	bucket, exists := b.buckets[bucketName]
-	if !exists {
-		return nil, ErrBucketNotFound
-	}
-
-	if !bucket.ObjectLockEnabled {
-		return nil, ErrObjectLockNotEnabled
-	}
-
-	versions, exists := bucket.Objects[key]
-	if !exists || len(versions.Versions) == 0 {
-		return nil, ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId == "" {
-		obj = versions.Versions[0]
-	} else {
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return nil, ErrVersionNotFound
-		}
-	}
-
-	if obj.IsDeleteMarker {
-		return nil, ErrObjectNotFound
+	obj, err := b.lockTargetLocked(bucketName, key, versionId)
+	if err != nil {
+		return nil, err
 	}
 
 	status := obj.LegalHoldStatus
 	if status == "" {
-		status = LegalHoldStatusOff
+		return nil, ErrNoSuchObjectLockConfig
 	}
 
 	return &ObjectLockLegalHold{
@@ -339,37 +255,9 @@ func (b *Backend) PutObjectLegalHold(
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	bucket, exists := b.buckets[bucketName]
-	if !exists {
-		return ErrBucketNotFound
-	}
-
-	if !bucket.ObjectLockEnabled {
-		return ErrObjectLockNotEnabled
-	}
-
-	versions, exists := bucket.Objects[key]
-	if !exists || len(versions.Versions) == 0 {
-		return ErrObjectNotFound
-	}
-
-	var obj *Object
-	if versionId == "" {
-		obj = versions.Versions[0]
-	} else {
-		for _, v := range versions.Versions {
-			if v.VersionId == versionId {
-				obj = v
-				break
-			}
-		}
-		if obj == nil {
-			return ErrVersionNotFound
-		}
-	}
-
-	if obj.IsDeleteMarker {
-		return ErrObjectNotFound
+	obj, err := b.lockTargetLocked(bucketName, key, versionId)
+	if err != nil {
+		return err
 	}
 
 	// Validate legal hold status
@@ -430,4 +318,24 @@ func (b *Backend) CreateBucketWithObjectLock(name string) error {
 		ObjectLockEnabled:   true,
 	}
 	return nil
+}
+
+// lockTargetLocked shares version resolution across retention and legal holds.
+// The caller must hold the backend lock.
+func (b *Backend) lockTargetLocked(bucketName, key, versionID string) (*Object, error) {
+	bucket := b.buckets[bucketName]
+	if bucket == nil {
+		return nil, ErrBucketNotFound
+	}
+	if !bucket.ObjectLockEnabled {
+		return nil, ErrObjectLockNotEnabled
+	}
+	obj, err := b.objectVersionLocked(bucketName, key, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if obj.IsDeleteMarker {
+		return nil, ErrObjectNotFound
+	}
+	return obj, nil
 }
