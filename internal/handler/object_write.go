@@ -29,10 +29,16 @@ func validateRedirect(w http.ResponseWriter, h http.Header) bool {
 
 // parseObjectWriteHeaders applies the same write constraints to PutObject and CopyObject.
 func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObjectOptions, bool) {
+	opts, ok := parseStorageHeaders(w, r)
+	if !ok {
+		return opts, false
+	}
+	return parseObjectLockHeaders(w, r.Header, opts)
+}
+
+func parseStorageHeaders(w http.ResponseWriter, r *http.Request) (backend.PutObjectOptions, bool) {
 	h := r.Header
 	opts := backend.PutObjectOptions{
-		RetentionMode:           h.Get("x-amz-object-lock-mode"),
-		LegalHoldStatus:         h.Get("x-amz-object-lock-legal-hold"),
 		StorageClass:            h.Get("x-amz-storage-class"),
 		WebsiteRedirectLocation: h.Get("x-amz-website-redirect-location"),
 		ServerSideEncryption:    h.Get(encryptionHeader),
@@ -48,6 +54,11 @@ func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.Pu
 		invalidObjectArgument(w, encryptionHeader+"-bucket-key-enabled", "Value should be either 'true' or 'false'", &v)
 		return opts, false
 	}
+	// Initiating an upload requires the key before S3 checks its algorithm.
+	if r.Method == http.MethodPost && r.URL.Query().Has("uploads") && opts.SSECustomerAlgorithm != "" && h.Get(encryptionHeader+"-customer-key") == "" {
+		backend.WriteInvalidArgument(w, encryptionHeader, nil, "Requests specifying Server Side Encryption with Customer provided keys must provide an appropriate secret key.")
+		return opts, false
+	}
 	if code, msg := validateSSEHeaders(r); code != "" {
 		var arg *string
 		if opts.ServerSideEncryption != "" || opts.SSEKMSKeyId != "" {
@@ -59,6 +70,12 @@ func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.Pu
 		backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{Code: code, Message: msg, ArgumentName: encryptionHeader, ArgumentValue: arg})
 		return opts, false
 	}
+	return opts, true
+}
+
+func parseObjectLockHeaders(w http.ResponseWriter, h http.Header, opts backend.PutObjectOptions) (backend.PutObjectOptions, bool) {
+	opts.RetentionMode = h.Get("x-amz-object-lock-mode")
+	opts.LegalHoldStatus = h.Get("x-amz-object-lock-legal-hold")
 	if mode := opts.RetentionMode; mode != "" && mode != backend.RetentionModeGovernance && mode != backend.RetentionModeCompliance {
 		invalidObjectArgument(w, "x-amz-object-lock-mode", "Unknown wormMode directive.", &mode)
 		return opts, false
@@ -92,68 +109,83 @@ func parseObjectWriteHeaders(w http.ResponseWriter, r *http.Request) (backend.Pu
 	return opts, true
 }
 
-// validateCustomerKey validates the secret and digest as a pair. A stored MD5
-// alone must never be sufficient to retrieve an SSE-C object.
 func validateCustomerKey(h http.Header, prefix string) (string, string) {
+	_, code, msg := parseCustomerKey(h, prefix, true)
+	return code, msg
+}
+
+// Reads and copy sources can omit the digest. Always derive it from the
+// supplied key so a caller cannot authenticate using the stored MD5 alone.
+func parseCustomerKey(h http.Header, prefix string, requireDigest bool) (digest, code, message string) {
 	algo, key, sum := h.Get(prefix+"-algorithm"), h.Get(prefix+"-key"), h.Get(prefix+"-key-md5")
 	const requirement = "Requests specifying Server Side Encryption with Customer provided keys must provide "
 	switch {
 	case algo == "" && key == "" && sum == "":
-		return "", ""
+		return "", "", ""
 	case algo == "":
-		return "InvalidArgument", requirement + "a valid encryption algorithm."
-	case key == "" && algo == "AES256":
-		return "InvalidArgument", requirement + "an appropriate secret key."
-	case key != "" && sum == "":
-		return "InvalidArgument", requirement + "the client calculated MD5 of the secret key."
+		return "", "InvalidArgument", requirement + "a valid encryption algorithm."
+	case requireDigest && key != "" && sum == "":
+		return "", "InvalidArgument", requirement + "the client calculated MD5 of the secret key."
 	case algo != "AES256":
-		return "InvalidEncryptionAlgorithmError", "The Encryption request you specified is not valid. Supported value: AES256."
+		return "", "InvalidEncryptionAlgorithmError", "The Encryption request you specified is not valid. Supported value: AES256."
+	case key == "":
+		return "", "InvalidArgument", requirement + "an appropriate secret key."
 	}
 	data, err := base64.StdEncoding.DecodeString(key)
 	if err != nil || len(data) != 32 {
-		return "InvalidArgument", "The secret key was invalid for the specified algorithm."
+		return "", "InvalidArgument", "The secret key was invalid for the specified algorithm."
 	}
-	digest := md5.Sum(data)
-	if base64.StdEncoding.EncodeToString(digest[:]) != sum {
-		return "InvalidArgument", "The calculated MD5 hash of the key did not match the hash that was provided."
+	hash := md5.Sum(data)
+	digest = base64.StdEncoding.EncodeToString(hash[:])
+	if sum != "" && digest != sum {
+		return "", "InvalidArgument", "The calculated MD5 hash of the key did not match the hash that was provided."
 	}
-	return "", ""
+	return digest, "", ""
 }
 
 func denyCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, prefix string) bool {
-	algo := h.Get(prefix + "-algorithm")
-	// Copy-source requests may omit the digest. Derive it from the provided
-	// key before comparing with the stored value.
-	if strings.HasPrefix(prefix, "x-amz-copy-source-") && h.Get(prefix+"-key-md5") == "" && h.Get(prefix+"-key") != "" {
-		if raw, err := base64.StdEncoding.DecodeString(h.Get(prefix + "-key")); err == nil {
-			digest := md5.Sum(raw)
-			h = h.Clone()
-			h.Set(prefix+"-key-md5", base64.StdEncoding.EncodeToString(digest[:]))
-		}
-	}
-	if code, msg := validateCustomerKey(h, prefix); code != "" {
+	return checkCustomerKey(w, h, obj, prefix, http.MethodPut)
+}
+
+// A nil object performs header validation only, before returning a lookup error.
+func checkCustomerKey(w http.ResponseWriter, h http.Header, obj *backend.Object, prefix, method string) bool {
+	write := method == http.MethodPut
+	digest, code, msg := parseCustomerKey(h, prefix, write && prefix == encryptionHeader+"-customer")
+	if code != "" {
 		var value *string
 		if code == "InvalidEncryptionAlgorithmError" {
-			value = &algo
+			value = new(h.Get(prefix + "-algorithm"))
 		}
-		backend.WriteDetailedError(w, http.StatusBadRequest, backend.ErrorResponse{Code: code, Message: msg, ArgumentName: encryptionHeader, ArgumentValue: value})
+		backend.WriteDetailedError(w, 400, backend.ErrorResponse{Code: code, Message: msg, ArgumentName: encryptionHeader, ArgumentValue: value})
 		return true
 	}
-	var msg string
 	switch {
-	case algo == "" && obj.SSECustomerAlgorithm == "":
+	case obj == nil || digest == "" && obj.SSECustomerAlgorithm == "":
 		return false
 	case obj.SSECustomerAlgorithm == "":
+		if method == http.MethodHead {
+			backend.WriteError(w, 404, "NoSuchKey", "The specified key does not exist.")
+			return true
+		}
 		msg = "The encryption parameters are not applicable to this object."
-	case algo == "":
+	case digest == "":
 		msg = missingCustomerKeyMessage
-	case h.Get(prefix+"-key-md5") != obj.SSECustomerKeyMD5:
+	case digest != obj.SSECustomerKeyMD5:
+		if !write {
+			backend.WriteError(w, 403, "AccessDenied", "Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key.")
+			return true
+		}
 		msg = "The provided encryption parameters did not match the ones used originally."
 	default:
 		return false
 	}
-	backend.WriteError(w, http.StatusBadRequest, "InvalidRequest", msg)
+	backend.WriteError(w, 400, "InvalidRequest", msg)
 	return true
 }
 
 const missingCustomerKeyMessage = "The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object."
+
+func hasCustomerKeyHeaders(h http.Header) bool {
+	const prefix = encryptionHeader + "-customer-"
+	return h.Get(prefix+"algorithm") != "" || h.Get(prefix+"key") != "" || h.Get(prefix+"key-md5") != ""
+}

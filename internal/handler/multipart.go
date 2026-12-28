@@ -151,7 +151,7 @@ func validatePartEncryption(w http.ResponseWriter, r *http.Request, u *backend.M
 	if u == nil {
 		return true
 	}
-	if u.SSECustomerAlgorithm != "" && r.Header.Get(encryptionHeader+"-customer-algorithm") == "" && r.Header.Get(encryptionHeader+"-customer-key") == "" && r.Header.Get(encryptionHeader+"-customer-key-md5") == "" {
+	if u.SSECustomerAlgorithm != "" && !hasCustomerKeyHeaders(r.Header) {
 		backend.WriteError(w, 400, "InvalidRequest", "The multipart upload initiate requested encryption. Subsequent part requests must include the appropriate encryption parameters.")
 		return false
 	}
@@ -194,7 +194,7 @@ func (h *Handler) handleCreateMultipartUpload(
 	if !validateRedirect(w, r.Header) {
 		return
 	}
-	write, ok := parseObjectWriteHeaders(w, r)
+	write, ok := parseStorageHeaders(w, r)
 	if !ok {
 		return
 	}
@@ -212,9 +212,6 @@ func (h *Handler) handleCreateMultipartUpload(
 	}
 	opts := backend.CreateMultipartUploadOptions{
 		Initiator:               initiator,
-		RetentionMode:           write.RetentionMode,
-		RetainUntilDate:         write.RetainUntilDate,
-		LegalHoldStatus:         write.LegalHoldStatus,
 		StorageClass:            write.StorageClass,
 		WebsiteRedirectLocation: write.WebsiteRedirectLocation,
 		ServerSideEncryption:    write.ServerSideEncryption,
@@ -287,11 +284,24 @@ func (h *Handler) handleCreateMultipartUpload(
 			if len(opts.Tags) > maxTagsPerObject {
 				code = "BadRequest"
 			}
-			msg = strings.Replace(msg, "is too long", "is invalid", 1)
+			for key := range opts.Tags {
+				if len(key) > maxTagKeyLength {
+					msg = "The TagKey you have provided is invalid"
+					break
+				}
+			}
 			backend.WriteError(w, 400, code, msg)
 			return
 		}
 	}
+	// Multipart validates checksum mode and tagging before retention headers.
+	write, ok = parseObjectLockHeaders(w, r.Header, write)
+	if !ok {
+		return
+	}
+	opts.RetentionMode = write.RetentionMode
+	opts.RetainUntilDate = write.RetainUntilDate
+	opts.LegalHoldStatus = write.LegalHoldStatus
 	if !h.allowCustomerEncryption(w, r, bucketName, key) {
 		return
 	}
@@ -894,10 +904,6 @@ func (h *Handler) handleUploadPartCopy(
 		backend.WriteError(w, statusCode, errCode, errMsg)
 		return
 	}
-	if srcObj.SSECustomerAlgorithm == "" && r.Header.Get("x-amz-copy-source-server-side-encryption-customer-algorithm") != "" && r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key") != "" {
-		backend.WriteError(w, 400, "InvalidRequest", "The encryption parameters are not applicable to this object.")
-		return
-	}
 	if denyCustomerKey(w, r.Header, srcObj, "x-amz-copy-source-server-side-encryption-customer") {
 		return
 	}
@@ -915,8 +921,8 @@ func (h *Handler) handleUploadPartCopy(
 		backend.WriteError(w, http.StatusForbidden, "InvalidObjectState", "Operation is not valid for the source object's storage class")
 		return
 	}
-	if cond := evaluateCopySourceConditionals(r, srcObj); cond.ShouldReturn {
-		backend.WriteError(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+	if condition := copySourceCondition(r, srcObj); condition != "" {
+		backend.WriteDetailedError(w, 412, backend.ErrorResponse{Code: "PreconditionFailed", Message: "At least one of the pre-conditions you specified did not hold", Condition: condition})
 		return
 	}
 
@@ -1189,7 +1195,7 @@ func applyCompleteChecksums(
 			continue
 		}
 		if algorithm == "" {
-			return invalidCompletion("The algorithm type you specified in x-amz-checksum- header is invalid.")
+			return invalidCompletion("Checksum Type mismatch occurred, expected checksum Type: null, actual checksum Type: " + strings.ToLower(c.algorithm))
 		}
 		return &completionError{400, "BadDigest", "The " + strings.ToLower(algorithm) + " you specified did not match the calculated checksum."}
 	}
@@ -1234,9 +1240,16 @@ func applyCompleteChecksums(
 			finalChecksum, computed = computeFullObjectChecksum(algorithm, data)
 		}
 		if computed {
-			if provided := checksumFromCompleteHeaders(algorithm, r); provided != "" &&
-				provided != finalChecksum {
-				return &completionError{400, "BadDigest", "The " + strings.ToLower(algorithm) + " you specified did not match the calculated checksum."}
+			if provided := checksumFromCompleteHeaders(algorithm, r); provided != "" {
+				// The completion header has its own default type. CRC32 and
+				// CRC32C default to COMPOSITE unless FULL_OBJECT is repeated.
+				expected := finalChecksum
+				if normalizeChecksumType(algorithm, r.Header.Get("x-amz-checksum-type")) != checksumType {
+					expected, _ = computeCompositeChecksum(algorithm, partChecksums)
+				}
+				if provided != expected {
+					return &completionError{400, "BadDigest", "The " + strings.ToLower(algorithm) + " you specified did not match the calculated checksum."}
+				}
 			}
 			setUploadFinalChecksum(upload, algorithm, finalChecksum)
 		}

@@ -210,3 +210,32 @@ func TestHandleCompleteMultipartUploadRejectsMissingSSECHeaders(t *testing.T) {
 	requireStatus(t, w, http.StatusBadRequest)
 	requireS3ErrorCode(t, w, "InvalidRequest")
 }
+
+func TestHeadCustomerEncryptedPart(t *testing.T) {
+	t.Parallel()
+	h, b := newTestHandler(t)
+	const bucket = "mp-head-customer"
+	mustPublicWriteBucket(t, b, bucket, "test")
+	allowSSECForTest(t, b, bucket)
+	key := []byte(strings.Repeat("a", 32))
+	hash := md5.Sum(key)
+	digest := base64.StdEncoding.EncodeToString(hash[:])
+	u, err := b.CreateMultipartUpload(bucket, "item", backend.CreateMultipartUploadOptions{SSECustomerAlgorithm: "AES256", SSECustomerKeyMD5: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := b.UploadPart(bucket, "item", u.UploadId, 1, []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.CompleteMultipartUpload(bucket, "item", u.UploadId, []backend.CompletePart{{PartNumber: 1, ETag: part.ETag}}); err != nil {
+		t.Fatal(err)
+	}
+	const target = "http://example.test/mp-head-customer/item"
+	headers := map[string]string{"Authorization": authHeader("test")}
+	requireStatus(t, doRequest(h, newRequest("HEAD", target, "", headers)), 400)
+	requireStatus(t, doRequest(h, newRequest("HEAD", target+"?partNumber=1", "", headers)), 404)
+	headers[encryptionHeader+"-customer-key"] = base64.StdEncoding.EncodeToString(key)
+	headers[encryptionHeader+"-customer-algorithm"] = "AES256"
+	requireStatus(t, doRequest(h, newRequest("HEAD", target+"?partNumber=1", "", headers)), 206)
+}

@@ -182,3 +182,23 @@ func TestMainRunsWithMainDeps(t *testing.T) {
 		t.Fatalf("main() fatal = %q, want the parse error", fatal)
 	}
 }
+
+func TestRunTLS(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"-tls-key=key.pem", "-tls-cert=cert.pem"} {
+		if err := run(defaultDeps(), []string{arg}, nil); err == nil || !strings.Contains(err.Error(), "specify both") {
+			t.Fatalf("%s: %v", arg, err)
+		}
+	}
+	d := defaultDeps()
+	want := errors.New("certificate error")
+	d.runAddrTLS = func(addr, cert, key string) (*minis3.Minis3, error) {
+		if addr != ":9443" || cert != "cert.pem" || key != "key.pem" {
+			t.Fatalf("unexpected arguments %q %q %q", addr, cert, key)
+		}
+		return nil, want
+	}
+	if err := run(d, []string{"-port=9443", "-tls-cert=cert.pem", "-tls-key=key.pem"}, nil); !errors.Is(err, want) {
+		t.Fatal(err)
+	}
+}
