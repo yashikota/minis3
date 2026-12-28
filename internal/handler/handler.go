@@ -1802,11 +1802,11 @@ func (h *Handler) ownerMatches(bucket, expected string) bool {
 	}
 	b, ok := h.backend.GetBucket(bucket)
 	if !ok {
-		return expected == defaultAccountID || expected == backend.DefaultOwner().ID
+		return expected == backend.DefaultAccountID || expected == backend.DefaultOwner().ID
 	}
 	owner := backend.OwnerForAccessKey(b.OwnerAccessKey)
 	account := h.backend.PrincipalForAccessKey(b.OwnerAccessKey)
-	if owner.ID == backend.DefaultOwner().ID && expected == defaultAccountID {
+	if owner.ID == backend.DefaultOwner().ID && expected == backend.DefaultAccountID {
 		return true
 	}
 	return expected == owner.ID || account != nil && account.AccountID == expected
@@ -1820,7 +1820,7 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 	}
 	bucket, key := extractBucketAndKey(r.URL.Path)
 	switch e.Code {
-	case "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
+	case "NoSuchCORSConfiguration", "NoSuchWebsiteConfiguration", "NoSuchTagSet", "OwnershipControlsNotFoundError", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
 		e.BucketName = bucket
 	case "NoSuchVersion":
 		e.VersionId = r.URL.Query().Get("versionId")
