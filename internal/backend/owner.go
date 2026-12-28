@@ -31,6 +31,12 @@ var knownOwnersByAccessKey = map[string]Owner{
 	},
 }
 
+// Stable local service identity for EC2 AMI bundle reads.
+var ec2BundleReader = Owner{
+	ID:          "2ecfc287107d13facd5fa4357c5eac4ad3fb1bdc1438fff394f1e10b169c62ec",
+	DisplayName: "Amazon EC2",
+}
+
 var knownOwnersByCanonicalID = buildOwnersByCanonicalID()
 
 func buildOwnersByCanonicalID() map[string]Owner {
@@ -40,6 +46,7 @@ func buildOwnersByCanonicalID() map[string]Owner {
 	}
 	def := DefaultOwner()
 	owners[def.ID] = *def
+	owners[ec2BundleReader.ID] = ec2BundleReader
 	return owners
 }
 

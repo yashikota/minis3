@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/xml"
 	"net/http"
+	"sort"
 
 	"github.com/yashikota/minis3/internal/backend"
 )
@@ -36,7 +37,7 @@ func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key str
 	switch {
 	case canned != "":
 		if !backend.IsValidCannedACL(canned) {
-			backend.WriteError(w, 400, "InvalidArgument", "Invalid canned ACL.")
+			backend.WriteInvalidArgument(w, "x-amz-acl", &canned, "")
 			return
 		}
 		acl = backend.CannedACLToPolicyForOwner(canned, owner, h.bucketOwner(bucket))
@@ -52,21 +53,14 @@ func (h *Handler) putACL(w http.ResponseWriter, r *http.Request, bucket, key str
 		if !checkContentMD5(w, r, body) {
 			return
 		}
-		acl = &backend.AccessControlPolicy{}
-		if xml.Unmarshal(body, acl) != nil {
+		acl = decodeACLDocument(body)
+		if acl == nil {
 			backend.WriteError(w, 400, "MalformedACLError", malformedConfig.Message)
 			return
 		}
-		if key != "" && acl.Owner == nil && len(acl.AccessControlList.Grants) == 0 {
-			acl = backend.NewDefaultACLForOwner(owner)
-		} else {
-			if key != "" && (acl.Owner == nil || acl.Owner.ID == "") {
-				acl.Owner = owner
-			}
-			if e := normalizeAndValidateACL(acl); e != nil {
-				backend.WriteError(w, 400, e.code, e.message)
-				return
-			}
+		if e := normalizeAndValidateACL(acl); e != nil {
+			backend.WriteError(w, 400, e.code, e.message)
+			return
 		}
 	}
 	if config := h.getBucketPublicAccessBlock(
@@ -129,10 +123,23 @@ func (h *Handler) newObjectACL(
 			return nil
 		}
 		if !backend.IsValidCannedACL(canned) {
-			backend.WriteError(w, 400, "InvalidArgument", "Invalid canned ACL.")
+			backend.WriteInvalidArgument(w, "x-amz-acl", &canned, "")
 			return nil
 		}
 		acl = backend.CannedACLToPolicyForOwner(canned, owner, bucketOwner)
+	}
+	if b != nil && b.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
+		sameOwner := owner != nil && bucketOwner != nil && owner.ID == bucketOwner.ID
+		ownerOnly := sameOwner &&
+			(canned == string(backend.ACLPrivate) || canned == string(backend.ACLBucketOwnerRead))
+		if canned == "" && acl != nil && backend.OwnerOnlyBucketACL(acl, bucketOwner.ID) {
+			ownerOnly = true
+		}
+		if acl != nil && canned != string(backend.ACLBucketOwnerFull) && !ownerOnly {
+			h.writePutObjectACLError(w, backend.ErrAccessControlListNotSupported)
+			return nil
+		}
+		return backend.NewDefaultACLForOwner(bucketOwner)
 	}
 	if b != nil && b.PublicAccessBlock != nil && b.PublicAccessBlock.BlockPublicAcls &&
 		acl != nil &&
@@ -144,18 +151,61 @@ func (h *Handler) newObjectACL(
 		}
 		return nil
 	}
-	if b != nil && b.ObjectOwnership == backend.ObjectOwnershipBucketOwnerEnforced {
-		sameOwner := owner != nil && bucketOwner != nil && owner.ID == bucketOwner.ID
-		ownerOnly := sameOwner &&
-			(canned == string(backend.ACLPrivate) || canned == string(backend.ACLBucketOwnerRead))
-		if acl != nil && canned != string(backend.ACLBucketOwnerFull) && !ownerOnly {
-			h.writePutObjectACLError(w, backend.ErrAccessControlListNotSupported)
-			return nil
-		}
-		return backend.NewDefaultACLForOwner(bucketOwner)
-	}
 	if acl == nil {
 		return backend.NewDefaultACLForOwner(owner)
+	}
+	return acl
+}
+
+// The Owner and AccessControlList elements are required even for an empty
+// grant list. A missing xsi:type must not be inferred from the grantee's ID.
+func decodeACLDocument(body []byte) *backend.AccessControlPolicy {
+	var doc struct {
+		XMLName           xml.Name `xml:"AccessControlPolicy"`
+		Owner             *backend.Owner
+		AccessControlList *backend.AccessControlList
+	}
+	if xml.Unmarshal(body, &doc) != nil || doc.Owner == nil || doc.Owner.ID == "" ||
+		doc.AccessControlList == nil {
+		return nil
+	}
+	for _, grant := range doc.AccessControlList.Grants {
+		if grant.Grantee == nil {
+			return nil
+		}
+		switch grant.Grantee.Type {
+		case "CanonicalUser", "Group", "AmazonCustomerByEmail":
+		default:
+			return nil
+		}
+		switch grant.Permission {
+		case backend.PermissionFullControl,
+			backend.PermissionRead,
+			backend.PermissionWrite,
+			backend.PermissionReadACP,
+			backend.PermissionWriteACP:
+		default:
+			return nil
+		}
+	}
+	return &backend.AccessControlPolicy{
+		Xmlns:             backend.S3Xmlns,
+		Owner:             doc.Owner,
+		AccessControlList: *doc.AccessControlList,
+	}
+}
+
+// AWS emits the owner's canonical grant before group grants. RGW uses the
+// reverse order. Sort only the detached ACL returned by the backend.
+func (h *Handler) aclResponse(
+	acl *backend.AccessControlPolicy,
+	ignorePublic bool,
+) *backend.AccessControlPolicy {
+	acl = effectiveACLForResponse(acl, ignorePublic)
+	if acl != nil && !h.options.Ceph {
+		grants := acl.AccessControlList.Grants
+		group := func(i int) bool { return grants[i].Grantee != nil && grants[i].Grantee.URI != "" }
+		sort.SliceStable(grants, func(i, j int) bool { return !group(i) && group(j) })
 	}
 	return acl
 }

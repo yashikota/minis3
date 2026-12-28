@@ -2149,7 +2149,7 @@ func (h *Handler) handleGetBucketACL(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	ignorePublicACLs := config != nil && config.IgnorePublicAcls
-	acl = effectiveACLForResponse(acl, ignorePublicACLs)
+	acl = h.aclResponse(acl, ignorePublicACLs)
 
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -3205,7 +3205,10 @@ func (h *Handler) handlePutPublicAccessBlock(
 		return
 	}
 
-	var config backend.PublicAccessBlockConfiguration
+	var config struct {
+		XMLName                                                                     xml.Name `xml:"PublicAccessBlockConfiguration"`
+		BlockPublicAcls, IgnorePublicAcls, BlockPublicPolicy, RestrictPublicBuckets *bool
+	}
 	if err := xml.Unmarshal(body, &config); err != nil {
 		backend.WriteError(
 			w,
@@ -3216,7 +3219,24 @@ func (h *Handler) handlePutPublicAccessBlock(
 		return
 	}
 
-	if err := h.hooks.putPublicAccessBlock(h, bucketName, &config); err != nil {
+	if config.BlockPublicAcls == nil && config.IgnorePublicAcls == nil &&
+		config.BlockPublicPolicy == nil &&
+		config.RestrictPublicBuckets == nil {
+		if _, exists := h.backend.GetBucket(bucketName); !exists {
+			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		} else {
+			backend.WriteError(w, 400, "InvalidRequest", "Must specify at least one configuration.")
+		}
+		return
+	}
+	enabled := func(v *bool) bool { return v != nil && *v }
+	settings := backend.PublicAccessBlockConfiguration{
+		BlockPublicAcls:       enabled(config.BlockPublicAcls),
+		IgnorePublicAcls:      enabled(config.IgnorePublicAcls),
+		BlockPublicPolicy:     enabled(config.BlockPublicPolicy),
+		RestrictPublicBuckets: enabled(config.RestrictPublicBuckets),
+	}
+	if err := h.hooks.putPublicAccessBlock(h, bucketName, &settings); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,

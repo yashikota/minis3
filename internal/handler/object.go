@@ -770,6 +770,8 @@ func (h *Handler) objectForRead(
 		switch {
 		case err == backend.ErrBucketNotFound:
 			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		case v == "" && !h.checkAccess(r, bucket, "s3:ListBucket", ""):
+			h.writeDeniedOperation(w, r, bucket, "s3:ListBucket", "")
 		case v != "":
 			backend.WriteError(w, 404, "NoSuchVersion", "The specified version does not exist.")
 		default:
@@ -780,6 +782,11 @@ func (h *Handler) objectForRead(
 	if !obj.IsDeleteMarker {
 		return obj
 	}
+	writeMarkerError(w, r, obj, v)
+	return nil
+}
+
+func writeMarkerError(w http.ResponseWriter, r *http.Request, obj *backend.Object, v string) {
 	w.Header().Set("x-amz-delete-marker", "true")
 	w.Header().Set("x-amz-version-id", obj.VersionId)
 	w.Header().Set("Last-Modified", obj.LastModified.Format(http.TimeFormat))
@@ -798,7 +805,6 @@ func (h *Handler) objectForRead(
 			},
 		)
 	}
-	return nil
 }
 
 func validRequestedVersion(w http.ResponseWriter, r *http.Request, v string) bool {
@@ -950,6 +956,20 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucketNam
 
 	// Handle ACL operations
 	if r.URL.Query().Has("acl") {
+		if b, ok := h.backend.GetBucket(bucketName); ok && b.DirectoryZone != "" {
+			backend.WriteError(w, 501, "NotSupported", "This bucket does not support ACLs")
+			return
+		}
+		v := r.URL.Query().Get("versionId")
+		if obj, err := h.backend.ObjectACLTarget(bucketName, key, v); err == nil {
+			if obj.IsDeleteMarker {
+				writeMarkerError(w, r, obj, v)
+				return
+			}
+			if obj.VersionId != backend.NullVersionId {
+				w.Header().Set("x-amz-version-id", obj.VersionId)
+			}
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.handleGetObjectACL(w, r, bucketName, key)
@@ -1705,7 +1725,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 
 	// Each key is authorized on its own, like a single DeleteObject; denied
 	// keys fail individually with AccessDenied.
-	var accessDenied []backend.ObjectIdentifier
+	var accessDenied []backend.DeleteError
 	authorized := deleteReq.Objects[:0:0]
 	bypassGovernance := strings.EqualFold(r.Header.Get("x-amz-bypass-governance-retention"), "true")
 	for _, obj := range deleteReq.Objects {
@@ -1716,7 +1736,15 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 		if !h.checkAccessWithContext(r, bucketName, action, obj.Key, backend.PolicyEvalContext{
 			ExistingObjectTags: h.existingObjectTagsForPolicy(bucketName, obj.Key, obj.VersionId),
 		}) {
-			accessDenied = append(accessDenied, obj)
+			accessDenied = append(
+				accessDenied,
+				backend.DeleteError{
+					Key:       obj.Key,
+					VersionId: obj.VersionId,
+					Code:      "AccessDenied",
+					Message:   h.operationDenial(r, bucketName, action, obj.Key),
+				},
+			)
 			continue
 		}
 		authorized = append(authorized, obj)
@@ -1739,14 +1767,7 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	resp := backend.DeleteResult{
 		Xmlns: backend.S3Xmlns,
 	}
-	for _, obj := range accessDenied {
-		resp.Errors = append(resp.Errors, backend.DeleteError{
-			Key:       obj.Key,
-			VersionId: obj.VersionId,
-			Code:      "AccessDenied",
-			Message:   "Access Denied",
-		})
-	}
+	resp.Errors = accessDenied
 	for _, obj := range mfaDenied {
 		resp.Errors = append(resp.Errors, backend.DeleteError{
 			Key:       obj.Key,
@@ -2292,7 +2313,7 @@ func (h *Handler) handleGetObjectACL(
 
 	config := h.getBucketPublicAccessBlock(bucketName)
 	ignorePublicACLs := config != nil && config.IgnorePublicAcls
-	acl = effectiveACLForResponse(acl, ignorePublicACLs)
+	acl = h.aclResponse(acl, ignorePublicACLs)
 
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
