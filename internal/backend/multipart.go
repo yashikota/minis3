@@ -238,6 +238,13 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	if len(parts) == 0 {
 		return nil, ErrInvalidPart
 	}
+	if bucket.DirectoryZone != "" {
+		for i, p := range parts {
+			if p.PartNumber != i+1 {
+				return nil, ErrInvalidPartOrder
+			}
+		}
+	}
 	if !orderedCompleteParts(parts) {
 		return nil, ErrInvalidPartOrder
 	}
@@ -289,6 +296,10 @@ func (b *Backend) CompleteMultipartUploadChecked(bucketName, key, uploadId strin
 	}
 	finalETag := fmt.Sprintf("\"%x-%d\"", md5Hash.Sum(nil), len(parts))
 
+	if bucket.DirectoryZone != "" {
+		// Directory bucket ETags are opaque, even for multipart objects.
+		finalETag = fmt.Sprintf("\"%s-%d\"", generateRandomID(16), len(parts))
+	}
 	data := combinedData.Bytes()
 
 	// Determine version ID

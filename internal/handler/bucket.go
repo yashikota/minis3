@@ -2843,6 +2843,12 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		)
 		return
 	}
+	if strings.HasSuffix(bucketName, "--x-s3") {
+		if msg := directoryLifecycleError(r, &config); msg != "" {
+			backend.WriteError(w, 501, "NotImplemented", msg)
+			return
+		}
+	}
 	if !validateLifecycleRequest(w, r, &config) {
 		return
 	}

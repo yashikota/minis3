@@ -1834,8 +1834,17 @@ func (rw *recordingResponseWriter) PopulateError(e *backend.ErrorResponse) {
 		return
 	}
 	bucket, key := extractBucketAndKey(r.URL.Path)
-	if strings.HasSuffix(bucket, "--x-s3") && e.Code == "NoSuchBucket" {
-		e.Message = "The specified bucket does not exist."
+	if strings.HasSuffix(bucket, "--x-s3") {
+		switch e.Code {
+		case "NoSuchBucket":
+			e.Message = "The specified bucket does not exist."
+		case "NoSuchUpload":
+			e.Message = "The specified multipart upload does not exist. The upload ID might be invalid, or the multipart upload might have been aborted or completed."
+		case "InvalidPart":
+			e.Message = "One or more of the specified parts could not be found. The part might not have been uploaded, or the specified entity tag might not have matched the part's entity tag."
+		case "InvalidPartOrder":
+			e.Message = "The list of parts was not in ascending order or did not have consecutive part numbers. The parts list must be specified in order by part number, and must not have any gaps."
+		}
 	}
 	switch e.Code {
 	case "NoSuchCORSConfiguration", "NoSuchWebsiteConfiguration", "NoSuchTagSet", "OwnershipControlsNotFoundError", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucket", "InvalidBucketName", "BucketAlreadyOwnedByYou", "NoSuchBucketPolicy", "NoSuchLifecycleConfiguration", "ReplicationConfigurationNotFoundError", "MetadataConfigurationNotFound":
