@@ -481,6 +481,10 @@ func writeNotImplemented(w http.ResponseWriter) {
 
 // handleBucket handles bucket-level operations.
 func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucketName string) {
+	if r.URL.Query().Has("uploadId") || r.URL.Query().Has("partNumber") {
+		backend.WriteError(w, 400, "InvalidRequest", "A key must be specified")
+		return
+	}
 	if c, ok := configurationFor(r.URL.Query()); ok {
 		h.handleConfiguration(w, r, bucketName, c)
 		return
@@ -1870,6 +1874,9 @@ func (h *Handler) handlePutBucketTagging(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
 	var tagging struct {
 		XMLName xml.Name    `xml:"Tagging"`
 		TagSet  []bucketTag `xml:"TagSet>Tag"`
@@ -2788,6 +2795,10 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 	r *http.Request,
 	bucketName string,
 ) {
+	if _, ok := h.backend.GetBucket(bucketName); !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
 	defer func() { _ = r.Body.Close() }()
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
@@ -2800,6 +2811,9 @@ func (h *Handler) handlePutBucketLifecycleConfiguration(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
 	var config backend.LifecycleConfiguration
 	if err := xml.Unmarshal(body, &config); err != nil {
 		backend.WriteError(
@@ -2976,27 +2990,15 @@ func (h *Handler) handleGetBucketEncryption(
 	bucketName string,
 ) {
 	config, err := h.hooks.getBucketEncryption(h, bucketName)
-	if err != nil {
-		if errors.Is(err, backend.ErrBucketNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"NoSuchBucket",
-				"The specified bucket does not exist.",
-			)
-		} else if errors.Is(err, backend.ErrServerSideEncryptionConfigurationNotFound) {
-			backend.WriteError(
-				w,
-				http.StatusNotFound,
-				"ServerSideEncryptionConfigurationNotFoundError",
-				"The server side encryption configuration was not found.",
-			)
-		} else {
-			backend.WriteError(w, http.StatusInternalServerError, "InternalError", err.Error())
-		}
+	if errors.Is(err, backend.ErrServerSideEncryptionConfigurationNotFound) {
+		config = &backend.ServerSideEncryptionConfiguration{Rules: []backend.ServerSideEncryptionRule{defaultEncryptionRule()}}
+	} else if errors.Is(err, backend.ErrBucketNotFound) {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	} else if err != nil {
+		backend.WriteError(w, 500, "InternalError", err.Error())
 		return
 	}
-
 	config.Xmlns = backend.S3Xmlns
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(xml.Header))
@@ -3014,6 +3016,10 @@ func (h *Handler) handlePutBucketEncryption(
 	r *http.Request,
 	bucketName string,
 ) {
+	if _, ok := h.backend.GetBucket(bucketName); !ok {
+		backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
 	defer func() { _ = r.Body.Close() }()
 	body, err := h.hooks.readAll(r.Body)
 	if err != nil {
@@ -3026,6 +3032,9 @@ func (h *Handler) handlePutBucketEncryption(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
 	var config backend.ServerSideEncryptionConfiguration
 	if err := xml.Unmarshal(body, &config); err != nil {
 		backend.WriteError(
@@ -3037,6 +3046,10 @@ func (h *Handler) handlePutBucketEncryption(
 		return
 	}
 
+	if problem := normalizeEncryption(&config); problem != nil {
+		backend.WriteDetailedError(w, 400, *problem)
+		return
+	}
 	if err := h.hooks.putBucketEncryption(h, bucketName, &config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
@@ -3135,6 +3148,9 @@ func (h *Handler) handlePutBucketCORS(
 		return
 	}
 
+	if !checkContentMD5(w, r, body) {
+		return
+	}
 	var config backend.CORSConfiguration
 	if err := xml.Unmarshal(body, &config); err != nil {
 		backend.WriteError(
