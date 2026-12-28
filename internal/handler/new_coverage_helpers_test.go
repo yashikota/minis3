@@ -501,7 +501,7 @@ func TestGetObjectAttributesAdditionalBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodGet,
-				"http://example.test/attr-bkt/k?attributes&versionId=nope",
+				"http://example.test/attr-bkt/k?attributes&versionId="+backend.GenerateVersionId(),
 				"",
 				map[string]string{"x-amz-object-attributes": "ETag"},
 			),
@@ -591,11 +591,8 @@ func TestGetObjectAttributesAdditionalBranches(t *testing.T) {
 		if !strings.Contains(wAttr.Body.String(), "<ObjectParts>") {
 			t.Fatalf("expected ObjectParts in response body: %s", wAttr.Body.String())
 		}
-		if !strings.Contains(wAttr.Body.String(), "<PartNumber>1</PartNumber>") {
-			t.Fatalf("expected PartNumber 1 in response body: %s", wAttr.Body.String())
-		}
-		if !strings.Contains(wAttr.Body.String(), "<Size>9</Size>") {
-			t.Fatalf("expected Size 9 in response body: %s", wAttr.Body.String())
+		if !strings.Contains(wAttr.Body.String(), "<PartsCount>1</PartsCount>") || strings.Contains(wAttr.Body.String(), "<Part>") {
+			t.Fatalf("upload without an additional checksum must report only its part count: %s", wAttr.Body)
 		}
 	})
 }

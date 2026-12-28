@@ -330,7 +330,7 @@ func TestHandleObjectSSECAndPartBranches(t *testing.T) {
 			h,
 			newRequest(
 				http.MethodHead,
-				"http://example.test/obj-ssec/key?versionId=missing",
+				"http://example.test/obj-ssec/key?versionId="+backend.GenerateVersionId(),
 				"",
 				nil,
 			),
