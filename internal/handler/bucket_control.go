@@ -152,7 +152,7 @@ func bucketEndpoint(r *http.Request, name string) string {
 }
 
 // S3 interprets a public-access setting as enabled only for a true value.
-func decodePublicAccessBlock(body []byte) (backend.PublicAccessBlockConfiguration, bool) {
+func decodePublicAccessBlock(body []byte) (*backend.PublicAccessBlockConfiguration, bool) {
 	var doc struct {
 		XMLName                                                                     xml.Name `xml:"PublicAccessBlockConfiguration"`
 		BlockPublicAcls, IgnorePublicAcls, BlockPublicPolicy, RestrictPublicBuckets []string
@@ -162,10 +162,21 @@ func decodePublicAccessBlock(body []byte) (backend.PublicAccessBlockConfiguratio
 		len(doc.IgnorePublicAcls) > 1 ||
 		len(doc.BlockPublicPolicy) > 1 ||
 		len(doc.RestrictPublicBuckets) > 1 {
-		return backend.PublicAccessBlockConfiguration{}, false
+		return nil, false
+	}
+	if len(
+		doc.BlockPublicAcls,
+	)+len(
+		doc.IgnorePublicAcls,
+	)+len(
+		doc.BlockPublicPolicy,
+	)+len(
+		doc.RestrictPublicBuckets,
+	) == 0 {
+		return nil, true
 	}
 	enabled := func(v []string) bool { return len(v) == 1 && strings.EqualFold(v[0], "true") }
-	return backend.PublicAccessBlockConfiguration{
+	return &backend.PublicAccessBlockConfiguration{
 		BlockPublicAcls:       enabled(doc.BlockPublicAcls),
 		IgnorePublicAcls:      enabled(doc.IgnorePublicAcls),
 		BlockPublicPolicy:     enabled(doc.BlockPublicPolicy),

@@ -3273,7 +3273,15 @@ func (h *Handler) handlePutPublicAccessBlock(
 		backend.WriteDetailedError(w, 400, *malformedConfig)
 		return
 	}
-	if err := h.hooks.putPublicAccessBlock(h, bucketName, &config); err != nil {
+	if config == nil {
+		if _, exists := h.backend.GetBucket(bucketName); !exists {
+			backend.WriteError(w, 404, "NoSuchBucket", "The specified bucket does not exist.")
+		} else {
+			backend.WriteError(w, 400, "InvalidRequest", "Must specify at least one configuration.")
+		}
+		return
+	}
+	if err := h.hooks.putPublicAccessBlock(h, bucketName, config); err != nil {
 		if errors.Is(err, backend.ErrBucketNotFound) {
 			backend.WriteError(
 				w,
